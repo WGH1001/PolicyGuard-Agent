@@ -1,0 +1,43 @@
+# 策衡（PolicyGuard）模型网关配置
+# 端点/模型名由本文件 + 环境变量决定，业务代码不硬编码模型名。
+# MODEL_ENV 选择 envs 下的环境；STRICT_INNER_MODEL_ONLY=true 时禁止 demo/云端。
+
+default_env: prod
+
+envs:
+  # 演示环境：智谱开放平台（仅 STRICT_INNER_MODEL_ONLY=false 时可用）
+  demo:
+    provider: cloud
+    base_url: https://open.bigmodel.cn/api/paas/v4
+    api_key_env: ZHIPU_API_KEY
+    timeout: 60
+    models:
+      flagship: glm-5.3-flash
+      flash: glm-5.3-flash
+      embedding: embedding-3      # 可选；未配置/不可用时检索优雅降级 L1
+      supports_vision: false
+    chat_options:
+      reasoning_effort: low
+    pricing:
+      currency: CNY
+      glm-5.3-flash: {prompt: 0.0008, completion: 0.0028}
+
+  # 生产环境：公司内网 AI 代理网关（OpenAI 兼容协议）
+  prod:
+    provider: private
+    base_url: http://10.0.2.81:3000/v1
+    api_key_env: PRIVATE_API_KEY
+    timeout: 60
+    models:
+      flagship: GLM-5.2-Inner
+      flash: GLM-5.2-Inner
+      # embedding: <可选：内网网关上架向量模型后填入模型名，即可启用 L2 混合检索>
+      supports_vision: false
+    chat_options:
+      reasoning_effort: low       # 防御性默认：降低思考链长度与超时风险
+      # reasoning_effort_map: {low: low, medium: high, high: max}
+    pricing:
+      currency: CNY
+      GLM-5.3-Flash: {prompt: 0.0008, completion: 0.0028}
+      DeepSeek-V4.1-Flash-1017: {prompt: 0.002, completion: 0.008}
+      GLM-5.2-Inner: {prompt: 0.000028, completion: 0.0001}

@@ -1,0 +1,172 @@
+/**
+ * 策衡（PolicyGuard）v0 基座前端契约：登录 / 租户 / 账号 / 审计 / 模型配置 / 健康检查。
+ * 业务契约在 C1 起按任务卡新增。
+ */
+
+export type UserRole = 'admin' | 'reviewer' | 'reader'
+
+export interface UserInfo {
+  id?: number
+  username: string
+  display_name: string
+  role: UserRole
+  tenant_id: number
+  tenant_name?: string
+  must_change_password?: boolean
+}
+
+export interface LoginResponse {
+  token: string
+  user: UserInfo
+  must_change_password?: boolean
+}
+
+export interface MeResponse {
+  id?: number | null
+  username: string
+  display_name?: string
+  role: UserRole
+  tenant_id: number | null
+  tenant_name?: string
+}
+
+export interface ChangePasswordRequest {
+  new_password: string
+  old_password?: string
+}
+
+export interface ChangePasswordResponse {
+  status: string
+  username: string
+  must_change_password: boolean
+  token?: string
+}
+
+export interface TenantOption {
+  id: number
+  code: string
+  name: string
+  label: string
+}
+
+export interface TenantOut {
+  id: number
+  code: string
+  name: string
+  is_active: boolean
+  user_count: number
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface TenantCreatePayload {
+  name: string
+  code?: string
+}
+
+export interface TenantUpdatePayload {
+  name?: string
+  is_active?: boolean
+}
+
+export interface AdminUserOut {
+  id: number
+  username: string
+  display_name: string
+  role: UserRole
+  tenant_id: number
+  tenant_name: string
+  is_active: boolean
+  last_login_at?: string | null
+  created_at?: string | null
+}
+
+export interface AdminUserCreatePayload {
+  username: string
+  display_name: string
+  password: string
+  role: UserRole
+  tenant_id: number
+}
+
+export interface AdminUserUpdatePayload {
+  display_name?: string
+  role?: UserRole
+  tenant_id?: number
+  is_active?: boolean
+}
+
+export interface AdminUserResetPasswordPayload {
+  new_password: string
+}
+
+export interface AuditLogOut {
+  id: number
+  user_name: string
+  role: string
+  tenant_id?: number | null
+  action: string
+  target?: string | null
+  detail?: string | null
+  created_at?: string | null
+}
+
+export interface AuditLogListResponse {
+  total: number
+  items: AuditLogOut[]
+}
+
+export interface UserModelConfigOut {
+  configured: boolean
+  provider_name: string
+  base_url: string
+  api_key_masked: string
+  api_key_last4?: string
+  has_api_key: boolean
+  model_flash: string
+  model_flagship: string
+  supports_reasoning_effort: boolean
+  enabled: boolean
+  updated_at?: string | null
+}
+
+export interface UserModelConfigSavePayload {
+  provider_name: string
+  base_url: string
+  api_key?: string
+  model_flash: string
+  model_flagship: string
+  supports_reasoning_effort: boolean
+  enabled: boolean
+}
+
+export interface UserModelConfigTestPayload {
+  provider_name?: string
+  base_url: string
+  api_key?: string
+  model_flash: string
+  model_flagship?: string
+  supports_reasoning_effort?: boolean
+}
+
+export interface UserModelConfigTestResult {
+  ok: boolean
+  latency_ms: number
+  model: string
+  reply_preview: string
+  message: string
+  model_matched?: boolean
+}
+
+export interface HealthReadyResponse {
+  status: string
+  version: string
+  checks: Record<string, string>
+}
+
+export interface AgentManifest {
+  name: string
+  version: string
+  description: string
+  capabilities: string[]
+}

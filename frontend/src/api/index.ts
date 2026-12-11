@@ -1,0 +1,124 @@
+import http, { del, get, patch, post, put } from './http'
+import { downloadBlob, extractBlobErrorDetail, parseContentDisposition } from './download'
+import type {
+  AdminUserCreatePayload,
+  AdminUserOut,
+  AdminUserResetPasswordPayload,
+  AdminUserUpdatePayload,
+  AgentManifest,
+  AuditLogListResponse,
+  ChangePasswordRequest,
+  ChangePasswordResponse,
+  HealthReadyResponse,
+  LoginResponse,
+  MeResponse,
+  TenantCreatePayload,
+  TenantOption,
+  TenantOut,
+  TenantUpdatePayload,
+  UserModelConfigOut,
+  UserModelConfigSavePayload,
+  UserModelConfigTestPayload,
+  UserModelConfigTestResult,
+} from './types'
+
+export const authApi = {
+  login(username: string, password: string): Promise<LoginResponse> {
+    return post<LoginResponse>('/auth/login', { username, password })
+  },
+  me(): Promise<MeResponse> {
+    return get<MeResponse>('/auth/me')
+  },
+  async changePassword(payload: ChangePasswordRequest): Promise<ChangePasswordResponse> {
+    return post<ChangePasswordResponse>('/auth/password', payload)
+  },
+  getTenantOptions(): Promise<TenantOption[]> {
+    return get<TenantOption[]>('/auth/tenants/options')
+  },
+  listTenants(): Promise<TenantOut[]> {
+    return get<TenantOut[]>('/auth/tenants')
+  },
+  createTenant(payload: TenantCreatePayload): Promise<TenantOut> {
+    return post<TenantOut>('/auth/tenants', payload)
+  },
+  updateTenant(tenantId: number, payload: TenantUpdatePayload): Promise<TenantOut> {
+    return patch<TenantOut>(`/auth/tenants/${tenantId}`, payload)
+  },
+  listUsers(params?: {
+    tenant_id?: number
+    role?: string
+    include_inactive?: boolean
+    keyword?: string
+  }): Promise<AdminUserOut[]> {
+    return get<AdminUserOut[]>('/auth/users', { params })
+  },
+  createUser(payload: AdminUserCreatePayload): Promise<AdminUserOut> {
+    return post<AdminUserOut>('/auth/users', payload)
+  },
+  updateUser(userId: number, payload: AdminUserUpdatePayload): Promise<AdminUserOut> {
+    return patch<AdminUserOut>(`/auth/users/${userId}`, payload)
+  },
+  resetUserPassword(
+    userId: number,
+    payload: AdminUserResetPasswordPayload,
+  ): Promise<{ ok: boolean; message: string }> {
+    return post<{ ok: boolean; message: string }>(`/auth/users/${userId}/reset-password`, payload)
+  },
+}
+
+export const auditApi = {
+  listLogs(params?: {
+    user_name?: string
+    action?: string
+    tenant_id?: number
+    page?: number
+    page_size?: number
+  }): Promise<AuditLogListResponse> {
+    return get<AuditLogListResponse>('/audit/logs', { params })
+  },
+  async exportCsv(params?: {
+    user_name?: string
+    action?: string
+    tenant_id?: number
+    date_from?: string
+    date_to?: string
+  }): Promise<string> {
+    try {
+      const response = await http.get<Blob>('/audit/export.csv', {
+        params,
+        responseType: 'blob',
+      })
+      const cd = response.headers['content-disposition'] as string | undefined
+      const filename = parseContentDisposition(cd, '审计日志.csv')
+      downloadBlob(response.data, filename)
+      return filename
+    } catch (err: unknown) {
+      const detail = await extractBlobErrorDetail(err, '导出安全审计日志 CSV 失败')
+      throw new Error(detail)
+    }
+  },
+}
+
+export const modelConfigApi = {
+  getMyConfig(): Promise<UserModelConfigOut> {
+    return get<UserModelConfigOut>('/model-config/my')
+  },
+  saveMyConfig(payload: UserModelConfigSavePayload): Promise<UserModelConfigOut> {
+    return put<UserModelConfigOut>('/model-config/my', payload)
+  },
+  deleteMyConfig(): Promise<{ ok: boolean; configured?: boolean; message: string }> {
+    return del<{ ok: boolean; configured?: boolean; message: string }>('/model-config/my')
+  },
+  testConnection(payload: UserModelConfigTestPayload): Promise<UserModelConfigTestResult> {
+    return post<UserModelConfigTestResult>('/model-config/test', payload)
+  },
+}
+
+export const systemApi = {
+  healthReady(): Promise<HealthReadyResponse> {
+    return get<HealthReadyResponse>('/health/ready')
+  },
+  manifest(): Promise<AgentManifest> {
+    return get<AgentManifest>('/agent/manifest')
+  },
+}

@@ -1,0 +1,71 @@
+import { ref } from 'vue'
+import { defineStore } from 'pinia'
+import { get } from '@/api/http'
+
+/** GET /api/config/ui 运行期 UI 开关（C0 固定关闭演示账号与路线图）。 */
+export interface UiFlagsConfig {
+  show_demo_login: boolean
+  show_roadmap: boolean
+  demo_accounts: unknown[]
+}
+
+export const useAppStore = defineStore('app', () => {
+  const envBadge = ref<string>('C0 基座')
+  const sidebarCollapsed = ref<boolean>(false)
+
+  const uiFlags = ref<UiFlagsConfig>({
+    show_demo_login: false,
+    show_roadmap: false,
+    demo_accounts: [],
+  })
+  const uiFlagsLoaded = ref<boolean>(false)
+  let uiConfigPromise: Promise<UiFlagsConfig> | null = null
+
+  async function fetchUiConfig(): Promise<UiFlagsConfig> {
+    if (uiFlagsLoaded.value) {
+      return uiFlags.value
+    }
+    if (uiConfigPromise) {
+      return uiConfigPromise
+    }
+    uiConfigPromise = get<UiFlagsConfig>('/config/ui')
+      .then((res) => {
+        uiFlags.value = {
+          show_demo_login: res?.show_demo_login === true,
+          show_roadmap: res?.show_roadmap === true,
+          demo_accounts: Array.isArray(res?.demo_accounts) ? res.demo_accounts : [],
+        }
+        envBadge.value = 'C0 基座'
+        uiFlagsLoaded.value = true
+        return uiFlags.value
+      })
+      .catch(() => {
+        uiFlags.value = {
+          show_demo_login: false,
+          show_roadmap: false,
+          demo_accounts: [],
+        }
+        uiFlagsLoaded.value = true
+        return uiFlags.value
+      })
+      .finally(() => {
+        uiConfigPromise = null
+      })
+    return uiConfigPromise
+  }
+
+  function toggleSidebar(): void {
+    sidebarCollapsed.value = !sidebarCollapsed.value
+  }
+
+  void fetchUiConfig()
+
+  return {
+    envBadge,
+    sidebarCollapsed,
+    uiFlags,
+    uiFlagsLoaded,
+    fetchUiConfig,
+    toggleSidebar,
+  }
+})
