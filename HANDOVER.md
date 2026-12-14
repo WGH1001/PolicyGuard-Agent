@@ -1,7 +1,7 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.4（2026-12-14）
-> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换与 PRD 入库 `27c82e9` 已提交；本轮完成本地环境清理、`GLM-5.2-Inner` 下架同步、`smart_intake` 优先级收口及 C4 任务卡起草（未 commit，待确认后进 C4 编码）。**
+> 版本：v0.5（2026-12-14）
+> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换 `27c82e9`、维护收口 `f971b4c` 已提交；C4 匹配引擎与政策雷达已完成实测全绿（待用户确认 commit）。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
@@ -15,29 +15,28 @@
 |---|---|
 | 仓库 | `E:\agent\PolicyGuard-Agent` |
 | 分支 | `main` |
-| 最新 commit | `27c82e9`（`glm-inner` 下架，更改为内网 `DeepSeek-V4.1-Flash-1017`，同步入库 `docs/prd/` 两份文档） |
+| 最新 commit | `f971b4c`（`chore`: 同步内网模型配置并修复智能建档优先级与文档基线） |
 | C1 状态 | **已提交 `966adad`**（13 个文件） |
-| C2 状态 | **已提交 `fbe0237`**（27 个文件，`pytest` 40 passed，`vue-tsc + vite build` 绿，四容器 healthy） |
-| 模型下架同步 | `config/models.yaml` 已切至 `DeepSeek-V4.1-Flash-1017`（`27c82e9`）；本轮已动态化 `tests/test_c0_base.py` 断言并更新 `ModelConfigForm.vue` 默认预设/占位文案（未 commit） |
-| C2 优先级收口 | 本轮已修复 `smart_intake` 优先命中本租户未归档档案/预置企业卡（无 `intro` 零模型调用，有 `intro` 合并补全不覆盖已确定映射）（未 commit） |
+| C2 状态 | **已提交 `fbe0237`**（27 个文件）+ **`f971b4c`**（回落合并复用 `_build_fallback_draft`、模型下架同步、`smart_intake` 优先级收口） |
+| C4 状态 | **已实现并实测全绿（待用户确认 commit）**；`config/matching.yaml` + `core/matching.py` + `backend/services/matching.py` + `backend/routers/matches.py` + `MatchesView.vue` + `MatchTier.vue` + `OverviewView.vue` 真实统计联动 |
 | 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，Key 留空）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
-| C4 卡 | `docs/cards/C4-匹配引擎与政策雷达卡.md`（本轮新起草，待确认白名单后动手编码） |
+| C4 卡 | `docs/cards/C4-匹配引擎与政策雷达卡.md`（未 commit，已回填实测结果） |
 | PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
-| 下一 AI 首条纪律 | **先让用户确认本轮清理/修复 commit 及 C4 白名单；未确认前不得 commit/amend。** |
+| 下一 AI 首条纪律 | **先让用户确认 C4 commit；未确认前不得 commit/amend。** |
 
 ### 0.2 实测快照（2026-12-14）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | 容器化 `pytest tests/ -q` → **40 passed in 60.81s**（C0 15 + C1 10 + C2 15，0 warnings） |
-| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 4.70s`（`vendor-element-plus` `323.46 kB`） |
+| Python 测试 | 容器化 `pytest tests/ -q` → **56 passed in 87.05s**（C0 15 + C1 10 + C2 16 + C4 15，0 warnings） |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 4.43s`（`vendor-element-plus` `323.46 kB`） |
 | 四容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
 | Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（线上 JS 包已确认 `policyguard_auth=True`、`cra_auth=False`） |
 | PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py`（二次执行无新增列/索引；含 `uq_enterprise_tenant_single_active` 部分唯一索引） |
 | 本地裸跑后端 | 约定端口 `8020`；当前未启动。需要时：`uvicorn backend.main:app --host 127.0.0.1 --port 8020` |
 | 健康检查 | `http://127.0.0.1:8084/api/health/ready` → `{"status":"ready","checks":{"database":"ok","redis":"ok"},"version":"0.1.0"}` |
 | 容器数据 | 全局政策库：167 政策（36 `link_only`）/ 341 文件 / 19,375 条款 / 177 条件；演示企业：`enterprises=1`、`enterprise_profiles=1`（`北京双湃智安` / `110000` / `I65` / `confirmed` / `is_active=true`） |
-| C2 冒烟 | 未登录 401；admin 登录后 `/api/enterprises` 200（used=1/20）、`/api/profiles/active` 200、`/api/enterprises/smart-intake` 200（39.2ms、`mode=dictionary`）、敏感字段 422 `sensitive_field_rejected`、`tenant_id` 注入 422 `tenant_id_not_allowed` |
+| C4 冒烟 | 未登录 401；`tenant_id` 注入 422；双湃默认 `policy_types=[]` 实库 167 篇纯计算 `0.8–1.1ms`、热查询 `25ms`、快照摘要 `8ms`（`source=snapshot`、`strong=0`/`possible=4`/`low=0`/`closed_excluded=3`）；设典型 `['资质认定','财政补贴','税收优惠','研发创新']` 时 `strong=1`/`possible=3`；设语料实际值 `['资质认定','研发支持','税收优惠']` 时 `strong=3`/`possible=1` |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
 
 **容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**
@@ -172,7 +171,8 @@ docker compose run --rm --no-deps `
 
 - `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库。
 - 旧包容器已停止；原包与体检副本均为只读参考。
-- **当前 HEAD 为 `27c82e9`；下一步等待用户确认本轮修复提交与 `docs/cards/C4-匹配引擎与政策雷达卡.md` 白名单后正式进入 C4 编码。**
+- **当前字典与语料差异提醒（C4 实测发现）**：`backend/services/dictionary.py` 的 `ALLOWED_POLICY_TYPES` 列为 `'研发创新'`，而 PG16 实际导入语料使用 `'研发支持'`（5 篇）与 `'政策指引'`（1 篇）；后续演示口径对齐时可按需补充别名或扩字典。
+- **当前 HEAD 为 `f971b4c`；C4 已完成实测待用户确认 commit，下一步进入 C5（五段解读 + citation_gate + 复核）。**
 - 旧基座 407 项合同测试已随合同业务迁出；新基座基线为 `tests/test_c0_base.py` 15 项 + C1 10 项。
 - 原计划 `8083` 被 `gemini-web2api-go.exe` 占用，C0 收尾已改用 `8084`；8084 已核验 `127.0.0.1 / 0.0.0.0 / [::]` 均无占用。
 - 36 篇仅外链政策无正文；统一标「正文待补充（仅外链）」，不进自动解读/引用，不补抓。

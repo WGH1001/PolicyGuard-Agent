@@ -65,6 +65,7 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     from backend.routers.audit import create_audit_router
     from backend.routers.auth import create_auth_router
     from backend.routers.enterprises import create_enterprises_router
+    from backend.routers.matches import create_matches_router
     from backend.routers.model_config import create_model_config_router
     from backend.routers.profiles import create_profiles_router
 
@@ -73,6 +74,7 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     app.include_router(create_model_config_router(session_factory))
     app.include_router(create_enterprises_router(session_factory))
     app.include_router(create_profiles_router(session_factory))
+    app.include_router(create_matches_router(session_factory))
 
     from fastapi import Request as _Request
 

@@ -3,9 +3,11 @@
 
 C0 只保留登录、用户/部门管理、审计查询所需模型；业务契约在 C1 起新增。
 """
+from datetime import date
+from decimal import Decimal
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 
 class AuditLogOut(BaseModel):
@@ -181,3 +183,106 @@ class SmartIntakeDraftOut(BaseModel):
     fallback_reason: Optional[str] = None
     provenance: dict[str, Any]
     needs_confirmation: bool = True
+
+
+# =============================================================================
+# C4 · 确定性政策匹配与雷达契约（全程定点 Decimal 字符串序列化，严禁浮点误差）
+# =============================================================================
+
+_SCORE_QUANT = Decimal('0.0001')
+
+
+def _fmt_decimal(value: Decimal) -> str:
+    return format(value.quantize(_SCORE_QUANT), 'f')
+
+
+class MatchScoreBreakdownOut(BaseModel):
+    region: Decimal
+    industry: Decimal
+    policy_type: Decimal
+    keyword: Decimal
+    timeliness: Decimal
+    decay: Decimal
+
+    @field_serializer('region', 'industry', 'policy_type', 'keyword', 'timeliness', 'decay')
+    def _serialize_dec(self, value: Decimal) -> str:
+        return _fmt_decimal(value)
+
+
+class MatchItemOut(BaseModel):
+    policy_id: str
+    title: str
+    issuer: Optional[str] = None
+    document_no: Optional[str] = None
+    region_code: Optional[str] = None
+    region_name: Optional[str] = None
+    policy_type: Optional[str] = None
+    source_url: Optional[str] = None
+    status: str = ''
+    published_at: Optional[date] = None
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    deadline: Optional[date] = None
+    relevance: Literal['strong', 'possible', 'low']
+    score: Decimal
+    score_breakdown: MatchScoreBreakdownOut
+    matched_fields: list[str] = Field(default_factory=list)
+    match_reasons: list[str] = Field(default_factory=list)
+    matched_keywords: list[str] = Field(default_factory=list)
+    window_closed: bool = False
+    window_reason: Optional[str] = None
+    content_status: str = 'link_only'
+    body_status_label: Optional[str] = None
+    auto_interpretation_enabled: bool = False
+    application_windows: list[dict[str, Any]] = Field(default_factory=list)
+
+    @field_serializer('score')
+    def _serialize_score(self, value: Decimal) -> str:
+        return _fmt_decimal(value)
+
+
+class MatchCountsOut(BaseModel):
+    strong: int = 0
+    possible: int = 0
+    low: int = 0
+    closed: int = 0
+    closed_excluded: int = 0
+    total: int = 0
+
+
+class MatchProfileSummaryOut(BaseModel):
+    enterprise_id: int
+    name: str
+    region_code: Optional[str] = None
+    region_name: Optional[str] = None
+    industry_code: Optional[str] = None
+    industry_name: Optional[str] = None
+    scale: Optional[str] = None
+    policy_types: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    qualifications: list[str] = Field(default_factory=list)
+    profile_status: str = 'draft'
+    is_active: bool = False
+
+
+class MatchResponseOut(BaseModel):
+    profile: MatchProfileSummaryOut
+    as_of: str
+    include_closed: bool = False
+    counts: MatchCountsOut
+    total_policies_scanned: int = 0
+    items: list[MatchItemOut] = Field(default_factory=list)
+    elapsed_ms: int = 0
+    computed_at: Optional[str] = None
+
+
+class MatchSummaryOut(BaseModel):
+    active: bool = False
+    confirmed: bool = False
+    profile_name: Optional[str] = None
+    profile_status: Optional[str] = None
+    as_of: str
+    counts: MatchCountsOut
+    due_soon_count: int = 0
+    source: Literal['snapshot', 'live', 'none'] = 'none'
+    elapsed_ms: int = 0

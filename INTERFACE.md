@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.2（2026-12-14）
-> 状态：**C0 已冻结；C1 已落地并提交（`966adad`）；C2 已实现待验收提交；C4/C5 仍为规划签名。**
+> 版本：v0.3（2026-12-14）
+> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换 `27c82e9`、维护收口 `f971b4c` 已冻结/提交；C4 匹配引擎与雷达已实现实测全绿（待确认提交）；C5 仍为规划签名。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -32,21 +32,33 @@ def import_package(session: Session, package: PiPackage) -> dict: ...
 
 ---
 
-## 1. 核心算法接口（C4/C5 规划）
+## 1. 核心算法接口（C4 已实现待确认冻结；C5 规划）
 
 ```python
 # core/matching.py
-def score_pair(profile, policy, industries, as_of, include_closed=False) -> dict | None: ...
-def query_matches(session, tenant_id, profile_id=None, as_of=None,
-                  include_closed=False) -> dict: ...
+def region_prefix(region_code: str | None) -> str: ...
+def window_reason(policy, as_of: date) -> str | None: ...
+def load_matching_weights(config_path: Path | None = None) -> MatchingWeights: ...
+def score_pair(profile, policy, industries, as_of=None, include_closed=False,
+               weights=None) -> dict | None: ...
+def rank_matches(items) -> list[dict]: ...
 
-# core/citation_gate.py
+# backend/services/matching.py
+def query_matches(session, tenant_id: int, profile_id: int | None = None,
+                  as_of: date | None = None, include_closed: bool = False,
+                  *, tier: str | None = None, keyword: str | None = None) -> dict: ...
+def refresh_matches(session, tenant_id: int, profile_id: int | None = None,
+                    as_of: date | None = None, include_closed: bool = False,
+                    *, actor: dict | None = None) -> dict: ...
+def get_match_summary(session, tenant_id: int, as_of: date | None = None) -> dict: ...
+
+# core/citation_gate.py（C5 规划）
 def validate_citations(session, tenant_id, payload) -> dict: ...
 
-# core/handout.py
+# core/handout.py（C8 规划）
 def build_handout(session, tenant_id, policy_id, profile_id) -> dict: ...
 
-# services/interpretation.py
+# services/interpretation.py（C5 规划）
 def get_interpretation(session, tenant_id, policy_id, profile_id) -> dict: ...
 async def generate_interpretation(session, tenant_id, policy_id, profile_id,
                                   gateway) -> dict: ...
@@ -156,6 +168,7 @@ class GateResult:
 - 跨租户一律 404，不泄露存在性。
 - 错误结构：`{"detail": {"code": "...", "message": "..."}}`。
 - C2 错误码：`enterprise_limit_reached`（409）、`enterprise_name_exists`（409）、`enterprise_archived`（409）、`enterprise_not_found`（404）、`no_active_enterprise`（404）、`tenant_id_not_allowed`（422）、`sensitive_field_rejected`（422）、`field_not_allowed`（422）、`required_field_missing`（422）、`invalid_region_code`（422）、`invalid_industry_code`（422）、`invalid_scale`（422）、`unsupported_media_type`（415）、`profile_not_confirmed`（409，C4 消费预留）。
+- C4 错误码：`invalid_date`（422）、`invalid_tier`（422）、`invalid_profile_id`（422）、`tenant_id_not_allowed`（422）、`no_active_enterprise`（404）、`enterprise_not_found`（404）、`profile_not_confirmed`（409）、`enterprise_archived`（409）；`score` 与 `score_breakdown.*` 统一以 4 位定点 `Decimal` 字符串输出（例 `"0.7500"`）。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -166,8 +179,8 @@ class GateResult:
 |---|---|---|
 | C0 | auth/tenant/health/模型配置接口 | 已冻结 |
 | C1 | 建表/种子、PI 导入、仅外链政策守卫 | 已冻结（`966adad`） |
-| C2 | 企业画像、激活、双轨建档、双湃种子、迁移脚本 | 已实现待确认冻结 |
-| C4 | matching 签名与权重配置 | 规划 |
+| C2 | 企业画像、激活、双轨建档、双湃种子、迁移脚本 | 已冻结（`fbe0237` / `f971b4c`） |
+| C4 | matching 签名、权重配置与定点序列化 | 已实现待确认冻结 |
 | C5 | citation_gate 签名与错误码 | 规划 |
 | C6 | QA/自评接口 | 规划 |
 | C8 | handout 接口 | 规划 |

@@ -38,6 +38,7 @@ declare module 'vue' {
     ElTabs: typeof import('element-plus/es/components/tabs/index')['ElTabs']
     ElTag: typeof import('element-plus/es/components/tag/index')['ElTag']
     ElTooltip: typeof import('element-plus/es/components/tooltip/index')['ElTooltip']
+    MatchTier: typeof import('./src/components/MatchTier.vue')['default']
     ModelConfigForm: typeof import('./src/components/ModelConfigForm.vue')['default']
     PlaceholderPage: typeof import('./src/components/PlaceholderPage.vue')['default']
     ProfileCard: typeof import('./src/components/ProfileCard.vue')['default']

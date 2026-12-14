@@ -16,6 +16,8 @@ import type {
   EnterpriseUpdatePayload,
   HealthReadyResponse,
   LoginResponse,
+  MatchResponse,
+  MatchSummaryResponse,
   MeResponse,
   ProfileConfirmPayload,
   SmartIntakePayload,
@@ -166,5 +168,29 @@ export const enterpriseApi = {
 export const profileApi = {
   getActive(): Promise<EnterpriseItem> {
     return get<EnterpriseItem>('/profiles/active')
+  },
+}
+
+export const matchApi = {
+  query(params?: {
+    profile_id?: number
+    as_of?: string
+    include_closed?: boolean
+    tier?: string
+    keyword?: string
+  }): Promise<MatchResponse> {
+    return get<MatchResponse>('/matches', { params })
+  },
+  refresh(payload?: {
+    profile_id?: number
+    as_of?: string
+    include_closed?: boolean
+  }): Promise<MatchResponse> {
+    return post<MatchResponse>('/matches/refresh', payload || {})
+  },
+  summary(asOf?: string): Promise<MatchSummaryResponse> {
+    return get<MatchSummaryResponse>('/matches/summary', {
+      params: asOf ? { as_of: asOf } : undefined,
+    })
   },
 }

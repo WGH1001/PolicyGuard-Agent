@@ -276,3 +276,96 @@ export interface ProfileConfirmPayload {
   qualifications?: string[]
   attributes?: Record<string, AttributeState>
 }
+
+export type MatchRelevance = 'strong' | 'possible' | 'low'
+
+export interface MatchScoreBreakdown {
+  region: string
+  industry: string
+  policy_type: string
+  keyword: string
+  timeliness: string
+  decay: string
+}
+
+export interface MatchApplicationWindow {
+  window_id: string
+  batch_no?: string | null
+  open_at?: string | null
+  close_at?: string | null
+}
+
+export interface MatchItem {
+  policy_id: string
+  title: string
+  issuer: string | null
+  document_no: string | null
+  region_code: string | null
+  region_name: string | null
+  policy_type: string | null
+  source_url: string | null
+  status: string
+  published_at: string | null
+  effective_from: string | null
+  effective_to: string | null
+  deadline: string | null
+  relevance: MatchRelevance
+  score: string
+  score_breakdown: MatchScoreBreakdown
+  matched_fields: string[]
+  match_reasons: string[]
+  matched_keywords: string[]
+  window_closed: boolean
+  window_reason: string | null
+  content_status: 'full_text' | 'link_only' | string
+  body_status_label: string | null
+  auto_interpretation_enabled: boolean
+  application_windows: MatchApplicationWindow[]
+}
+
+export interface MatchCounts {
+  strong: number
+  possible: number
+  low: number
+  closed: number
+  closed_excluded: number
+  total: number
+}
+
+export interface MatchProfileSummary {
+  enterprise_id: number
+  name: string
+  region_code: string | null
+  region_name: string | null
+  industry_code: string | null
+  industry_name: string | null
+  scale: string | null
+  policy_types: string[]
+  keywords: string[]
+  qualifications: string[]
+  profile_status: string
+  is_active: boolean
+}
+
+export interface MatchResponse {
+  profile: MatchProfileSummary
+  as_of: string
+  include_closed: boolean
+  counts: MatchCounts
+  total_policies_scanned: number
+  items: MatchItem[]
+  elapsed_ms: number
+  computed_at?: string | null
+}
+
+export interface MatchSummaryResponse {
+  active: boolean
+  confirmed: boolean
+  profile_name: string | null
+  profile_status: string | null
+  as_of: string
+  counts: MatchCounts
+  due_soon_count: number
+  source: 'snapshot' | 'live' | 'none'
+  elapsed_ms: number
+}

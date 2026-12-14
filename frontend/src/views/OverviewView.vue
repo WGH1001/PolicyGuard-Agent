@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { matchApi } from '@/api'
+import type { MatchSummaryResponse } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useProfileStore } from '@/stores/profile'
 import ProfileCard from '@/components/ProfileCard.vue'
@@ -9,22 +11,57 @@ const router = useRouter()
 const authStore = useAuthStore()
 const profileStore = useProfileStore()
 
-const stats = [
-  { label: '政策库', value: '167', note: '131 篇有正文 · 36 篇仅外链' },
-  { label: '条款坐标', value: '19,375', note: '逐字可回溯' },
-  { label: '黄金条件', value: '177', note: '匹配回归基准' },
-  { label: '来源台账', value: '14', note: '全局共享 · 仅管理员维护' },
-]
+const matchSummary = ref<MatchSummaryResponse | null>(null)
+
+const stats = computed(() => {
+  const s = matchSummary.value
+  const hasMatch = Boolean(s?.active && s?.confirmed)
+  return [
+    {
+      label: '强相关政策',
+      value: hasMatch ? String(s!.counts.strong) : '—',
+      note: hasMatch ? '相关性 ≥ 0.70 · 点击查看' : '激活并确认画像后自动计算',
+      clickable: true,
+    },
+    {
+      label: '可能相关政策',
+      value: hasMatch ? String(s!.counts.possible) : '—',
+      note: hasMatch ? '相关性 0.40–0.69 · 点击查看' : '当前租户隔离统计',
+      clickable: true,
+    },
+    {
+      label: '临近截止（30天内）',
+      value: hasMatch ? String(s!.due_soon_count) : '—',
+      note: hasMatch ? `另有 ${s!.counts.closed_excluded} 条已关闭项默认隐藏` : '按真实截止日期计算',
+      clickable: true,
+    },
+    {
+      label: '共享政策库',
+      value: '167',
+      note: '131 篇有正文 · 36 篇仅外链',
+      clickable: false,
+    },
+  ]
+})
 
 const greeting = computed(() => {
   const name = authStore.user?.display_name || authStore.user?.username || '用户'
   return `欢迎回来，${name}`
 })
 
+async function fetchSummary(): Promise<void> {
+  try {
+    matchSummary.value = await matchApi.summary()
+  } catch {
+    matchSummary.value = null
+  }
+}
+
 onMounted(() => {
   if (!profileStore.loaded) {
     void profileStore.fetchActive()
   }
+  void fetchSummary()
 })
 </script>
 
@@ -73,7 +110,14 @@ onMounted(() => {
     </el-card>
 
     <div class="stat-grid">
-      <el-card v-for="item in stats" :key="item.label" shadow="never" class="stat-card">
+      <el-card
+        v-for="item in stats"
+        :key="item.label"
+        shadow="never"
+        class="stat-card"
+        :class="{ clickable: item.clickable }"
+        @click="item.clickable && router.push('/matches')"
+      >
         <div class="stat-label">{{ item.label }}</div>
         <div class="stat-value">{{ item.value }}</div>
         <div class="stat-note">{{ item.note }}</div>
@@ -84,7 +128,7 @@ onMounted(() => {
       <template #header>
         <div class="card-head">
           <span>徐总演示主线（C1 → C2 → C4 → C5）</span>
-          <el-tag type="primary" effect="plain">C2 企业画像已接入</el-tag>
+          <el-tag type="primary" effect="plain">C4 匹配雷达已接入</el-tag>
         </div>
       </template>
       <div class="flow-steps">
@@ -95,7 +139,7 @@ onMounted(() => {
             <div class="step-desc">录入地区、行业、政策类型、关键词与已有资质，确认后激活。</div>
           </div>
         </div>
-        <div class="flow-step">
+        <div class="flow-step active-step" @click="router.push('/matches')">
           <div class="step-no">02</div>
           <div>
             <div class="step-title">政策匹配</div>
@@ -214,6 +258,16 @@ onMounted(() => {
 
 .stat-card {
   border-radius: 12px;
+}
+
+.stat-card.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.stat-card.clickable:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
 }
 
 .stat-label {

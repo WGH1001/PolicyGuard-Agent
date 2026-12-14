@@ -1,17 +1,529 @@
 <script setup lang="ts">
-import PlaceholderPage from '@/components/PlaceholderPage.vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { matchApi } from '@/api'
+import type { MatchItem, MatchResponse } from '@/api/types'
+import { useProfileStore } from '@/stores/profile'
+import MatchTier from '@/components/MatchTier.vue'
+
+const router = useRouter()
+const profileStore = useProfileStore()
+
+function todayIso(): string {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+const loading = ref(false)
+const refreshing = ref(false)
+const errorCode = ref('')
+const errorMessage = ref('')
+
+const asOf = ref(todayIso())
+const includeClosed = ref(false)
+const selectedTier = ref<'' | 'strong' | 'possible' | 'low'>('')
+const keyword = ref('')
+
+const matchData = ref<MatchResponse | null>(null)
+
+const strongItems = computed<MatchItem[]>(() =>
+  (matchData.value?.items || []).filter((it) => it.relevance === 'strong'),
+)
+const possibleItems = computed<MatchItem[]>(() =>
+  (matchData.value?.items || []).filter((it) => it.relevance === 'possible'),
+)
+const lowItems = computed<MatchItem[]>(() =>
+  (matchData.value?.items || []).filter((it) => it.relevance === 'low'),
+)
+
+function extractApiError(err: unknown, fallback: string): { code: string; message: string } {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  if (detail && typeof detail === 'object') {
+    return {
+      code: String((detail as { code?: string }).code || ''),
+      message: String((detail as { message?: string }).message || fallback),
+    }
+  }
+  if (typeof detail === 'string' && detail.trim()) {
+    return { code: '', message: detail }
+  }
+  if (err instanceof Error && err.message) {
+    return { code: '', message: err.message }
+  }
+  return { code: '', message: fallback }
+}
+
+async function fetchMatches(): Promise<void> {
+  loading.value = true
+  errorCode.value = ''
+  errorMessage.value = ''
+  try {
+    const res = await matchApi.query({
+      as_of: asOf.value || undefined,
+      include_closed: includeClosed.value,
+      tier: selectedTier.value || undefined,
+      keyword: keyword.value.trim() || undefined,
+    })
+    matchData.value = res
+    if (!profileStore.loaded) {
+      void profileStore.fetchActive()
+    }
+  } catch (err) {
+    matchData.value = null
+    const parsed = extractApiError(err, '读取政策匹配结果失败')
+    errorCode.value = parsed.code
+    errorMessage.value = parsed.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function handleRefreshSnapshot(): Promise<void> {
+  refreshing.value = true
+  try {
+    await matchApi.refresh({
+      as_of: asOf.value || undefined,
+      include_closed: includeClosed.value,
+    })
+    ElMessage.success('已按当前激活画像重新计算并保存匹配快照')
+    await fetchMatches()
+  } catch (err) {
+    const parsed = extractApiError(err, '重新计算匹配失败')
+    ElMessage.error(parsed.message)
+  } finally {
+    refreshing.value = false
+  }
+}
+
+function selectTierPill(tier: '' | 'strong' | 'possible' | 'low'): void {
+  selectedTier.value = selectedTier.value === tier ? '' : tier
+  void fetchMatches()
+}
+
+function resetFilters(): void {
+  asOf.value = todayIso()
+  includeClosed.value = false
+  selectedTier.value = ''
+  keyword.value = ''
+  void fetchMatches()
+}
+
+onMounted(() => {
+  void fetchMatches()
+})
 </script>
 
 <template>
-  <PlaceholderPage
-    title="匹配结果"
-    subtitle="确定性权重打分：地区、行业、类型、关键词、时效性；结果按租户隔离。"
-    stage="C2 起接入"
-    :bullets="[
-      '强匹配 ≥ 0.70 / 可申报 ≥ 0.40 / 低匹配，低匹配封顶',
-      'Decimal 权重计算，禁止浮点误差影响排序',
-      '每条匹配结果保留命中的条件与条款坐标',
-      '177 条黄金条件作为回归基准',
-    ]"
-  />
+  <div class="matches-page">
+    <div class="page-head">
+      <div>
+        <h2>政策匹配雷达</h2>
+        <p>确定性三级硬过滤（地区前缀 → 行业交集 → 窗口判定）与三档相关性打分，全程零模型猜测、无原因不展示。</p>
+      </div>
+      <div class="head-actions">
+        <el-button @click="router.push('/enterprises')">切换 / 编辑画像</el-button>
+        <el-button
+          type="primary"
+          :loading="refreshing"
+          :disabled="errorCode === 'no_active_enterprise' || errorCode === 'profile_not_confirmed'"
+          @click="handleRefreshSnapshot"
+        >
+          重算并保存快照
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 无激活企业引导 -->
+    <el-card v-if="!loading && errorCode === 'no_active_enterprise'" shadow="never" class="state-card">
+      <el-empty description="当前租户尚未激活任何企业画像，请先建立并激活企业档案。">
+        <el-button type="primary" @click="router.push({ path: '/enterprises', query: { action: 'smart-intake' } })">
+          立即智能建档
+        </el-button>
+        <el-button @click="router.push('/enterprises')">前往企业列表</el-button>
+      </el-empty>
+    </el-card>
+
+    <!-- 画像未确认引导 -->
+    <el-card v-else-if="!loading && errorCode === 'profile_not_confirmed'" shadow="never" class="state-card">
+      <el-empty description="当前激活企业画像尚未完成人工确认，请确认所在地区与所属行业后再进行政策匹配。">
+        <el-button type="primary" @click="router.push('/enterprises')">前往确认画像</el-button>
+      </el-empty>
+    </el-card>
+
+    <!-- 其他错误 -->
+    <el-alert
+      v-else-if="errorMessage"
+      type="error"
+      show-icon
+      :closable="false"
+      :title="errorMessage"
+    >
+      <template #default>
+        <el-button size="small" type="primary" link @click="fetchMatches">重试</el-button>
+      </template>
+    </el-alert>
+
+    <template v-else>
+      <!-- 激活画像摘要条 -->
+      <el-card v-if="matchData" shadow="never" class="profile-bar">
+        <div class="profile-summary-row">
+          <div class="summary-left">
+            <span class="ent-title">{{ matchData.profile.name }}</span>
+            <el-tag size="small" type="primary" effect="light">{{ matchData.profile.region_name || '未填地区' }}</el-tag>
+            <el-tag size="small" effect="plain">{{ matchData.profile.industry_name || '未填行业' }}</el-tag>
+            <el-tag v-if="matchData.profile.scale" size="small" type="info" effect="plain">
+              {{ matchData.profile.scale }}
+            </el-tag>
+          </div>
+          <div class="summary-right">
+            <span>已扫描 {{ matchData.total_policies_scanned }} 条政策</span>
+            <span class="dot">·</span>
+            <span>基准日 {{ matchData.as_of }}</span>
+            <span class="dot">·</span>
+            <span>耗时 {{ matchData.elapsed_ms }} ms</span>
+          </div>
+        </div>
+        <div v-if="matchData.profile.keywords.length || matchData.profile.policy_types.length" class="summary-tags">
+          <span v-if="matchData.profile.policy_types.length" class="mini-label">关注类型：</span>
+          <el-tag v-for="pt in matchData.profile.policy_types" :key="pt" size="small" type="success" effect="plain">
+            {{ pt }}
+          </el-tag>
+          <span v-if="!matchData.profile.policy_types.length" class="mini-hint">
+            尚未设置关注政策类型（可在企业画像页补充，命中偏好可额外加分）
+          </span>
+          <span v-if="matchData.profile.keywords.length" class="mini-label gap">关键词：</span>
+          <el-tag v-for="kw in matchData.profile.keywords" :key="kw" size="small" effect="plain">
+            {{ kw }}
+          </el-tag>
+        </div>
+      </el-card>
+
+      <!-- 三档统计胶囊 -->
+      <div v-if="matchData" class="tier-pills">
+        <button
+          type="button"
+          class="pill-card strong"
+          :class="{ active: selectedTier === 'strong' }"
+          @click="selectTierPill('strong')"
+        >
+          <span class="pill-label">强相关（≥ 0.70）</span>
+          <span class="pill-num">{{ matchData.counts.strong }}</span>
+        </button>
+        <button
+          type="button"
+          class="pill-card possible"
+          :class="{ active: selectedTier === 'possible' }"
+          @click="selectTierPill('possible')"
+        >
+          <span class="pill-label">可能相关（0.40–0.69）</span>
+          <span class="pill-num">{{ matchData.counts.possible }}</span>
+        </button>
+        <button
+          type="button"
+          class="pill-card low"
+          :class="{ active: selectedTier === 'low' }"
+          @click="selectTierPill('low')"
+        >
+          <span class="pill-label">较低相关（&lt; 0.40 / 关闭）</span>
+          <span class="pill-num">{{ matchData.counts.low }}</span>
+        </button>
+        <button
+          type="button"
+          class="pill-card total"
+          :class="{ active: selectedTier === '' }"
+          @click="selectTierPill('')"
+        >
+          <span class="pill-label">当前命中总计</span>
+          <span class="pill-num">{{ matchData.counts.total }}</span>
+        </button>
+      </div>
+
+      <!-- 筛选栏 -->
+      <el-card shadow="never" class="filter-card">
+        <div class="filter-row">
+          <div class="filter-group">
+            <label class="f-label">基准日</label>
+            <el-input
+              v-model="asOf"
+              type="date"
+              size="small"
+              style="width: 155px"
+              @change="fetchMatches"
+            />
+          </div>
+          <div class="filter-group">
+            <label class="f-label">关键词</label>
+            <el-input
+              v-model="keyword"
+              size="small"
+              clearable
+              placeholder="搜政策标题 / 机关 / 文号"
+              style="width: 220px"
+              @keyup.enter="fetchMatches"
+              @clear="fetchMatches"
+            />
+          </div>
+          <div class="filter-group">
+            <el-switch
+              v-model="includeClosed"
+              active-text="含已截止 / 未生效政策"
+              inactive-text="仅有效窗口"
+              @change="fetchMatches"
+            />
+          </div>
+          <div class="filter-spacer"></div>
+          <el-button size="small" type="primary" :loading="loading" @click="fetchMatches">查询</el-button>
+          <el-button size="small" @click="resetFilters">重置</el-button>
+        </div>
+      </el-card>
+
+      <el-alert
+        v-if="matchData && !includeClosed && matchData.counts.closed_excluded > 0"
+        type="info"
+        show-icon
+        :closable="false"
+        :title="`已按当前基准日自动隐藏 ${matchData.counts.closed_excluded} 条已截止 / 未生效 / 非现行政策；如需核查历史政策，可开启「含已截止 / 未生效政策」开关（关闭项封顶较低相关）。`"
+      />
+
+      <!-- 结果列表 -->
+      <div v-loading="loading" class="results-wrap">
+        <el-empty
+          v-if="!loading && matchData && matchData.items.length === 0"
+          description="当前筛选条件下暂无匹配政策，可尝试展开已截止政策、清空关键词或调整企业画像。"
+        >
+          <el-button v-if="!includeClosed" type="primary" @click="includeClosed = true; fetchMatches()">
+            展开已截止 / 未生效政策
+          </el-button>
+          <el-button @click="router.push('/enterprises')">调整企业画像</el-button>
+        </el-empty>
+
+        <template v-else-if="matchData">
+          <MatchTier
+            v-if="strongItems.length"
+            tier="strong"
+            title="强相关"
+            threshold-label="相关性分值 ≥ 0.70 且窗口有效"
+            :items="strongItems"
+            :as-of="matchData.as_of"
+          />
+          <MatchTier
+            v-if="possibleItems.length"
+            tier="possible"
+            title="可能相关"
+            threshold-label="相关性分值 0.40–0.69 且窗口有效"
+            :items="possibleItems"
+            :as-of="matchData.as_of"
+          />
+          <MatchTier
+            v-if="lowItems.length"
+            tier="low"
+            title="较低相关"
+            threshold-label="分值 < 0.40 或窗口已关闭封顶"
+            :items="lowItems"
+            :as-of="matchData.as_of"
+          />
+        </template>
+      </div>
+    </template>
+
+    <div class="disclaimer-bar">
+      免责说明：本页仅基于企业轻量画像与政策公开元数据/正文执行确定性相关性筛选，不构成申报资格认定，不承诺申报通过，也不替代官方审核；「正文待补充（仅外链）」政策仅展示元数据匹配结果，不生成自动解读。
+    </div>
+  </div>
 </template>
+
+<style scoped>
+.matches-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.page-head h2 {
+  margin: 0;
+  font-size: 20px;
+  color: var(--navy);
+}
+
+.page-head p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--mut);
+}
+
+.head-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.state-card,
+.profile-bar,
+.filter-card {
+  border-radius: 12px;
+}
+
+.profile-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.summary-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ent-title {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--navy);
+}
+
+.summary-right {
+  font-size: 12px;
+  color: var(--mut);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dot {
+  color: #cbd5e1;
+}
+
+.summary-tags {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mini-label {
+  font-size: 12px;
+  color: var(--mut);
+  font-weight: 600;
+}
+
+.mini-label.gap {
+  margin-left: 10px;
+}
+
+.mini-hint {
+  font-size: 12px;
+  color: var(--amber);
+}
+
+.tier-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pill-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.pill-card:hover {
+  border-color: #93c5fd;
+}
+
+.pill-card.active {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.pill-label {
+  font-size: 12.5px;
+  color: var(--txt-sec);
+  font-weight: 600;
+}
+
+.pill-num {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--navy);
+}
+
+.pill-card.strong .pill-num {
+  color: var(--green);
+}
+
+.pill-card.possible .pill-num {
+  color: var(--amber);
+}
+
+.pill-card.low .pill-num {
+  color: var(--mut);
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.filter-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.f-label {
+  font-size: 12.5px;
+  color: var(--txt-sec);
+  font-weight: 600;
+}
+
+.filter-spacer {
+  flex: 1;
+}
+
+.results-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 120px;
+}
+
+.disclaimer-bar {
+  padding: 10px 14px;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.6;
+}
+
+@media (max-width: 1000px) {
+  .tier-pills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>

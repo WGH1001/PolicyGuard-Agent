@@ -1,0 +1,30 @@
+# 策衡（PolicyGuard）政策匹配权重配置（C4 冻结，严格对齐 AGENTS.md 铁律 2）
+# 注意：任何权重或阈值调整必须同步评测并回写 AGENTS.md。
+
+weights:
+  region:
+    national: "0.20"
+    provincial: "0.25"
+    local: "0.30"      # 市级 / 区县
+  industry:
+    matched: "0.30"
+    missing: "0.10"    # 政策无行业标签时放行但降档
+  policy_type:
+    matched: "0.20"
+    missing: "0.08"    # 政策类型为空时放行但降档
+    unmatched: "0.00"
+  keyword:
+    per_hit: "0.05"
+    max_hits: 3
+  timeliness:
+    with_deadline: "0.05"
+    open_ended: "0.03"
+    closed: "0.00"
+
+decay:
+  missing_industry: "0.80"
+  missing_policy_type: "0.80"
+
+thresholds:
+  strong: "0.70"
+  possible: "0.40"
