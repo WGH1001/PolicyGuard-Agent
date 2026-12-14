@@ -1,7 +1,7 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.3（2026-12-14）
-> 状态：**C0 baseline `52daf1a`、C1 `966adad` 已提交；C2 企业画像/双湃预置/双轨智能建档已完成并实测全绿（待用户确认 commit）。**
+> 版本：v0.4（2026-12-14）
+> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换与 PRD 入库 `27c82e9` 已提交；本轮完成本地环境清理、`GLM-5.2-Inner` 下架同步、`smart_intake` 优先级收口及 C4 任务卡起草（未 commit，待确认后进 C4 编码）。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
@@ -15,12 +15,15 @@
 |---|---|
 | 仓库 | `E:\agent\PolicyGuard-Agent` |
 | 分支 | `main` |
-| 最新 commit | `966adad`（C1：建立政策库数据模型并完成 PI 数据包幂等导入） |
+| 最新 commit | `27c82e9`（`glm-inner` 下架，更改为内网 `DeepSeek-V4.1-Flash-1017`，同步入库 `docs/prd/` 两份文档） |
 | C1 状态 | **已提交 `966adad`**（13 个文件） |
-| C2 状态 | **已实现并实测全绿（待用户确认 commit）**；含修复 C0 遗留 `http.ts` `'cra_auth'` 键名 Bug、新增 `EnterprisesView.vue` / `ProfileCard.vue` / `stores/profile.ts` 及顶栏/工作台激活画像联动 |
-| C2 卡 | `docs/cards/C2-企业画像双湃预置与智能建档卡.md`（未 commit，已回填实测结果） |
-| PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 已到位并完成 F2 对照；`docs/prd/智能体开发_通用版_要点.md` 已解除误暂存（保持未跟踪、未改动） |
-| 下一 AI 首条纪律 | **先让用户确认 C2 commit；未确认前不得 commit/amend。** |
+| C2 状态 | **已提交 `fbe0237`**（27 个文件，`pytest` 40 passed，`vue-tsc + vite build` 绿，四容器 healthy） |
+| 模型下架同步 | `config/models.yaml` 已切至 `DeepSeek-V4.1-Flash-1017`（`27c82e9`）；本轮已动态化 `tests/test_c0_base.py` 断言并更新 `ModelConfigForm.vue` 默认预设/占位文案（未 commit） |
+| C2 优先级收口 | 本轮已修复 `smart_intake` 优先命中本租户未归档档案/预置企业卡（无 `intro` 零模型调用，有 `intro` 合并补全不覆盖已确定映射）（未 commit） |
+| 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，Key 留空）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
+| C4 卡 | `docs/cards/C4-匹配引擎与政策雷达卡.md`（本轮新起草，待确认白名单后动手编码） |
+| PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
+| 下一 AI 首条纪律 | **先让用户确认本轮清理/修复 commit 及 C4 白名单；未确认前不得 commit/amend。** |
 
 ### 0.2 实测快照（2026-12-14）
 
@@ -121,10 +124,10 @@ docker compose run --rm --no-deps `
 
 ### 0.5 建议接手顺序
 
-1. 用户确认 → 打 C1 commit（只提交 §0.1 的 12 个文件；不要带 `.env`/`data/migration`/`pgdata`/`node_modules`/`dist`）。
-2. C2：企业画像、双湃预置、双轨智能建档（先读 `docs/cards/C2-企业画像双湃预置与智能建档卡.md`）。
-3. C4：匹配引擎（177 条黄金条件测试向量）；C5：五段解读 + 引用闸门。
-4. C3/C6/C7/C8 → C8.5 → C9/C10。
+1. 用户确认本轮收口改动（模型下架同步、`smart_intake` 优先级修复、`HANDOVER.md` 与 `00-架构方案.md` 更新）及 `docs/cards/C4-匹配引擎与政策雷达卡.md` 白名单。
+2. C4：匹配引擎（`core/matching.py`、`config/matching.yaml`，移植 12 组测试向量）+ 雷达页（`MatchesView.vue`、`MatchTier.vue`）+ 工作台真实统计。
+3. C5：五段解读 + `citation_gate` + 复核；C3：政策库/详情/来源治理（严格遵守官方政务定向采集 + 手动导入/离线包边界）。
+4. C6/C7/C8 → C8.5 → C9/C10。
 
 ---
 
@@ -134,17 +137,18 @@ docker compose run --rm --no-deps `
 |---|---|
 | 主基座 | `Contract-Review-Agent` v2.0.39 已复制；C0 已删合同路由/页面，合同实现仅保留在独立仓库 `E:/agent/Contract-Review-Agent` |
 | 基座原始文档 | 独立仓库 `E:/agent/Contract-Review-Agent`（不在本仓复制） |
-| 新工程契约 | 根 `AGENTS.md`；`INTERFACE.md`（v0.1）；本文件 |
-| 架构方案 | `docs/architecture/00-架构方案.md`（C0 已按此落地） |
+| 新工程契约 | 根 `AGENTS.md`；`INTERFACE.md`（v0.2）；本文件 |
+| 架构方案 | `docs/architecture/00-架构方案.md`（C0 已按此落地，已补官方来源采集与代理合规边界） |
 | 页面/路由 | `docs/architecture/01-页面与路由清单.md`（C0 已按此落地） |
 | 算法蓝本 | `docs/architecture/02-核心算法移植蓝本.md` |
-| 任务卡 | `docs/architecture/03-任务卡总览.md`（C0 已执行，C1 已完成待确认，C2 卡已生成） |
+| 任务卡 | `docs/architecture/03-任务卡总览.md`（C0/C1/C2 已提交，C4 卡已起草待确认） |
 | 数据包 | `data/migration/pi_export_20261211/`（76 MB，`VERIFY.json` 全绿） |
 | 旧包 | 原包只读；体检副本 `E:/agent/PI-agent-handover-reference` |
 | 旧容器 | `pi_handover_20261125` 已 down；其他项目容器未动 |
 | 新容器 | `policyguard-app/postgres/redis/nginx` 已启动，四容器 healthy |
 | C0 实测 | `pytest` 15 passed；`vue-tsc --noEmit && vite build` 绿；`/api/health/ready` database=ok、redis=ok；commit `52daf1a` |
-| C1 实测 | SQLite/PG 均导入 167 政策 / 341 文件 / 19,375 条款 / 177 条件；36 篇 link_only；二次导入计数不变；`pytest` 25 passed |
+| C1 实测 | SQLite/PG 均导入 167 政策 / 341 文件 / 19,375 条款 / 177 条件；36 篇 link_only；二次导入计数不变；`pytest` 25 passed；commit `966adad` |
+| C2 实测 | 企业画像/20 上限/单激活/双湃种子/双轨建档，`pytest` 40 passed，`vue-tsc --noEmit && vite build` 绿，四容器 healthy；commit `fbe0237` |
 
 ## 2. 数据包（详见 docs/migration/数据导出说明.md）
 
@@ -160,20 +164,21 @@ docker compose run --rm --no-deps `
 
 ## 3. 下一步
 
-1. C1 commit 已打（见 `git log -1`）；下一步直接进入 C2。
-2. C2：企业/画像 + 双湃预置 + 智能建档。
-3. C3–C10：按 `docs/architecture/03-任务卡总览.md` 推进。
+1. 用户确认本轮收口改动（模型下架同步、`smart_intake` 优先级修复、文档更新）及 C4 白名单。
+2. C4：匹配引擎（`core/matching.py`、`config/matching.yaml`）+ 雷达页（`MatchesView.vue`、`MatchTier.vue`）+ 工作台真实统计。
+3. C5 → C3（严守官方政务定向采集 + 手动导入/离线包边界，不爬第三方商业站）→ C6/C7/C8 → C8.5 → C9/C10。
 
 ## 4. 当前风险
 
-- `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 已到位并完成 C2 F2 口径核对；《智能体开发（通用版）.pdf》思维导图已文本化到 `docs/prd/智能体开发_通用版_要点.md`（供 C8.5 对齐参考）。
+- `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库。
 - 旧包容器已停止；原包与体检副本均为只读参考。
-- **C2 已完成实测，待用户确认 commit；下一步进入 C4（匹配引擎 + 雷达，注意 C2 落单值 `industry_code`，C4 适配器按单元素列表传入）或并行推进 C3。**
+- **当前 HEAD 为 `27c82e9`；下一步等待用户确认本轮修复提交与 `docs/cards/C4-匹配引擎与政策雷达卡.md` 白名单后正式进入 C4 编码。**
 - 旧基座 407 项合同测试已随合同业务迁出；新基座基线为 `tests/test_c0_base.py` 15 项 + C1 10 项。
 - 原计划 `8083` 被 `gemini-web2api-go.exe` 占用，C0 收尾已改用 `8084`；8084 已核验 `127.0.0.1 / 0.0.0.0 / [::]` 均无占用。
 - 36 篇仅外链政策无正文；统一标「正文待补充（仅外链）」，不进自动解读/引用，不补抓。
 - 数据包 76 MB 不入 git；重新生成用 `scripts/export_pi_data.py`。
-- C8.5 尚未实现；C2 已完成 20 上限/单激活/无敏感采集/双轨建档/双湃种子实测，待确认提交。
+- C8.5 尚未实现；C2 已提交 `fbe0237`，本轮已完成 `smart_intake` 优先级修复与 `DeepSeek-V4.1-Flash-1017` 同步，待确认提交后进入 C4。
+- 官方采集与代理合规边界（C3 约束）：已登记政务渠道（`*.gov.cn` 等）定向采集 + 手动导入/离线包保底合规；严禁爬取查策网等第三方商业聚合平台或全量公众号；`pytest` 100% 离线化（HTML fixture）；采集器 HTTP 客户端默认 `trust_env=False`，遇 `198.18.0.0/15` TUN Fake-IP 拦截须在日志明确提示检查 `fake-ip-filter`。
 
 ## 5. 运行入口（C0 已实测）
 

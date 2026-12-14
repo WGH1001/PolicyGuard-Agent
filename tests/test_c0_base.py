@@ -157,14 +157,20 @@ def test_model_config_strict_inner_lock(client, reader_token, auth_headers):
     assert public.status_code == 422
     assert '内网' in public.json()['detail']
 
+    import yaml
+    from core import llm_gateway
+
+    with open(llm_gateway.CONFIG_PATH, 'r', encoding='utf-8') as f:
+        prod_cfg = yaml.safe_load(f)['envs']['prod']
+
     inner_ok = client.put(
         '/api/model-config/my',
         json={
             'provider_name': '公司内网网关',
-            'base_url': 'http://10.0.2.81:3000/v1',
+            'base_url': prod_cfg['base_url'],
             'api_key': 'inner-test-key',
-            'model_flash': 'GLM-5.2-Inner',
-            'model_flagship': 'GLM-5.2-Inner',
+            'model_flash': prod_cfg['models']['flash'],
+            'model_flagship': prod_cfg['models']['flagship'],
             'supports_reasoning_effort': True,
             'enabled': True,
         },
@@ -172,7 +178,7 @@ def test_model_config_strict_inner_lock(client, reader_token, auth_headers):
     )
     assert inner_ok.status_code == 200, inner_ok.text
     assert inner_ok.json()['configured'] is True
-    assert inner_ok.json()['base_url'] == 'http://10.0.2.81:3000/v1'
+    assert inner_ok.json()['base_url'] == prod_cfg['base_url']
 
 
 def test_inner_model_url_allowlist(monkeypatch):
@@ -188,15 +194,22 @@ def test_inner_model_url_allowlist(monkeypatch):
 
 
 def test_gateway_env_switch_and_strict_reject(monkeypatch):
+    import yaml
     from core import llm_gateway
+
+    with open(llm_gateway.CONFIG_PATH, 'r', encoding='utf-8') as f:
+        models_cfg = yaml.safe_load(f)
+    expected_flagship = models_cfg['envs']['prod']['models']['flagship']
+    expected_base_url = models_cfg['envs']['prod']['base_url']
+    expected_timeout = float(models_cfg['envs']['prod']['timeout'])
 
     monkeypatch.setenv('PRIVATE_API_KEY', 'test-key')
     monkeypatch.setenv('MODEL_ENV', 'prod')
     monkeypatch.setenv('STRICT_INNER_MODEL_ONLY', 'true')
     client = llm_gateway.get_llm_client()
-    assert client.base_url == 'http://10.0.2.81:3000/v1'
-    assert client.models['flagship'] == 'GLM-5.2-Inner'
-    assert client.timeout == 60.0
+    assert client.base_url == expected_base_url
+    assert client.models['flagship'] == expected_flagship
+    assert client.timeout == expected_timeout
     assert client.chat_options.get('reasoning_effort') == 'low'
 
     with pytest.raises(RuntimeError):

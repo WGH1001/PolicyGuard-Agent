@@ -816,6 +816,162 @@ def _resolve_intake_gateway(gateway: Any = None) -> tuple[Any, str, Optional[str
         return None, 'dictionary_fallback', f'gateway_init_error:{type(exc).__name__}'
 
 
+def _merge_str_lists(*groups: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for group in groups:
+        for item in group or []:
+            if item and item not in seen:
+                seen.add(item)
+                out.append(item)
+    return out
+
+
+def _lookup_existing_enterprise_draft(
+    session: Session,
+    tenant_id: int,
+    clean_name: str,
+) -> Optional[dict[str, Any]]:
+    """优先命中本租户未归档同名企业（严格按 tenant_id 隔离）。"""
+    ent = (
+        session.query(Enterprise)
+        .filter(
+            Enterprise.tenant_id == tenant_id,
+            Enterprise.name == clean_name,
+            Enterprise.archived_at.is_(None),
+        )
+        .first()
+    )
+    if ent is None:
+        return None
+    prof = (
+        session.query(EnterpriseProfile)
+        .filter(
+            EnterpriseProfile.tenant_id == tenant_id,
+            EnterpriseProfile.enterprise_id == ent.id,
+        )
+        .first()
+    )
+    region_map = dict_svc.get_region_map(session)
+    industry_map = dict_svc.get_industry_map(session, selectable_only=True)
+    region_code = (prof.region_code if prof else None) or ent.region_code
+    industry_code = (prof.industry_code if prof else None) or ent.industry_code
+    scale = prof.scale if prof else None
+    policy_types = list((prof.policy_types if prof and isinstance(prof.policy_types, list) else []) or [])
+    qualifications = list((prof.qualifications if prof and isinstance(prof.qualifications, list) else []) or [])
+    keywords = list((prof.keywords if prof and isinstance(prof.keywords, list) else []) or [])
+    existing_attrs = prof.attributes if (prof and isinstance(prof.attributes, dict)) else {}
+
+    attr_status = dict_svc.build_attribute_status(
+        region_code=region_code,
+        industry_code=industry_code,
+        scale=scale,
+        policy_types=policy_types,
+        qualifications=qualifications,
+        keywords=keywords,
+        existing=existing_attrs,
+    )
+    return {
+        'draft': {
+            'name': ent.name,
+            'region_code': region_code,
+            'region_name': region_map.get(region_code) if region_code else None,
+            'industry_code': industry_code,
+            'industry_name': industry_map.get(industry_code) if industry_code else None,
+            'scale': scale,
+            'policy_types': policy_types,
+            'qualifications': qualifications,
+            'keywords': keywords,
+        },
+        'attribute_status': attr_status,
+        'mode': 'dictionary',
+        'fallback_reason': None,
+        'provenance': {
+            'source': 'tenant_enterprise',
+            'enterprise_matched': True,
+            'matched_fields': ['tenant_enterprise'],
+        },
+        'needs_confirmation': True,
+    }
+
+
+def _lookup_base_for_intake(
+    session: Session,
+    tenant_id: int,
+    clean_name: str,
+) -> tuple[dict[str, Any], bool]:
+    """返回 (基础草稿, 是否命中租户档案或预置企业卡)；不解析 intro 以免误覆盖 LLM 抽取。"""
+    existing = _lookup_existing_enterprise_draft(session, tenant_id, clean_name)
+    if existing is not None:
+        return existing, True
+    matched = dict_svc.lookup_from_dictionary(session, clean_name, None)
+    base_result = {
+        'draft': matched['draft'],
+        'attribute_status': matched['attribute_status'],
+        'mode': 'dictionary',
+        'fallback_reason': None,
+        'provenance': matched['provenance'],
+        'needs_confirmation': True,
+    }
+    return base_result, bool(matched['provenance'].get('demo_card_matched'))
+
+
+def _build_fallback_draft(
+    session: Session,
+    tenant_id: int,
+    base_result: dict[str, Any],
+    base_hit: bool,
+    clean_name: str,
+    clean_intro: str,
+    *,
+    mode: str,
+    fallback_reason: Optional[str],
+) -> dict[str, Any]:
+    """字典/回落草稿构造：若命中本租户已有档案，保留其确定字段并合并 intro 命中项。"""
+    result = lookup_enterprise(session, tenant_id, clean_name, clean_intro or None)
+    if base_hit and base_result['provenance'].get('source') == 'tenant_enterprise':
+        b_draft = base_result['draft']
+        i_draft = result['draft']
+        region_map = dict_svc.get_region_map(session)
+        industry_map = dict_svc.get_industry_map(session, selectable_only=True)
+        merged_region = b_draft['region_code'] or i_draft['region_code']
+        merged_industry = b_draft['industry_code'] or i_draft['industry_code']
+        merged_scale = b_draft['scale'] or i_draft['scale']
+        merged_pt = _merge_str_lists(b_draft['policy_types'], i_draft['policy_types'])
+        merged_qual = _merge_str_lists(b_draft['qualifications'], i_draft['qualifications'])
+        merged_kw = _merge_str_lists(b_draft['keywords'], i_draft['keywords'])
+        result = {
+            'draft': {
+                'name': clean_name,
+                'region_code': merged_region,
+                'region_name': region_map.get(merged_region) if merged_region else None,
+                'industry_code': merged_industry,
+                'industry_name': industry_map.get(merged_industry) if merged_industry else None,
+                'scale': merged_scale,
+                'policy_types': merged_pt,
+                'qualifications': merged_qual,
+                'keywords': merged_kw,
+            },
+            'attribute_status': dict_svc.build_attribute_status(
+                region_code=merged_region,
+                industry_code=merged_industry,
+                scale=merged_scale,
+                policy_types=merged_pt,
+                qualifications=merged_qual,
+                keywords=merged_kw,
+                existing=base_result['attribute_status'],
+            ),
+            'mode': mode,
+            'fallback_reason': fallback_reason,
+            'provenance': dict(base_result['provenance']),
+            'needs_confirmation': True,
+        }
+    else:
+        result['mode'] = mode
+        result['fallback_reason'] = fallback_reason
+    return result
+
+
 def smart_intake(
     session: Session,
     tenant_id: int,
@@ -825,7 +981,13 @@ def smart_intake(
     *,
     actor: Optional[dict] = None,
 ) -> dict[str, Any]:
-    """双轨智能建档（只返回草稿，绝不写入 enterprises / enterprise_profiles）。"""
+    """双轨智能建档（只返回草稿，绝不写入 enterprises / enterprise_profiles）。
+
+    优先级：
+    1) 本租户未归档档案 / 预置企业卡命中且无额外 intro 时，直接返回草稿（零模型调用）；
+    2) 未命中或补充了 intro 时，若有可用内网模型则结构化抽取并合并补全（不覆盖已确定映射）；
+    3) 无 Key 时返回 mode='dictionary'；内网锁拦截/超时/非法 JSON/敏感输出时回落 mode='dictionary_fallback'。
+    """
     tid = _require_tenant_id(tenant_id)
     clean_name = _validate_clean_name(name)
     clean_intro = ''
@@ -836,11 +998,36 @@ def smart_intake(
         if len(clean_intro) > MAX_INTRO_CHARS:
             raise EnterpriseServiceError(422, 'invalid_intro', f'企业简介长度不能超过 {MAX_INTRO_CHARS} 字符')
 
+    base_result, base_hit = _lookup_base_for_intake(session, tid, clean_name)
+    if base_hit and not clean_intro:
+        if actor is not None:
+            _write_audit(
+                session,
+                tenant_id=tid,
+                actor=actor,
+                action='enterprise_smart_intake',
+                target='enterprise:draft',
+                detail={
+                    'name': clean_name,
+                    'mode': 'dictionary',
+                    'fallback_reason': None,
+                    'base_source': base_result['provenance'].get('source'),
+                },
+            )
+        return base_result
+
     client, mode_hint, init_reason = _resolve_intake_gateway(gateway)
     if client is None:
-        result = lookup_enterprise(session, tid, clean_name, clean_intro or None)
-        result['mode'] = mode_hint
-        result['fallback_reason'] = init_reason
+        result = _build_fallback_draft(
+            session,
+            tid,
+            base_result,
+            base_hit,
+            clean_name,
+            clean_intro,
+            mode=mode_hint,
+            fallback_reason=init_reason,
+        )
         if actor is not None:
             _write_audit(
                 session,
@@ -888,25 +1075,38 @@ def smart_intake(
             raise ValueError(fallback_reason)
 
         raw_region = parsed.get('region_code')
-        region_code = str(raw_region).strip() if isinstance(raw_region, str) and str(raw_region).strip() in region_map else None
+        llm_region = str(raw_region).strip() if isinstance(raw_region, str) and str(raw_region).strip() in region_map else None
 
         raw_industry = parsed.get('industry_code')
-        industry_code = str(raw_industry).strip() if isinstance(raw_industry, str) and str(raw_industry).strip() in industry_map else None
+        llm_industry = str(raw_industry).strip() if isinstance(raw_industry, str) and str(raw_industry).strip() in industry_map else None
 
-        scale = dict_svc.normalize_scale(parsed.get('scale'))
-        policy_types = dict_svc.normalize_policy_types(
+        llm_scale = dict_svc.normalize_scale(parsed.get('scale'))
+        llm_policy_types = dict_svc.normalize_policy_types(
             parsed.get('policy_types') if isinstance(parsed.get('policy_types'), list) else None
         )
-        qualifications = dict_svc.normalize_qualifications(
+        llm_qualifications = dict_svc.normalize_qualifications(
             parsed.get('qualifications') if isinstance(parsed.get('qualifications'), list) else None
         )
-        keywords = dict_svc.normalize_keywords(
+        llm_keywords = dict_svc.normalize_keywords(
             parsed.get('keywords') if isinstance(parsed.get('keywords'), list) else None
         )
+
+        # 合并策略：保留已确定的字典/租户档案映射，仅用 LLM 结果补全空缺与增量标签
+        base_draft = base_result['draft']
+        region_code = base_draft['region_code'] or llm_region
+        industry_code = base_draft['industry_code'] or llm_industry
+        scale = base_draft['scale'] or llm_scale
+        policy_types = _merge_str_lists(base_draft['policy_types'], llm_policy_types)
+        qualifications = _merge_str_lists(base_draft['qualifications'], llm_qualifications)
+        keywords = _merge_str_lists(base_draft['keywords'], llm_keywords)
+
         raw_attr = parsed.get('attribute_status') if isinstance(parsed.get('attribute_status'), dict) else {}
         safe_attr_hints = {
-            k: v for k, v in raw_attr.items()
-            if k in _ALLOWED_ATTRIBUTE_KEYS and v in _ALLOWED_ATTRIBUTE_STATES
+            **base_result['attribute_status'],
+            **{
+                k: v for k, v in raw_attr.items()
+                if k in _ALLOWED_ATTRIBUTE_KEYS and v in _ALLOWED_ATTRIBUTE_STATES
+            },
         }
         attr_status = dict_svc.build_attribute_status(
             region_code=region_code,
@@ -935,25 +1135,29 @@ def smart_intake(
             'provenance': {
                 'source': 'llm',
                 'dictionary_verified': True,
+                'base_merged': base_hit,
                 'intro_sanitized': bool(sanitized_intro != clean_intro),
             },
             'needs_confirmation': True,
         }
     except FuturesTimeoutError:
         fallback_reason = 'llm_timeout'
-        result = lookup_enterprise(session, tid, clean_name, clean_intro or None)
-        result['mode'] = 'dictionary_fallback'
-        result['fallback_reason'] = fallback_reason
+        result = _build_fallback_draft(
+            session, tid, base_result, base_hit, clean_name, clean_intro,
+            mode='dictionary_fallback', fallback_reason=fallback_reason,
+        )
     except (ValueError, json.JSONDecodeError) as exc:
         fallback_reason = fallback_reason or f'invalid_llm_output:{str(exc)[:64]}'
-        result = lookup_enterprise(session, tid, clean_name, clean_intro or None)
-        result['mode'] = 'dictionary_fallback'
-        result['fallback_reason'] = fallback_reason
+        result = _build_fallback_draft(
+            session, tid, base_result, base_hit, clean_name, clean_intro,
+            mode='dictionary_fallback', fallback_reason=fallback_reason,
+        )
     except Exception as exc:
         fallback_reason = f'llm_error:{type(exc).__name__}'
-        result = lookup_enterprise(session, tid, clean_name, clean_intro or None)
-        result['mode'] = 'dictionary_fallback'
-        result['fallback_reason'] = fallback_reason
+        result = _build_fallback_draft(
+            session, tid, base_result, base_hit, clean_name, clean_intro,
+            mode='dictionary_fallback', fallback_reason=fallback_reason,
+        )
 
     if actor is not None:
         _write_audit(

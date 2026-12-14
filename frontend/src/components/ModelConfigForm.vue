@@ -22,8 +22,8 @@ const MODEL_PRESETS: ModelPresetItem[] = [
     label: '公司内网网关（推荐）',
     provider_name: '公司内网 AI 网关',
     base_url: 'http://10.0.2.81:3000/v1',
-    model_flash: 'GLM-5.2-Inner',
-    model_flagship: 'GLM-5.2-Inner',
+    model_flash: 'DeepSeek-V4.1-Flash-1017',
+    model_flagship: 'DeepSeek-V4.1-Flash-1017',
     supports_reasoning_effort: true,
   },
   {
@@ -54,8 +54,8 @@ const form = reactive({
   provider_name: '公司内网 AI 网关',
   base_url: 'http://10.0.2.81:3000/v1',
   api_key: '',
-  model_flash: 'GLM-5.2-Inner',
-  model_flagship: 'GLM-5.2-Inner',
+  model_flash: 'DeepSeek-V4.1-Flash-1017',
+  model_flagship: 'DeepSeek-V4.1-Flash-1017',
   supports_reasoning_effort: true,
   enabled: true,
 })
@@ -243,11 +243,11 @@ onMounted(loadConfig)
       </el-form-item>
 
       <el-form-item label="快速模型" required>
-        <el-input v-model.trim="form.model_flash" placeholder="GLM-5.2-Inner" maxlength="128" />
+        <el-input v-model.trim="form.model_flash" placeholder="DeepSeek-V4.1-Flash-1017" maxlength="128" />
       </el-form-item>
 
       <el-form-item label="旗舰模型" required>
-        <el-input v-model.trim="form.model_flagship" placeholder="GLM-5.2-Inner" maxlength="128" />
+        <el-input v-model.trim="form.model_flagship" placeholder="DeepSeek-V4.1-Flash-1017" maxlength="128" />
       </el-form-item>
 
       <el-form-item label="推理档位">

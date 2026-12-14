@@ -366,7 +366,9 @@ def test_smart_intake_llm_success_and_fallbacks(session_factory, two_tenants, mo
             return SimpleNamespace(content='not valid json')
 
     with session_factory() as session:
-        r_bad = ent_svc.smart_intake(session, tid_a, '北京双湃智安', gateway=_BadJsonGateway())
+        r_bad = ent_svc.smart_intake(
+            session, tid_a, '北京双湃智安', intro='补充简介用于触发模型', gateway=_BadJsonGateway(),
+        )
     assert r_bad['mode'] == 'dictionary_fallback'
     assert r_bad['fallback_reason']
 
@@ -376,7 +378,9 @@ def test_smart_intake_llm_success_and_fallbacks(session_factory, two_tenants, mo
             return SimpleNamespace(content=json.dumps({'region_code': '110000', 'salary': 12345}))
 
     with session_factory() as session:
-        r_sens = ent_svc.smart_intake(session, tid_a, '北京双湃智安', gateway=_SensitiveGateway())
+        r_sens = ent_svc.smart_intake(
+            session, tid_a, '北京双湃智安', intro='补充简介用于触发模型', gateway=_SensitiveGateway(),
+        )
     assert r_sens['mode'] == 'dictionary_fallback'
     assert r_sens['fallback_reason'] == 'sensitive_output_rejected'
 
@@ -386,7 +390,9 @@ def test_smart_intake_llm_success_and_fallbacks(session_factory, two_tenants, mo
             raise TimeoutError('upstream timed out')
 
     with session_factory() as session:
-        r_err = ent_svc.smart_intake(session, tid_a, '北京双湃智安', gateway=_BoomGateway())
+        r_err = ent_svc.smart_intake(
+            session, tid_a, '北京双湃智安', intro='补充简介用于触发模型', gateway=_BoomGateway(),
+        )
     assert r_err['mode'] == 'dictionary_fallback'
     assert r_err['fallback_reason'] == 'llm_timeout'
 
@@ -397,9 +403,127 @@ def test_smart_intake_llm_success_and_fallbacks(session_factory, two_tenants, mo
         lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('已开启 STRICT_INNER_MODEL_ONLY，严禁连接外网')),
     )
     with session_factory() as session:
-        r_strict = ent_svc.smart_intake(session, tid_a, '北京双湃智安')
+        r_strict = ent_svc.smart_intake(session, tid_a, '未知测试企业')
     assert r_strict['mode'] == 'dictionary_fallback'
     assert r_strict['fallback_reason'] == 'strict_inner_policy_blocked'
+
+
+def test_smart_intake_preset_and_tenant_priority_with_key(client, session_factory, two_tenants):
+    tid_a, ha = two_tenants['tid_a'], two_tenants['headers_a']
+    tid_b = two_tenants['tid_b']
+    llm_calls = {'n': 0}
+
+    class _NeverCallGateway:
+        def chat(self, messages, **kwargs):
+            llm_calls['n'] += 1
+            raise AssertionError('命中预置或本租户档案且无额外 intro 时禁止调用 LLM')
+
+    # 1) 注入可用 gateway 时，输入「北京双湃智安」（无 intro）直接命中预设，零模型调用、不丢字段
+    with session_factory() as session:
+        res_demo = ent_svc.smart_intake(
+            session, tid_a, '北京双湃智安', intro=None, gateway=_NeverCallGateway(),
+        )
+    assert llm_calls['n'] == 0
+    assert res_demo['mode'] == 'dictionary'
+    assert res_demo['fallback_reason'] is None
+    assert res_demo['needs_confirmation'] is True
+    assert res_demo['draft']['region_code'] == '110000'
+    assert res_demo['draft']['industry_code'] == 'I65'
+    assert res_demo['draft']['scale'] == '中小企业'
+    assert '高新技术企业' in res_demo['draft']['qualifications']
+    assert '科技型中小企业' in res_demo['draft']['qualifications']
+    assert '网络安全' in res_demo['draft']['keywords']
+    assert '数据安全' in res_demo['draft']['keywords']
+    assert '人工智能' in res_demo['draft']['keywords']
+
+    # 2) 本租户未归档同名企业（无 intro）同样零模型调用命中，且跨租户不可见
+    created = client.post(
+        '/api/enterprises',
+        json={
+            'name': '星辰网安科技',
+            'region_code': '110115',
+            'industry_code': 'I65',
+            'scale': '小型企业',
+            'keywords': ['信创'],
+        },
+        headers=ha,
+    )
+    assert created.status_code == 201
+    with session_factory() as session:
+        res_self = ent_svc.smart_intake(
+            session, tid_a, '星辰网安科技', intro='', gateway=_NeverCallGateway(),
+        )
+    assert llm_calls['n'] == 0
+    assert res_self['mode'] == 'dictionary'
+    assert res_self['provenance']['source'] == 'tenant_enterprise'
+    assert res_self['draft']['region_code'] == '110115'
+    assert res_self['draft']['keywords'] == ['信创']
+
+    # 跨租户 B 不得命中租户 A 的档案
+    class _EmptyEnrichGateway:
+        def chat(self, messages, **kwargs):
+            llm_calls['n'] += 1
+            return SimpleNamespace(content=json.dumps({
+                'region_code': None,
+                'industry_code': None,
+                'scale': None,
+                'policy_types': [],
+                'qualifications': [],
+                'keywords': [],
+            }))
+
+    with session_factory() as session:
+        res_cross = ent_svc.smart_intake(
+            session, tid_b, '星辰网安科技', intro=None, gateway=_EmptyEnrichGateway(),
+        )
+    assert llm_calls['n'] == 1
+    assert res_cross['draft']['region_code'] is None
+    assert res_cross['provenance']['source'] == 'llm'
+
+    # 3) 命中预设但用户补充了 intro 时调用内网模型合并补全，不得覆盖已确定字段
+    class _MergeGateway:
+        def chat(self, messages, **kwargs):
+            return SimpleNamespace(content=json.dumps({
+                'region_code': None,        # 不得清空 110000
+                'industry_code': 'C34',     # 不得覆盖 I65
+                'scale': None,              # 不得清空 中小企业
+                'policy_types': ['税收优惠'],
+                'qualifications': ['专精特新中小企业'],
+                'keywords': ['信创'],
+            }, ensure_ascii=False))
+
+    with session_factory() as session:
+        res_merge = ent_svc.smart_intake(
+            session, tid_a, '北京双湃智安', intro='近期关注税收优惠政策', gateway=_MergeGateway(),
+        )
+    assert res_merge['mode'] == 'llm'
+    assert res_merge['provenance']['base_merged'] is True
+    assert res_merge['draft']['region_code'] == '110000'
+    assert res_merge['draft']['industry_code'] == 'I65'
+    assert res_merge['draft']['scale'] == '中小企业'
+    assert res_merge['draft']['policy_types'] == ['税收优惠']
+    assert '高新技术企业' in res_merge['draft']['qualifications']
+    assert '专精特新中小企业' in res_merge['draft']['qualifications']
+    assert '网络安全' in res_merge['draft']['keywords']
+    assert '信创' in res_merge['draft']['keywords']
+
+    # 4) 本租户已有企业 + 补充 intro + LLM 超时回落时，仍须保留原企业地区/行业/规模/关键词并合并 intro 命中项
+    class _TimeoutGateway:
+        def chat(self, messages, **kwargs):
+            raise TimeoutError('upstream timed out')
+
+    with session_factory() as session:
+        res_fallback_merge = ent_svc.smart_intake(
+            session, tid_a, '星辰网安科技', intro='关注税收优惠政策', gateway=_TimeoutGateway(),
+        )
+    assert res_fallback_merge['mode'] == 'dictionary_fallback'
+    assert res_fallback_merge['fallback_reason'] == 'llm_timeout'
+    assert res_fallback_merge['provenance']['source'] == 'tenant_enterprise'
+    assert res_fallback_merge['draft']['region_code'] == '110115'
+    assert res_fallback_merge['draft']['industry_code'] == 'I65'
+    assert res_fallback_merge['draft']['scale'] == '小型企业'
+    assert '信创' in res_fallback_merge['draft']['keywords']
+    assert '税收优惠' in res_fallback_merge['draft']['policy_types']
 
 
 def test_audit_logs_exclude_full_intro(client, session_factory, two_tenants, monkeypatch):
