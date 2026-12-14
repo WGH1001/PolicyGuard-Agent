@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse } from 'axios'
 
-const AUTH_STORAGE_KEY = 'cra_auth'
+const AUTH_STORAGE_KEY = 'policyguard_auth'
 
 const http: AxiosInstance = axios.create({
   baseURL: '/api',

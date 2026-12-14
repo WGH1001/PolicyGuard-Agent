@@ -17,12 +17,14 @@ import {
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
+import { useProfileStore } from '@/stores/profile'
 import ModelConfigForm from '@/components/ModelConfigForm.vue'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const profileStore = useProfileStore()
 
 const isStandalonePage = computed(
   () => route.path === '/login' || Boolean(route.meta.public),
@@ -70,6 +72,7 @@ function handleUserCommand(cmd: string): void {
     return
   }
   if (cmd === 'logout') {
+    profileStore.clear()
     authStore.logout()
     ElMessage.info('已安全退出登录')
     router.push('/login')
@@ -82,6 +85,7 @@ watch(
     if (authed && !standalone) {
       void authStore.refreshMe()
       void authStore.fetchTenants()
+      void profileStore.fetchActive()
     }
   },
 )
@@ -91,6 +95,7 @@ onMounted(() => {
   if (authStore.isAuthenticated && !isStandalonePage.value) {
     void authStore.refreshMe()
     void authStore.fetchTenants()
+    void profileStore.fetchActive()
   }
 })
 </script>
@@ -108,6 +113,20 @@ onMounted(() => {
       </div>
 
       <div class="header-spacer"></div>
+
+      <button
+        type="button"
+        class="active-profile-pill"
+        :class="{ empty: !profileStore.activeProfile }"
+        title="点击管理或切换当前激活企业画像"
+        @click="router.push('/enterprises')"
+      >
+        <el-icon class="trigger-icon"><Aim /></el-icon>
+        <span v-if="profileStore.activeProfile">
+          当前画像：<b>{{ profileStore.activeProfile.name }}</b>
+        </span>
+        <span v-else>未选择激活画像 · 去建档</span>
+      </button>
 
       <div class="tenant-readonly-badge" title="企业数据按租户隔离">
         <el-icon class="trigger-icon"><OfficeBuilding /></el-icon>
@@ -297,6 +316,31 @@ onMounted(() => {
 
 .header-spacer {
   flex: 1;
+}
+
+.active-profile-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #bfdbfe;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.active-profile-pill:hover {
+  border-color: var(--blue);
+  background: #dbeafe;
+}
+
+.active-profile-pill.empty {
+  border-color: #fde68a;
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .tenant-readonly-badge,

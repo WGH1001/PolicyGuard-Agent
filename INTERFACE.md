@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.1（2026-12-14）
-> 状态：**C0 已冻结；C1 已落地并提交（见 `git log -1`）；C2 按 `docs/cards/C2-企业画像双湃预置与智能建档卡.md` 执行；C4/C5 仍为规划签名。**
+> 版本：v0.2（2026-12-14）
+> 状态：**C0 已冻结；C1 已落地并提交（`966adad`）；C2 已实现待验收提交；C4/C5 仍为规划签名。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -52,34 +52,46 @@ async def generate_interpretation(session, tenant_id, policy_id, profile_id,
                                   gateway) -> dict: ...
 ```
 
-## 2. C2 企业画像接口（按 C2 卡实现）
+## 2. C2 企业画像接口（已实现，待确认冻结）
 
 ```python
-# services/enterprise.py
-def lookup_enterprise(session, tenant_id, name: str, intro: str | None = None) -> dict: ...
-def smart_intake(session, tenant_id, name: str, intro: str | None = None,
-                 gateway=None) -> dict: ...
-def list_enterprises(session, tenant_id) -> list[dict]: ...
-def get_enterprise(session, tenant_id, enterprise_id: int) -> dict | None: ...
-def create_enterprise(session, tenant_id, payload: dict, actor: dict) -> dict: ...
-def update_enterprise(session, tenant_id, enterprise_id: int,
+# backend/services/dictionary.py
+def get_facets(session) -> dict: ...
+def lookup_from_dictionary(session, name: str, intro: str | None = None) -> dict: ...
+def build_attribute_status(*, region_code, industry_code, scale, policy_types,
+                           qualifications, keywords, existing=None) -> dict[str, str]: ...
+
+# backend/services/enterprise.py
+def list_enterprises(session, tenant_id: int, *, include_archived: bool = False) -> list[dict]: ...
+def count_enterprise_quota(session, tenant_id: int) -> tuple[int, int]: ...
+def get_enterprise(session, tenant_id: int, enterprise_id: int) -> dict | None: ...
+def create_enterprise(session, tenant_id: int, payload: dict, actor: dict) -> dict: ...
+def update_enterprise(session, tenant_id: int, enterprise_id: int,
                       payload: dict, actor: dict) -> dict: ...
-def activate_enterprise(session, tenant_id, enterprise_id: int, actor: dict) -> dict: ...
-def archive_enterprise(session, tenant_id, enterprise_id: int, actor: dict) -> dict: ...
-def get_active_profile(session, tenant_id) -> dict | None: ...
-def confirm_profile(session, tenant_id, enterprise_id: int,
+def activate_enterprise(session, tenant_id: int, enterprise_id: int, actor: dict) -> dict: ...
+def archive_enterprise(session, tenant_id: int, enterprise_id: int, actor: dict) -> dict: ...
+def lookup_enterprise(session, tenant_id: int, name: str, intro: str | None = None) -> dict: ...
+def smart_intake(session, tenant_id: int, name: str, intro: str | None = None,
+                 gateway=None, *, actor: dict | None = None) -> dict: ...
+def ensure_demo_enterprise(session, tenant_id: int | None = None) -> dict: ...
+
+# backend/services/profile.py
+def get_active_profile(session, tenant_id: int) -> dict | None: ...
+def confirm_profile(session, tenant_id: int, enterprise_id: int,
                     payload: dict, actor: dict) -> dict: ...
-def ensure_demo_enterprise(session, tenant_id) -> dict: ...
+
+# scripts/migrate_c2_enterprise.py
+def migrate_c2_enterprise(engine=None) -> dict: ...
 ```
 
 约定：
 
-- `lookup_enterprise()` 只做确定性字典兜底，不调用模型；`smart_intake()` 是有 Key 时的双轨入口。
-- 所有函数首参 `tenant_id` 必须来自 token；服务层不接受前端传入的 `tenant_id`。
-- 跨租户查询返回 `None` 或抛 404；不得返回空列表冒充成功。
-- 同一 tenant 未归档企业 ≤20；同一 tenant 同时最多 1 个 `is_active=true`；第 21 个/第二个激活返回 409。
-- 画像字段只允许地区、行业、规模、政策类型、关键词、已有资质；敏感字段/文件上传一律 422。
-- `ensure_demo_enterprise()` 受 `SEED_DEMO_DATA=0` 约束；为 0 时直接返回 `{"skipped": true}`，不写库。
+- `lookup_enterprise()` 只做确定性字典兜底，零 LLM 调用；`smart_intake()` 双轨入口：无 `PRIVATE_API_KEY` → `mode="dictionary"`（`fallback_reason=None`），内网白名单拦截/超时/非法 JSON/敏感输出 → `mode="dictionary_fallback"`（带明确 `fallback_reason`），成功 → `mode="llm"` 且过字典与白名单校验。
+- 所有函数首参 `tenant_id` 必须来自 token；body/query 传入 `tenant_id` 一律 422 `tenant_id_not_allowed`。
+- 跨租户查询返回 `None` 或抛 404 `enterprise_not_found`；不得返回空列表冒充成功。
+- 同一 tenant 未归档企业 ≤20（事务内锁定 `tenants` 行，PG 使用 `FOR UPDATE`）；同一 tenant 同时最多 1 个 `is_active=true AND archived_at IS NULL`（数据库部分唯一索引 `uq_enterprise_tenant_single_active`）；第 21 个返回 409 `enterprise_limit_reached`；`activate_enterprise()` 同事务先置其他企业 `false` 再置目标 `true`，自激活幂等返回 200；已归档企业激活/编辑/确认返回 409 `enterprise_archived`。
+- 画像字段仅允许 `region_code`、`industry_code`（单值，C4 匹配按单元素列表适配）、`scale`、`policy_types`、`keywords`、`qualifications`、`attributes`；明细/财务/社保/审计/证件原件/附件等敏感键返回 422 `sensitive_field_rejected`；`employee_count`/`unified_social_credit_code`/`established_at`/`user_id`/`is_active` 等非白名单字段返回 422 `field_not_allowed`；非 JSON / multipart 请求返回 415 `unsupported_media_type`。
+- `ensure_demo_enterprise()` 受 `SEED_DEMO_DATA=0/false/no/off` 约束；关闭时返回 `{"skipped": true, ...}`，不连库、不写行。
 
 ## 3. C2 数据类（规划）
 
@@ -143,7 +155,7 @@ class GateResult:
 - 所有租户接口从 token 取 `tenant_id`，不接受前端传租户。
 - 跨租户一律 404，不泄露存在性。
 - 错误结构：`{"detail": {"code": "...", "message": "..."}}`。
-- C2 错误码：`enterprise_limit_reached`（409）、`enterprise_not_found`（404）、`enterprise_already_active`（409）、`sensitive_field_rejected`（422）、`profile_not_confirmed`（409）。
+- C2 错误码：`enterprise_limit_reached`（409）、`enterprise_name_exists`（409）、`enterprise_archived`（409）、`enterprise_not_found`（404）、`no_active_enterprise`（404）、`tenant_id_not_allowed`（422）、`sensitive_field_rejected`（422）、`field_not_allowed`（422）、`required_field_missing`（422）、`invalid_region_code`（422）、`invalid_industry_code`（422）、`invalid_scale`（422）、`unsupported_media_type`（415）、`profile_not_confirmed`（409，C4 消费预留）。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -153,8 +165,8 @@ class GateResult:
 | 阶段 | 冻结内容 | 状态 |
 |---|---|---|
 | C0 | auth/tenant/health/模型配置接口 | 已冻结 |
-| C1 | 建表/种子、PI 导入、仅外链政策守卫 | 已落地（待 commit） |
-| C2 | 企业画像、激活、双轨建档、双湃种子 | 按 C2 卡实现后冻结 |
+| C1 | 建表/种子、PI 导入、仅外链政策守卫 | 已冻结（`966adad`） |
+| C2 | 企业画像、激活、双轨建档、双湃种子、迁移脚本 | 已实现待确认冻结 |
 | C4 | matching 签名与权重配置 | 规划 |
 | C5 | citation_gate 签名与错误码 | 规划 |
 | C6 | QA/自评接口 | 规划 |

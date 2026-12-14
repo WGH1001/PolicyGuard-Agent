@@ -170,3 +170,109 @@ export interface AgentManifest {
   description: string
   capabilities: string[]
 }
+
+export type AttributeState = 'KNOWN' | 'UNKNOWN' | 'NOT_APPLICABLE'
+export type IntakeMode = 'dictionary' | 'llm' | 'dictionary_fallback'
+
+export interface FacetOption {
+  code: string
+  name: string
+  level?: string | null
+  parent_code?: string | null
+}
+
+export interface EnterpriseFacets {
+  regions: FacetOption[]
+  industries: FacetOption[]
+  scales: string[]
+  policy_types: string[]
+  qualifications: string[]
+  keywords: string[]
+}
+
+export interface EnterpriseItem {
+  id: number
+  name: string
+  region_code: string | null
+  region_name: string | null
+  industry_code: string | null
+  industry_name: string | null
+  scale: string | null
+  policy_types: string[]
+  keywords: string[]
+  qualifications: string[]
+  attributes: Record<string, AttributeState>
+  attribute_status: Record<string, AttributeState>
+  provenance: Record<string, unknown>
+  profile_status: 'draft' | 'confirmed' | string
+  is_active: boolean
+  archived_at: string | null
+  confirmed_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface EnterpriseListResponse {
+  items: EnterpriseItem[]
+  used: number
+  limit: number
+  archived_count: number
+}
+
+export interface EnterpriseCreatePayload {
+  name: string
+  region_code?: string | null
+  industry_code?: string | null
+  scale?: string | null
+  policy_types?: string[]
+  keywords?: string[]
+  qualifications?: string[]
+  attributes?: Record<string, AttributeState>
+}
+
+export interface EnterpriseUpdatePayload {
+  name?: string
+  region_code?: string | null
+  industry_code?: string | null
+  scale?: string | null
+  policy_types?: string[]
+  keywords?: string[]
+  qualifications?: string[]
+  attributes?: Record<string, AttributeState>
+}
+
+export interface SmartIntakePayload {
+  name: string
+  intro?: string | null
+}
+
+export interface SmartIntakeDraft {
+  name: string
+  region_code: string | null
+  region_name: string | null
+  industry_code: string | null
+  industry_name: string | null
+  scale: string | null
+  policy_types: string[]
+  qualifications: string[]
+  keywords: string[]
+}
+
+export interface SmartIntakeResponse {
+  draft: SmartIntakeDraft
+  attribute_status: Record<string, AttributeState>
+  mode: IntakeMode
+  fallback_reason: string | null
+  provenance: Record<string, unknown>
+  needs_confirmation: boolean
+}
+
+export interface ProfileConfirmPayload {
+  region_code: string
+  industry_code: string
+  scale?: string | null
+  policy_types?: string[]
+  keywords?: string[]
+  qualifications?: string[]
+  attributes?: Record<string, AttributeState>
+}

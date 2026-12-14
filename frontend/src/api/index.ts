@@ -9,9 +9,17 @@ import type {
   AuditLogListResponse,
   ChangePasswordRequest,
   ChangePasswordResponse,
+  EnterpriseCreatePayload,
+  EnterpriseFacets,
+  EnterpriseItem,
+  EnterpriseListResponse,
+  EnterpriseUpdatePayload,
   HealthReadyResponse,
   LoginResponse,
   MeResponse,
+  ProfileConfirmPayload,
+  SmartIntakePayload,
+  SmartIntakeResponse,
   TenantCreatePayload,
   TenantOption,
   TenantOut,
@@ -120,5 +128,43 @@ export const systemApi = {
   },
   manifest(): Promise<AgentManifest> {
     return get<AgentManifest>('/agent/manifest')
+  },
+}
+
+export const enterpriseApi = {
+  facets(): Promise<EnterpriseFacets> {
+    return get<EnterpriseFacets>('/enterprises/facets')
+  },
+  list(includeArchived = false): Promise<EnterpriseListResponse> {
+    return get<EnterpriseListResponse>('/enterprises', {
+      params: includeArchived ? { include_archived: true } : undefined,
+    })
+  },
+  get(enterpriseId: number): Promise<EnterpriseItem> {
+    return get<EnterpriseItem>(`/enterprises/${enterpriseId}`)
+  },
+  create(payload: EnterpriseCreatePayload): Promise<EnterpriseItem> {
+    return post<EnterpriseItem>('/enterprises', payload)
+  },
+  update(enterpriseId: number, payload: EnterpriseUpdatePayload): Promise<EnterpriseItem> {
+    return patch<EnterpriseItem>(`/enterprises/${enterpriseId}`, payload)
+  },
+  activate(enterpriseId: number): Promise<EnterpriseItem> {
+    return post<EnterpriseItem>(`/enterprises/${enterpriseId}/activate`)
+  },
+  archive(enterpriseId: number): Promise<EnterpriseItem> {
+    return post<EnterpriseItem>(`/enterprises/${enterpriseId}/archive`)
+  },
+  smartIntake(payload: SmartIntakePayload): Promise<SmartIntakeResponse> {
+    return post<SmartIntakeResponse>('/enterprises/smart-intake', payload)
+  },
+  confirmProfile(enterpriseId: number, payload: ProfileConfirmPayload): Promise<EnterpriseItem> {
+    return post<EnterpriseItem>(`/enterprises/${enterpriseId}/profile/confirm`, payload)
+  },
+}
+
+export const profileApi = {
+  getActive(): Promise<EnterpriseItem> {
+    return get<EnterpriseItem>('/profiles/active')
   },
 }

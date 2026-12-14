@@ -12,7 +12,8 @@ from pathlib import Path
 
 from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, Column,
                         Date, DateTime, ForeignKey, Index, Integer, Numeric,
-                        String, Text, UniqueConstraint, create_engine, event)
+                        String, Text, UniqueConstraint, create_engine, event,
+                        text)
 from sqlalchemy.orm import DeclarativeBase, relationship
 
 
@@ -315,7 +316,7 @@ class ImportBatch(Base):
 # =============================================================================
 
 class Enterprise(Base):
-    """企业档案：按租户隔离。"""
+    """企业档案：按租户隔离（同一租户 ≤20 个未归档，同时 ≤1 个激活）。"""
     __tablename__ = 'enterprises'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -327,6 +328,8 @@ class Enterprise(Base):
     employee_count = Column(Integer, nullable=True)
     established_at = Column(Date, nullable=True)
     profile_status = Column(String(32), nullable=False, default='draft')
+    is_active = Column(Boolean, nullable=False, default=False)
+    archived_at = Column(DateTime, nullable=True)
     created_by = Column(String(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
     updated_at = Column(DateTime, nullable=False, default=datetime.now,
@@ -335,11 +338,20 @@ class Enterprise(Base):
     __table_args__ = (
         UniqueConstraint('tenant_id', 'name', name='uq_enterprise_tenant_name'),
         Index('ix_enterprise_tenant_region', 'tenant_id', 'region_code'),
+        Index('ix_enterprise_tenant_archived', 'tenant_id', 'archived_at'),
+        Index('ix_enterprise_tenant_active', 'tenant_id', 'is_active'),
+        Index(
+            'uq_enterprise_tenant_single_active',
+            'tenant_id',
+            unique=True,
+            sqlite_where=text('is_active = 1 AND archived_at IS NULL'),
+            postgresql_where=text('is_active = true AND archived_at IS NULL'),
+        ),
     )
 
 
 class EnterpriseProfile(Base):
-    """企业画像：属性三态、资质、关键词；按租户隔离。"""
+    """企业画像：属性三态、政策类型、资质、关键词与来源追溯；按租户隔离。"""
     __tablename__ = 'enterprise_profiles'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -349,9 +361,11 @@ class EnterpriseProfile(Base):
     region_code = Column(String(16), nullable=True)
     industry_code = Column(String(16), nullable=True)
     scale = Column(String(64), nullable=True)
+    policy_types = Column(JSON, nullable=True)
     qualifications = Column(JSON, nullable=True)
     keywords = Column(JSON, nullable=True)
     attributes = Column(JSON, nullable=True)  # {field: KNOWN|UNKNOWN|NOT_APPLICABLE}
+    provenance = Column(JSON, nullable=True)
     confirmed_at = Column(DateTime, nullable=True)
     updated_at = Column(DateTime, nullable=False, default=datetime.now,
                         onupdate=datetime.now)

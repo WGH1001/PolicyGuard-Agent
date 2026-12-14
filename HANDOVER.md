@@ -1,7 +1,7 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.2（2026-12-14）
-> 状态：**C0 baseline commit `52daf1a` 已打；C1 数据模型 + PI 导入已完成、实测并经用户确认提交（C1 commit hash 见 `git log -1`）。**
+> 版本：v0.3（2026-12-14）
+> 状态：**C0 baseline `52daf1a`、C1 `966adad` 已提交；C2 企业画像/双湃预置/双轨智能建档已完成并实测全绿（待用户确认 commit）。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
@@ -15,27 +15,42 @@
 |---|---|
 | 仓库 | `E:\agent\PolicyGuard-Agent` |
 | 分支 | `main` |
-| 最新 commit | `52daf1a`（C0：清理合同基座并建立 PolicyGuard 四容器基线） |
-| C1 状态 | **已确认提交（本轮）**；9 个修改文件 + 4 个新增文件，共 13 个；commit hash 见 `git log -1` |
-| C1 修改文件 | `AGENTS.md`、`HANDOVER.md`、`INTERFACE.md`、`README.md`、`backend/database.py`、`backend/models.py`、`docs/architecture/00-架构方案.md`、`docs/architecture/03-任务卡总览.md`、`docs/migration/数据导出说明.md` |
-| C1 新增文件 | `backend/services/__init__.py`、`backend/services/policy_guard.py`、`scripts/import_pi_export.py`、`tests/test_c1_import.py` |
-| C2 卡 | `docs/cards/C2-企业画像双湃预置与智能建档卡.md`（已生成，未 commit；Antigravity 可直接读取） |
-| Git 索引 | C1 的 13 个文件已提交；`docs/cards/C2-企业画像双湃预置与智能建档卡.md` 仍未 commit，作为 Antigravity 交接资料保留在工作区 |
-| 下一 AI 首条纪律 | **先让用户确认 C1 commit；未确认前不得 commit/amend。** |
+| 最新 commit | `966adad`（C1：建立政策库数据模型并完成 PI 数据包幂等导入） |
+| C1 状态 | **已提交 `966adad`**（13 个文件） |
+| C2 状态 | **已实现并实测全绿（待用户确认 commit）**；含修复 C0 遗留 `http.ts` `'cra_auth'` 键名 Bug、新增 `EnterprisesView.vue` / `ProfileCard.vue` / `stores/profile.ts` 及顶栏/工作台激活画像联动 |
+| C2 卡 | `docs/cards/C2-企业画像双湃预置与智能建档卡.md`（未 commit，已回填实测结果） |
+| PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 已到位并完成 F2 对照；`docs/prd/智能体开发_通用版_要点.md` 已解除误暂存（保持未跟踪、未改动） |
+| 下一 AI 首条纪律 | **先让用户确认 C2 commit；未确认前不得 commit/amend。** |
 
 ### 0.2 实测快照（2026-12-14）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | `pytest -q` → **25 passed in 21.20s**（C0 15 + C1 10） |
-| 前端构建 | `cd frontend && npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 9.24s` |
-| 四容器 | `policyguard-app` healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
-| Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp` |
-| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp` |
+| Python 测试 | 容器化 `pytest tests/ -q` → **40 passed in 60.81s**（C0 15 + C1 10 + C2 15，0 warnings） |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 4.70s`（`vendor-element-plus` `323.46 kB`） |
+| 四容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
+| Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（线上 JS 包已确认 `policyguard_auth=True`、`cra_auth=False`） |
+| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py`（二次执行无新增列/索引；含 `uq_enterprise_tenant_single_active` 部分唯一索引） |
 | 本地裸跑后端 | 约定端口 `8020`；当前未启动。需要时：`uvicorn backend.main:app --host 127.0.0.1 --port 8020` |
 | 健康检查 | `http://127.0.0.1:8084/api/health/ready` → `{"status":"ready","checks":{"database":"ok","redis":"ok"},"version":"0.1.0"}` |
-| 容器数据 | PostgreSQL 已导入 167 政策 / 341 文件 / 19,375 条款 / 177 条件；36 篇 `link_only` |
+| 容器数据 | 全局政策库：167 政策（36 `link_only`）/ 341 文件 / 19,375 条款 / 177 条件；演示企业：`enterprises=1`、`enterprise_profiles=1`（`北京双湃智安` / `110000` / `I65` / `confirmed` / `is_active=true`） |
+| C2 冒烟 | 未登录 401；admin 登录后 `/api/enterprises` 200（used=1/20）、`/api/profiles/active` 200、`/api/enterprises/smart-intake` 200（39.2ms、`mode=dictionary`）、敏感字段 422 `sensitive_field_rejected`、`tenant_id` 注入 422 `tenant_id_not_allowed` |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
+
+**容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**
+
+```powershell
+docker compose run --rm --no-deps `
+  -e POLICYGUARD_ADMIN_PASSWORD=AdminPass123! `
+  -e POLICYGUARD_REVIEWER_PASSWORD=ReviewPass123! `
+  -e POLICYGUARD_READER_PASSWORD=ReaderPass123! `
+  -e REDIS_URL= `
+  -v "E:\agent\PolicyGuard-Agent\tests:/app/tests:ro" `
+  -v "E:\agent\PolicyGuard-Agent\pytest.ini:/app/pytest.ini:ro" `
+  app python -m pytest tests/ -q
+```
+
+> 说明：`docker-compose.yml` 默认注入 `POLICYGUARD_*_PASSWORD=policyguard-dev-password` 会覆盖 `tests/conftest.py` 的 `setdefault`，因此运行容器化测试时必须显式传入测试密码并清空 `REDIS_URL`。
 
 > 2026-12-14 实测时 Docker 曾重启，四容器均已重新拉起并恢复 healthy；若接手时看到 `starting`，等待 30–60 秒再查。
 
@@ -151,12 +166,14 @@
 
 ## 4. 当前风险
 
-- V2.0 PRD 正式文件未到手；`docs/prd/` 当前只有《智能体开发（通用版）.pdf》（1 页，当前无可提取文本层，建议确认是否为完整版），缺少 `企业政策资质预审助手_产品需求文档_V2.0.docx`；先按会议口径，PRD 到手后做差异对照。
+- `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 已到位并完成 C2 F2 口径核对；《智能体开发（通用版）.pdf》思维导图已文本化到 `docs/prd/智能体开发_通用版_要点.md`（供 C8.5 对齐参考）。
+- 旧包容器已停止；原包与体检副本均为只读参考。
+- **C2 已完成实测，待用户确认 commit；下一步进入 C4（匹配引擎 + 雷达，注意 C2 落单值 `industry_code`，C4 适配器按单元素列表传入）或并行推进 C3。**
 - 旧基座 407 项合同测试已随合同业务迁出；新基座基线为 `tests/test_c0_base.py` 15 项 + C1 10 项。
 - 原计划 `8083` 被 `gemini-web2api-go.exe` 占用，C0 收尾已改用 `8084`；8084 已核验 `127.0.0.1 / 0.0.0.0 / [::]` 均无占用。
 - 36 篇仅外链政策无正文；统一标「正文待补充（仅外链）」，不进自动解读/引用，不补抓。
 - 数据包 76 MB 不入 git；重新生成用 `scripts/export_pi_data.py`。
-- C2 的 20 上限/单激活/无敏感采集尚未实现；C8.5 尚未实现；详见 §0.4。
+- C8.5 尚未实现；C2 已完成 20 上限/单激活/无敏感采集/双轨建档/双湃种子实测，待确认提交。
 
 ## 5. 运行入口（C0 已实测）
 

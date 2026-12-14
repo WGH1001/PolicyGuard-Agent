@@ -3,9 +3,9 @@
 
 C0 只保留登录、用户/部门管理、审计查询所需模型；业务契约在 C1 起新增。
 """
-from typing import Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AuditLogOut(BaseModel):
@@ -84,3 +84,100 @@ class AdminUserUpdateRequest(BaseModel):
 class AdminUserResetPasswordRequest(BaseModel):
     """POST /api/auth/users/{user_id}/reset-password 管理员重置密码请求体。"""
     new_password: str = Field(min_length=1, max_length=128)
+
+
+# =============================================================================
+# C2 · 企业档案 / 轻量画像 / 双轨智能建档契约
+# =============================================================================
+
+AttributeState = Literal['KNOWN', 'UNKNOWN', 'NOT_APPLICABLE']
+
+
+class EnterpriseCreateRequest(BaseModel):
+    """POST /api/enterprises 新建企业轻量档案请求体（严禁额外/敏感字段）。"""
+    model_config = ConfigDict(extra='forbid')
+
+    name: str = Field(min_length=1, max_length=256)
+    region_code: Optional[str] = Field(default=None, max_length=16)
+    industry_code: Optional[str] = Field(default=None, max_length=16)
+    scale: Optional[str] = Field(default=None, max_length=64)
+    policy_types: list[str] = Field(default_factory=list, max_length=20)
+    keywords: list[str] = Field(default_factory=list, max_length=30)
+    qualifications: list[str] = Field(default_factory=list, max_length=30)
+    attributes: dict[str, AttributeState] = Field(default_factory=dict)
+
+
+class EnterpriseUpdateRequest(BaseModel):
+    """PATCH /api/enterprises/{id} 更新轻量字段请求体。"""
+    model_config = ConfigDict(extra='forbid')
+
+    name: Optional[str] = Field(default=None, min_length=1, max_length=256)
+    region_code: Optional[str] = Field(default=None, max_length=16)
+    industry_code: Optional[str] = Field(default=None, max_length=16)
+    scale: Optional[str] = Field(default=None, max_length=64)
+    policy_types: Optional[list[str]] = Field(default=None, max_length=20)
+    keywords: Optional[list[str]] = Field(default=None, max_length=30)
+    qualifications: Optional[list[str]] = Field(default=None, max_length=30)
+    attributes: Optional[dict[str, AttributeState]] = None
+
+
+class SmartIntakeRequest(BaseModel):
+    """POST /api/enterprises/smart-intake 双轨智能建档请求体（仅返回草稿）。"""
+    model_config = ConfigDict(extra='forbid')
+
+    name: str = Field(min_length=1, max_length=256)
+    intro: Optional[str] = Field(default=None, max_length=2000)
+
+
+class ProfileConfirmRequest(BaseModel):
+    """POST /api/enterprises/{id}/profile/confirm 人工确认画像请求体。"""
+    model_config = ConfigDict(extra='forbid')
+
+    region_code: str = Field(min_length=1, max_length=16)
+    industry_code: str = Field(min_length=1, max_length=16)
+    scale: Optional[str] = Field(default=None, max_length=64)
+    policy_types: list[str] = Field(default_factory=list, max_length=20)
+    keywords: list[str] = Field(default_factory=list, max_length=30)
+    qualifications: list[str] = Field(default_factory=list, max_length=30)
+    attributes: dict[str, AttributeState] = Field(default_factory=dict)
+
+
+class EnterpriseOut(BaseModel):
+    """企业档案 + 1:1 画像输出（不返回敏感或内部租户以外字段）。"""
+    id: int
+    name: str
+    region_code: Optional[str] = None
+    region_name: Optional[str] = None
+    industry_code: Optional[str] = None
+    industry_name: Optional[str] = None
+    scale: Optional[str] = None
+    policy_types: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    qualifications: list[str] = Field(default_factory=list)
+    attributes: dict[str, str] = Field(default_factory=dict)
+    attribute_status: dict[str, str] = Field(default_factory=dict)
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    profile_status: str = 'draft'
+    is_active: bool = False
+    archived_at: Optional[str] = None
+    confirmed_at: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class EnterpriseListOut(BaseModel):
+    """GET /api/enterprises 列表响应。"""
+    items: list[EnterpriseOut]
+    used: int
+    limit: int = 20
+    archived_count: int = 0
+
+
+class SmartIntakeDraftOut(BaseModel):
+    """POST /api/enterprises/smart-intake 草稿响应。"""
+    draft: dict[str, Any]
+    attribute_status: dict[str, str]
+    mode: Literal['dictionary', 'llm', 'dictionary_fallback']
+    fallback_reason: Optional[str] = None
+    provenance: dict[str, Any]
+    needs_confirmation: bool = True
