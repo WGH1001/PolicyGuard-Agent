@@ -1,7 +1,115 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.1（2026-12-11）
-> 状态：**C0 基座已完成并实测；本轮打第一笔 baseline commit，尚未写 PolicyGuard 业务代码。**
+> 版本：v0.2（2026-12-14）
+> 状态：**C0 baseline commit `52daf1a` 已打；C1 数据模型 + PI 导入已完成、实测并经用户确认提交（C1 commit hash 见 `git log -1`）。**
+> 交接对象：Antigravity / 后续 AI / 接管工程师。
+> 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
+
+---
+
+## 0. 跨 Agent 交接快照（2026-12-14）
+
+### 0.1 交接坐标
+
+| 项 | 现状 |
+|---|---|
+| 仓库 | `E:\agent\PolicyGuard-Agent` |
+| 分支 | `main` |
+| 最新 commit | `52daf1a`（C0：清理合同基座并建立 PolicyGuard 四容器基线） |
+| C1 状态 | **已确认提交（本轮）**；9 个修改文件 + 4 个新增文件，共 13 个；commit hash 见 `git log -1` |
+| C1 修改文件 | `AGENTS.md`、`HANDOVER.md`、`INTERFACE.md`、`README.md`、`backend/database.py`、`backend/models.py`、`docs/architecture/00-架构方案.md`、`docs/architecture/03-任务卡总览.md`、`docs/migration/数据导出说明.md` |
+| C1 新增文件 | `backend/services/__init__.py`、`backend/services/policy_guard.py`、`scripts/import_pi_export.py`、`tests/test_c1_import.py` |
+| C2 卡 | `docs/cards/C2-企业画像双湃预置与智能建档卡.md`（已生成，未 commit；Antigravity 可直接读取） |
+| Git 索引 | C1 的 13 个文件已提交；`docs/cards/C2-企业画像双湃预置与智能建档卡.md` 仍未 commit，作为 Antigravity 交接资料保留在工作区 |
+| 下一 AI 首条纪律 | **先让用户确认 C1 commit；未确认前不得 commit/amend。** |
+
+### 0.2 实测快照（2026-12-14）
+
+| 项 | 精确结果 |
+|---|---|
+| Python 测试 | `pytest -q` → **25 passed in 21.20s**（C0 15 + C1 10） |
+| 前端构建 | `cd frontend && npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 9.24s` |
+| 四容器 | `policyguard-app` healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
+| Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp` |
+| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp` |
+| 本地裸跑后端 | 约定端口 `8020`；当前未启动。需要时：`uvicorn backend.main:app --host 127.0.0.1 --port 8020` |
+| 健康检查 | `http://127.0.0.1:8084/api/health/ready` → `{"status":"ready","checks":{"database":"ok","redis":"ok"},"version":"0.1.0"}` |
+| 容器数据 | PostgreSQL 已导入 167 政策 / 341 文件 / 19,375 条款 / 177 条件；36 篇 `link_only` |
+| 8081 | **禁用**（本机 VMware NAT 全局禁用） |
+
+> 2026-12-14 实测时 Docker 曾重启，四容器均已重新拉起并恢复 healthy；若接手时看到 `starting`，等待 30–60 秒再查。
+
+### 0.3 本地资产与只读参考仓
+
+**不入 git 的本地资产：**
+
+- `E:\agent\PolicyGuard-Agent\data\migration\pi_export_20261211`（76 MB；`.gitignore` 已忽略 `data/migration/`；`VERIFY.json.ok=true`）
+- `E:\agent\PolicyGuard-Agent\data\pgdata`（PG16 运行数据，已忽略）
+- `E:\agent\PolicyGuard-Agent\frontend\node_modules`、`frontend\dist`（已忽略）
+- `.env`（不存在；模板为 `.env.example`，已忽略）
+
+**4 个只读参考仓（不在本仓内，不复制进 git）：**
+
+1. `E:\agent\Contract-Review-Agent`——主基座 v2.0.39；合同业务原实现只在这里保留。
+2. `E:\agent\BidGuard-Agent`——`privacy_sanitizer`、`STRICT_INNER_MODEL_ONLY`、`reasoning_effort=low`、`hybrid_retriever` 参考。
+3. `E:\agent\WebOperon-Agent`——C8.5 通用平台规范参考（W22/W23：验证码、协议、账密复杂度、ASGI 日志、主题、通知、字典、全站搜索）。
+4. `E:\agent\PI-agent-handover-reference`——旧 PI 包接管体检副本（只读，含 baseline 与体检记录）。
+
+**额外只读数据源：**
+
+- `E:\agent\05_PI企业政策资质预审助手-王禹翔-未完成\PI-agent交付包\PI-agent`——旧 PI 原始交付包（只读，不搬 `DEMO_TENANT`/旧路由/旧网关）。
+
+### 0.4 已拍板但未落地的红线
+
+> 以下是 2026-12-11 评审已拍板、但 C2 及以后才落地的约束。C0/C1 已完成的项不重复；违反任一条即返工。
+
+#### A. 产品与结论
+
+1. 只做预检与自评：**不做资格认定、不承诺申报通过、不替代官方审核**；所有面向用户的解读/自评/问答必须带固定免责声明。
+2. 不做“全自动申报”：只输出匹配、解读、材料清点、台账与日历提醒。
+3. 12/31 前不做：OCR/企业资料上传/Agent 动态追问（v1.1）；全系统 RLS（v1 只做应用层 `tenant_id`）；SSE 流式问答（v1 非流式）；公网模型/静默 fallback；大规模政策爬虫。
+
+#### B. 模型与数据
+
+4. 模型只能走公司 inner：`config/models.yaml` + `MODEL_ENV`/`PRIVATE_API_KEY`/`INNER_MODEL_*`；禁止硬编码 `GLM-5.2-Inner`；`STRICT_INNER_MODEL_ONLY=true` 拒绝公网/非白名单；`reasoning_effort=low`；无配置明确报错，不假装生成。
+5. 客户数据不出内网；出口统一走 `privacy_sanitizer`；`PRIVATE_API_KEY` 当前为空，真实模型调用尚未回归。
+6. 不采集敏感材料：财务报表、研发辅助账、员工明细、社保、审计报告、知产证书原件、申报材料原件；画像只存地区、行业、政策类型、关键词、规模、已有资质（C2 卡写死）。
+7. 政策库/条款/来源台账全局共享，仅 `admin` 维护与复核；企业画像、匹配、自评、台账、问答、复核记录严格按 `tenant_id` 隔离；跨租户一律 404；禁止 `DEMO_TENANT`、禁止 `tenant_id=None` 作为业务默认。
+8. 36 篇仅外链政策统一「正文待补充（仅外链）」；`content_status=link_only`、`raw_text=NULL`、`auto_interpretation_enabled=false`；不生成自动解读、不进引用闸门、不补抓；不伪造正文。
+9. 采集精力转向 20–30 条真实北京/国家 2027 或常年受理政策；已截止政策明确标注，不改假日期。
+10. 来源白名单与版本纪律：只接登记官方渠道；原文/附件按 SHA 存储；版本只增不改；现行/修订/废止/被替代四态；不静默覆盖旧版。
+
+#### C. 匹配与引用（C4/C5）
+
+11. 凡能算的绝不进大模型：地区/行业/有效期过滤、三档打分、日期差、金额/比例、条款坐标、引用校验、去重 100% 确定性 Python。
+12. 匹配分数必须用 `Decimal`，权重固定（地区 national .20 / province .25 / city-district .30；行业 .30 / .10；类型 .20 / .08；关键词 .05 × 最多 3 个；时效 .05 / .03；缺行业标签或类型 ×0.8；strong ≥.70 / possible ≥.40 / low）；改权重必须评测并回写 `AGENTS.md`。
+13. 引用三联：`clause_id` + `char_start/char_end` + `quote`；`quote` 逐字等于源切片，`clause.text` 等于源切片，源文件 SHA256 未变；任一项失败不得发布，自动进人工复核。
+14. 五段式解读固定五段；读取路径只读已发布版本，不在请求中重算 18,739 条条款；生成另走 POST；旧包 30 秒读路径事故不得重演。
+15. 数字/日期/文号事实必须能在引文或精确元数据中找到；非逐字解释句携带事实时转人工复核（`fact_semantics_uncertain`）；无原文依据必须拒答。
+16. 36 篇仅外链政策不得进入 C4 匹配之外的自动解读/引用/问答链路；`policy_guard.assert_auto_interpretable` 是统一入口。
+
+#### D. 页面与平台（C2–C8.5）
+
+17. **C2 企业画像边界（写死）**：同一 tenant 最多 20 个未归档企业档案；同一 tenant 同时只有 1 个激活画像；只允许轻量字段，禁止敏感材料/文件上传/OCR/动态追问；双轨智能建档（无 Key 确定性字典兜底 + 有 Key inner 结构化抽取）；双湃种子幂等且受 `SEED_DEMO_DATA=0` 约束；跨租户一律 404。
+18. **C8.5 通用平台规范对齐**：排在核心业务闭环之后、C9 之前；按公司《智能体开发（通用版）.pdf》补齐图形验证码、用户/隐私协议、账密复杂度、ASGI 流量日志、Logo/标题/背景主题样式管理、多类型通知中心、功能/用户分组字典、全站搜索筛选排序；参考 WebOperon W22/W23 成熟实现；不回归核心闭环。
+19. C6 自评只汇总“否/不确定”项，不给出资格结论；C6 问答必须引用条款、列缺项、资格类问题拒答。
+20. C7 台账五态流转，日历 T-30/7/3/1 提醒；审计只追加，不覆盖历史。
+21. C8 一页纸 A4、水印、原文二维码；无已发布解读时显示 `status=absent`，不临时生成。
+22. C9 209 内网部署 + VPN + 客户接入指南；四容器、inner、账号、数据不出内网；C10 全量回归/验收/PPT/演示视频。
+
+#### E. 交付纪律
+
+23. 一卡一验、全绿入库；匹配/引用必须带真实条款测试向量；禁止只跑合成单测宣布完成。
+24. 一卡一 commit，任何 commit 必须经用户最终确认；严禁自行 `commit`/`amend`；提交信息中文一句话，不带 AI 署名；commit 前 `git status -s` 必须匹配卡面白名单。
+25. 文档同步：每卡完成立即回写 `HANDOVER.md`、`INTERFACE.md`、`docs/cards/`。
+26. 端口纪律：Nginx `8084`、PG16 `15434`、本地裸跑 `8020`；**8081 禁用**；不要回退到 8083（被 `gemini-web2api-go.exe` 占用）。
+
+### 0.5 建议接手顺序
+
+1. 用户确认 → 打 C1 commit（只提交 §0.1 的 12 个文件；不要带 `.env`/`data/migration`/`pgdata`/`node_modules`/`dist`）。
+2. C2：企业画像、双湃预置、双轨智能建档（先读 `docs/cards/C2-企业画像双湃预置与智能建档卡.md`）。
+3. C4：匹配引擎（177 条黄金条件测试向量）；C5：五段解读 + 引用闸门。
+4. C3/C6/C7/C8 → C8.5 → C9/C10。
 
 ---
 
@@ -11,16 +119,17 @@
 |---|---|
 | 主基座 | `Contract-Review-Agent` v2.0.39 已复制；C0 已删合同路由/页面，合同实现仅保留在独立仓库 `E:/agent/Contract-Review-Agent` |
 | 基座原始文档 | 独立仓库 `E:/agent/Contract-Review-Agent`（不在本仓复制） |
-| 新工程契约 | 根 `AGENTS.md`（新）；`INTERFACE.md`（v0）；本文件 |
-| 架构方案 | `docs/architecture/00-架构方案.md`（待确认） |
-| 页面/路由 | `docs/architecture/01-页面与路由清单.md`（待确认） |
+| 新工程契约 | 根 `AGENTS.md`；`INTERFACE.md`（v0.1）；本文件 |
+| 架构方案 | `docs/architecture/00-架构方案.md`（C0 已按此落地） |
+| 页面/路由 | `docs/architecture/01-页面与路由清单.md`（C0 已按此落地） |
 | 算法蓝本 | `docs/architecture/02-核心算法移植蓝本.md` |
-| 任务卡 | `docs/architecture/03-任务卡总览.md`（待确认） |
+| 任务卡 | `docs/architecture/03-任务卡总览.md`（C0 已执行，C1 已完成待确认，C2 卡已生成） |
 | 数据包 | `data/migration/pi_export_20261211/`（76 MB，`VERIFY.json` 全绿） |
 | 旧包 | 原包只读；体检副本 `E:/agent/PI-agent-handover-reference` |
 | 旧容器 | `pi_handover_20261125` 已 down；其他项目容器未动 |
 | 新容器 | `policyguard-app/postgres/redis/nginx` 已启动，四容器 healthy |
-| C0 实测 | `pytest tests` 15 passed；`vue-tsc --noEmit && vite build` 绿；`/api/health/ready` database=ok、redis=ok |
+| C0 实测 | `pytest` 15 passed；`vue-tsc --noEmit && vite build` 绿；`/api/health/ready` database=ok、redis=ok；commit `52daf1a` |
+| C1 实测 | SQLite/PG 均导入 167 政策 / 341 文件 / 19,375 条款 / 177 条件；36 篇 link_only；二次导入计数不变；`pytest` 25 passed |
 
 ## 2. 数据包（详见 docs/migration/数据导出说明.md）
 
@@ -36,19 +145,20 @@
 
 ## 3. 下一步
 
-1. 用户确认 C0 实测结果 → 打第一笔干净的 `C0 baseline` commit（当前尚未 commit）。
-2. C1：政策/租户数据模型 + 数据导入（167/341/19,375/177 全绿）。
-3. C2–C10：按 `docs/architecture/03-任务卡总览.md` 推进。
+1. C1 commit 已打（见 `git log -1`）；下一步直接进入 C2。
+2. C2：企业/画像 + 双湃预置 + 智能建档。
+3. C3–C10：按 `docs/architecture/03-任务卡总览.md` 推进。
 
 ## 4. 当前风险
 
-- V2.0 PRD 正式文件未到手；先按会议口径，PRD 到手后做差异对照。
-- 旧基座 407 项合同测试已随合同业务迁出；新基座基线为 `tests/test_c0_base.py` 15 项。
+- V2.0 PRD 正式文件未到手；`docs/prd/` 当前只有《智能体开发（通用版）.pdf》（1 页，当前无可提取文本层，建议确认是否为完整版），缺少 `企业政策资质预审助手_产品需求文档_V2.0.docx`；先按会议口径，PRD 到手后做差异对照。
+- 旧基座 407 项合同测试已随合同业务迁出；新基座基线为 `tests/test_c0_base.py` 15 项 + C1 10 项。
 - 原计划 `8083` 被 `gemini-web2api-go.exe` 占用，C0 收尾已改用 `8084`；8084 已核验 `127.0.0.1 / 0.0.0.0 / [::]` 均无占用。
 - 36 篇仅外链政策无正文；统一标「正文待补充（仅外链）」，不进自动解读/引用，不补抓。
 - 数据包 76 MB 不入 git；重新生成用 `scripts/export_pi_data.py`。
+- C2 的 20 上限/单激活/无敏感采集尚未实现；C8.5 尚未实现；详见 §0.4。
 
 ## 5. 运行入口（C0 已实测）
 
-Nginx `http://127.0.0.1:8084`；PG16 `127.0.0.1:15434`；本地裸跑后端 `8020`；app/redis 仅容器网络。8081 禁用。
+Nginx `http://127.0.0.1:8084`；PG16 `127.0.0.1:15434`；本地裸跑后端 `8020`（当前未启动）；app/redis 仅容器网络。8081 禁用。
 原计划 `8083` 被 `gemini-web2api-go.exe` 占用，已改用 `8084`；8084 已核验无监听，健康检查通过。

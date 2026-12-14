@@ -1,7 +1,7 @@
 # AGENTS · 策衡（PolicyGuard-Agent）工程红线与协作纪律
 
 > 任何 AI（Claude Code / Gemini / Codex / Cursor 等）参与本项目前**必读**。
-> 本文档只放“违反必返工”的硬规矩；完整背景见 `HANDOVER.md`（待补）、`docs/architecture/00-架构方案.md`、`docs/architecture/01-页面与路由清单.md`。
+> 本文档只放“违反必返工”的硬规矩；完整背景见 `HANDOVER.md`、`docs/architecture/00-架构方案.md`、`docs/architecture/01-页面与路由清单.md`。
 
 ## 冷启动口令
 
@@ -79,8 +79,8 @@ deploy/               # nginx / Docker 部署
 ## 五、文档阅读清单（按需深入）
 
 1. `AGENTS.md`（本文）——硬规矩；
-2. `HANDOVER.md`（待补）——当前版本、基线、架构、运行入口、环境变量、待办；
-3. `INTERFACE.md`（待补）——函数签名与数据类契约；
+2. `HANDOVER.md`——当前版本、跨 Agent 交接快照、基线、运行入口、红线与待办；
+3. `INTERFACE.md`——C1 已落地接口、C2 规划签名与数据类契约；
 4. `docs/architecture/00-架构方案.md`——技术选型、模块、数据模型、里程碑；
 5. `docs/architecture/01-页面与路由清单.md`——精简后的页面/路由/API；
 6. `docs/architecture/02-核心算法移植蓝本.md`——matching / citation_gate 移植细则；
@@ -99,10 +99,10 @@ deploy/               # nginx / Docker 部署
 7. 一页纸政策速递（A4，水印 + 原文二维码）。
 8. 全流程 inner 模型，数据不出内网。
 
-## 七、当前状态（2026-12-11）
+## 七、当前状态（2026-12-14）
 
-- 主基座已导入；**C0 已完成并确认，本轮打第一笔 baseline commit**，尚未写 PolicyGuard 业务功能。
-- C0 实测：合同路由/页面已迁出；容器 `policyguard-app/postgres/redis/nginx` 四容器 healthy；Nginx 宿主端口 8084、PG 15434、本地裸跑 8020；`MODEL_ENV` + `STRICT_INNER_MODEL_ONLY` + `INNER_MODEL_ALLOWED_HOSTS` 内网锁 + 出口脱敏已接入；`pytest tests` 15 passed；`vue-tsc --noEmit && vite build` 绿；`/api/health/ready` 通过。**本轮打第一笔 baseline commit**。
+- 主基座已导入；**C0 baseline commit `52daf1a` 已打；C1 数据模型与 PI 导入已完成并确认提交（C1 commit 见 `git log -1`）。**
+- C0 实测：合同路由/页面已迁出；容器 `policyguard-app/postgres/redis/nginx` 四容器 healthy；Nginx 宿主端口 8084、PG 15434、本地裸跑 8020；`MODEL_ENV` + `STRICT_INNER_MODEL_ONLY` + `INNER_MODEL_ALLOWED_HOSTS` 内网锁 + 出口脱敏已接入；`pytest tests` 15 passed；`vue-tsc --noEmit && vite build` 绿；`/api/health/ready` 通过。**C1 已完成并实测（`pytest` 25 passed），已确认提交；跨 Agent 交接快照见 `HANDOVER.md` §0。**
 - 数据包已导出并 `VERIFY.json` 全绿：167 篇政策（131 篇有正文、36 篇仅外链）、341 个文件、19,375 条条款、177 条金标准、14 条台账 + 1 条语料来源、6 地区 / 8 行业。
 - C8.5 通用平台规范对齐卡排在核心业务闭环之后、C9 部署之前；参考 WebOperon W22/W23。
 - 旧包容器已停止；原包与体检副本均为只读参考。

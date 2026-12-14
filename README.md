@@ -50,7 +50,7 @@ tests/                pytest
 
 > 数据包是一次性导出结果，不提交 git；重新生成见 `scripts/export_pi_data.py`。
 
-## 四、本地运行（C0 已实测）
+## 四、本地运行（C0/C1 已实测）
 
 规划端口（避开已有 BidGuard 8000 / Contract 8079 / WebOperon 8080）：
 
@@ -81,6 +81,8 @@ cd frontend; npm run dev
 ```
 
 > C0 实测：四容器 healthy，`/api/health/ready` 返回 database=ok、redis=ok；`pytest tests` 15 passed；`vue-tsc --noEmit && vite build` 绿。
+>
+> C1 实测：SQLite/PG 均导入 167 政策 / 341 文件 / 19,375 条款 / 177 条件；36 篇 `link_only`；导入脚本可重复执行，`pytest` 25 passed。
 >
 > **端口说明**：原计划的 `8083` 被本机 `gemini-web2api-go.exe` 占用，C0 收尾已统一改用 `8084`（`127.0.0.1:8084` 实测返回 PolicyGuard 健康响应）；8081 保持禁用。
 

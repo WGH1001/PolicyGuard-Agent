@@ -16,7 +16,7 @@ from backend.models import (AuditLog, Base, Tenant, User, UserModelConfig,
                             apply_sqlite_pragmas, get_default_database_url)
 
 __all__ = [
-    'get_engine', 'get_session_factory', 'init_db', 'seed_demo_data',
+    'get_engine', 'get_session_factory', 'create_schema', 'init_db', 'seed_demo_data',
     'Base', 'Tenant', 'User', 'AuditLog', 'UserModelConfig',
 ]
 
@@ -112,10 +112,16 @@ def seed_demo_data(session) -> dict:
     return counts
 
 
-def init_db(engine=None) -> None:
-    """建表 + 幂等种子；供 FastAPI lifespan 与测试调用。"""
+def create_schema(engine=None):
+    """只建表、不写种子；数据导入/生产初始化使用。"""
     engine = engine or get_engine()
     Base.metadata.create_all(engine)
+    return engine
+
+
+def init_db(engine=None) -> None:
+    """建表 + 幂等种子；供 FastAPI lifespan 与测试调用。"""
+    engine = create_schema(engine)
     SessionLocal = get_session_factory(engine)
     with SessionLocal() as session:
         seed_demo_data(session)

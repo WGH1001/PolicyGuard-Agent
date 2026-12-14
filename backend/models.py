@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""策衡（PolicyGuard）v0 基座 ORM：租户 / 用户 / 审计 / 用户级模型配置。
+"""策衡（PolicyGuard）ORM。
 
-C0 只保留基座四表；政策库、画像、匹配、解读、台账、日历等业务表在 C1 起新增。
-原合同审查业务表已从本仓移除，原实现见独立仓库 Contract-Review-Agent。
+全局政策库（来源/政策/文件/条款/条件/行业映射/申报窗口）所有租户共享；
+企业画像、匹配、自评、台账、日历、问答严格按 tenant_id 隔离。
 """
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Integer, String,
-                        Text, create_engine, event)
+from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, Column,
+                        Date, DateTime, ForeignKey, Index, Integer, Numeric,
+                        String, Text, UniqueConstraint, create_engine, event)
 from sqlalchemy.orm import DeclarativeBase, relationship
 
 
@@ -86,6 +87,384 @@ class UserModelConfig(Base):
                         onupdate=datetime.now)
 
     user = relationship('User')
+
+
+# =============================================================================
+# 全局政策库（所有租户共享；仅 admin 维护、reviewer/admin 复核）
+# =============================================================================
+
+class Region(Base):
+    """地区字典（省/市/区），供画像与政策匹配使用。"""
+    __tablename__ = 'regions'
+
+    region_code = Column(String(16), primary_key=True)
+    region_name = Column(String(128), nullable=False)
+    parent_code = Column(String(16), nullable=True)
+    level = Column(String(32), nullable=True)  # national/provincial/municipal/district
+    aliases = Column(Text, nullable=True)
+
+
+class Industry(Base):
+    """行业字典（GB/T 4754 门类/大类），供画像与政策匹配使用。"""
+    __tablename__ = 'industries'
+
+    industry_code = Column(String(16), primary_key=True)
+    industry_name = Column(String(128), nullable=False)
+    parent_code = Column(String(16), nullable=True)
+    aliases = Column(Text, nullable=True)
+    is_selectable = Column(Boolean, nullable=False, default=True)
+
+
+class PolicySource(Base):
+    """来源台账：官方门户/政策文件/语料来源；全局共享，admin 维护。"""
+    __tablename__ = 'policy_sources'
+
+    source_id = Column(String(64), primary_key=True)
+    source_name = Column(String(256), nullable=False)
+    source_type = Column(String(64), nullable=True)
+    publisher = Column(String(256), nullable=True)
+    source_url = Column(Text, nullable=True)
+    access_mode = Column(String(64), nullable=True)
+    level = Column(String(32), nullable=True)  # national/provincial/municipal...
+    region_scope = Column(String(64), nullable=True)
+    owner = Column(String(64), nullable=True)
+    status = Column(String(32), nullable=True)
+    update_frequency = Column(String(64), nullable=True)
+    last_checked = Column(Date, nullable=True)
+    notes = Column(Text, nullable=True)
+    origin = Column(String(32), nullable=True)  # ledger | corpus
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
+
+
+class Policy(Base):
+    """政策主表（全局共享）。
+
+    content_status:
+        - full_text：有正文，可进入自动解读与引用闸门；
+        - link_only：仅外链，正文待补充，禁止自动解读/引用。
+    """
+    __tablename__ = 'policies'
+
+    policy_id = Column(String(64), primary_key=True)
+    title = Column(String(512), nullable=False)
+    issuer = Column(String(256), nullable=True)
+    document_no = Column(String(128), nullable=True)
+    policy_type = Column(String(64), nullable=True)
+    source_id = Column(String(64), ForeignKey('policy_sources.source_id'), nullable=True, index=True)
+    source_url = Column(Text, nullable=True)
+    region_code = Column(String(16), ForeignKey('regions.region_code'), nullable=True, index=True)
+    region_name = Column(String(128), nullable=True)
+    published_at = Column(Date, nullable=True)
+    effective_from = Column(Date, nullable=True)
+    effective_to = Column(Date, nullable=True)
+    deadline = Column(Date, nullable=True)
+    status = Column(String(32), nullable=True)
+    review_status = Column(String(32), nullable=True)
+    origin = Column(String(32), nullable=True)  # fixture | liaoning_csv ...
+    revision_of = Column(String(64), nullable=True)
+    supersedes = Column(String(64), nullable=True)
+    raw_text = Column(Text, nullable=True)
+    raw_text_available = Column(Boolean, nullable=False, default=False)
+    raw_text_sha256 = Column(String(64), nullable=True)
+    content_status = Column(String(16), nullable=False, default='link_only', index=True)
+    body_status_label = Column(String(64), nullable=True)
+    auto_interpretation_enabled = Column(Boolean, nullable=False, default=False)
+    last_verified_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
+
+    __table_args__ = (
+        CheckConstraint("content_status IN ('full_text', 'link_only')",
+                        name='ck_policy_content_status'),
+        CheckConstraint('NOT (content_status = \'link_only\' AND auto_interpretation_enabled)',
+                        name='ck_link_only_not_interpretable'),
+        CheckConstraint("content_status != 'link_only' OR body_status_label IS NOT NULL",
+                        name='ck_link_only_has_label'),
+    )
+
+    files = relationship('PolicyFile', back_populates='policy',
+                         cascade='all, delete-orphan', passive_deletes=True)
+    clauses = relationship('PolicyClause', back_populates='policy',
+                           cascade='all, delete-orphan', passive_deletes=True)
+
+
+class PolicyFile(Base):
+    """政策原文/附件文件；sha256 为文件字节 SHA，extracted_sha256 为抽取文本 SHA。"""
+    __tablename__ = 'policy_files'
+
+    file_id = Column(String(160), primary_key=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id', ondelete='CASCADE'),
+                       nullable=False, index=True)
+    role = Column(String(32), nullable=True)
+    storage_key = Column(Text, nullable=True)
+    sha256 = Column(String(64), nullable=True, index=True)
+    extracted_sha256 = Column(String(64), nullable=True)
+    extracted_text = Column(Text, nullable=True)
+    mime_type = Column(String(128), nullable=True)
+    byte_size = Column(BigInteger, nullable=True)
+    parse_status = Column(String(32), nullable=True)
+    parse_error = Column(Text, nullable=True)
+    origin = Column(String(32), nullable=True)
+    source_url = Column(Text, nullable=True)
+    fetched_at = Column(DateTime, nullable=True)
+
+    policy = relationship('Policy', back_populates='files')
+
+
+class PolicyClause(Base):
+    """条款坐标：text 必须等于所属文件 extracted_text[char_start:char_end]。"""
+    __tablename__ = 'policy_clauses'
+
+    clause_id = Column(String(160), primary_key=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id', ondelete='CASCADE'),
+                       nullable=False, index=True)
+    file_id = Column(String(160), ForeignKey('policy_files.file_id', ondelete='CASCADE'),
+                     nullable=False, index=True)
+    seq = Column(Integer, nullable=False)
+    source_seq = Column(Integer, nullable=True)
+    clause_no = Column(String(64), nullable=True)
+    char_start = Column(Integer, nullable=False)
+    char_end = Column(Integer, nullable=False)
+    text = Column(Text, nullable=False)
+    source_sha256 = Column(String(64), nullable=True)
+    origin = Column(String(32), nullable=True)
+    page_no = Column(String(32), nullable=True)
+    path = Column(Text, nullable=True)
+    member_path = Column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('file_id', 'seq', name='uq_policy_clause_file_seq'),
+        Index('ix_policy_clause_policy_seq', 'policy_id', 'seq'),
+    )
+
+    policy = relationship('Policy', back_populates='clauses')
+
+
+class PolicyCondition(Base):
+    """黄金条件（177 条）：quote 必须命中政策原文，quote_sha256 必须一致。"""
+    __tablename__ = 'policy_conditions'
+
+    gold_id = Column(String(64), primary_key=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id', ondelete='CASCADE'),
+                       nullable=False, index=True)
+    candidate_id = Column(String(64), nullable=True)
+    article_locator = Column(String(128), nullable=True)
+    authority_title = Column(String(256), nullable=True)
+    condition_kind = Column(String(32), nullable=True)
+    condition_source_kind = Column(String(64), nullable=True)
+    dedup_group = Column(String(128), nullable=True)
+    group_key = Column(String(128), nullable=True)
+    group_logic = Column(String(32), nullable=True)
+    subject = Column(String(32), nullable=True)
+    quote = Column(Text, nullable=False)
+    quote_sha256 = Column(String(64), nullable=False)
+    char_start = Column(Integer, nullable=True)
+    char_end = Column(Integer, nullable=True)
+    label_note = Column(Text, nullable=True)
+    field_key = Column(String(64), nullable=True)
+    field_type = Column(String(64), nullable=True)
+    operator = Column(String(32), nullable=True)
+    threshold_raw = Column(String(128), nullable=True)
+    threshold_unit = Column(String(32), nullable=True)
+    threshold_value_num = Column(Numeric(18, 6), nullable=True)
+    threshold_value_text = Column(String(128), nullable=True)
+    threshold_value_upper_num = Column(Numeric(18, 6), nullable=True)
+    time_basis = Column(String(128), nullable=True)
+    item_id = Column(String(64), nullable=True)
+
+
+class PolicyIndustry(Base):
+    """政策-行业映射（多对多）。"""
+    __tablename__ = 'policy_industries'
+
+    policy_id = Column(String(64), ForeignKey('policies.policy_id', ondelete='CASCADE'),
+                       primary_key=True)
+    industry_code = Column(String(16), ForeignKey('industries.industry_code'),
+                           primary_key=True)
+    industry_name = Column(String(128), nullable=True)
+
+
+class ApplicationWindow(Base):
+    """申报窗口：常年/分批/截止日期。"""
+    __tablename__ = 'application_windows'
+
+    window_id = Column(String(64), primary_key=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id', ondelete='CASCADE'),
+                       nullable=False, index=True)
+    batch_no = Column(String(64), nullable=True)
+    open_at = Column(Date, nullable=True)
+    close_at = Column(Date, nullable=True)
+
+
+class ImportBatch(Base):
+    """数据包导入批次（幂等重跑时更新同一 package_id）。"""
+    __tablename__ = 'import_batches'
+
+    package_id = Column(String(64), primary_key=True)
+    package_created_at = Column(String(64), nullable=True)
+    imported_at = Column(DateTime, nullable=False, default=datetime.now)
+    verify_ok = Column(Boolean, nullable=False, default=False)
+    counts = Column(JSON, nullable=True)
+
+
+# =============================================================================
+# 租户隔离业务表（全部带 tenant_id，禁止跨租户查询）
+# =============================================================================
+
+class Enterprise(Base):
+    """企业档案：按租户隔离。"""
+    __tablename__ = 'enterprises'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    name = Column(String(256), nullable=False)
+    unified_social_credit_code = Column(String(64), nullable=True, index=True)
+    region_code = Column(String(16), nullable=True)
+    industry_code = Column(String(16), nullable=True)
+    employee_count = Column(Integer, nullable=True)
+    established_at = Column(Date, nullable=True)
+    profile_status = Column(String(32), nullable=False, default='draft')
+    created_by = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('tenant_id', 'name', name='uq_enterprise_tenant_name'),
+        Index('ix_enterprise_tenant_region', 'tenant_id', 'region_code'),
+    )
+
+
+class EnterpriseProfile(Base):
+    """企业画像：属性三态、资质、关键词；按租户隔离。"""
+    __tablename__ = 'enterprise_profiles'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='CASCADE'),
+                           nullable=False, unique=True)
+    region_code = Column(String(16), nullable=True)
+    industry_code = Column(String(16), nullable=True)
+    scale = Column(String(64), nullable=True)
+    qualifications = Column(JSON, nullable=True)
+    keywords = Column(JSON, nullable=True)
+    attributes = Column(JSON, nullable=True)  # {field: KNOWN|UNKNOWN|NOT_APPLICABLE}
+    confirmed_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
+
+
+class PolicyMatch(Base):
+    """政策匹配结果：按租户+企业隔离，保留命中原因与条件。"""
+    __tablename__ = 'policy_matches'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='CASCADE'),
+                           nullable=False, index=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=False, index=True)
+    score = Column(Numeric(6, 4), nullable=False, default=0)
+    band = Column(String(16), nullable=True)  # strong | possible | low
+    reasons = Column(JSON, nullable=True)
+    matched_conditions = Column(JSON, nullable=True)
+    computed_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('tenant_id', 'enterprise_id', 'policy_id',
+                         name='uq_match_tenant_enterprise_policy'),
+    )
+
+
+class PolicySelfCheck(Base):
+    """企业自评：按租户隔离，只汇总“否/不确定”项。"""
+    __tablename__ = 'policy_self_checks'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='CASCADE'),
+                           nullable=False, index=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=False, index=True)
+    answers = Column(JSON, nullable=True)
+    missing = Column(JSON, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+
+class WatchlistItem(Base):
+    """关注台账：按租户隔离。"""
+    __tablename__ = 'watchlist_items'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='CASCADE'),
+                           nullable=False, index=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=False, index=True)
+    status = Column(String(32), nullable=False, default='watching')
+    owner = Column(String(64), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('tenant_id', 'enterprise_id', 'policy_id',
+                         name='uq_watch_tenant_enterprise_policy'),
+    )
+
+
+class CalendarObligation(Base):
+    """申报日历义务：按租户隔离，可关联申报窗口。"""
+    __tablename__ = 'calendar_obligations'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='CASCADE'),
+                           nullable=False, index=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=False, index=True)
+    window_id = Column(String(64), ForeignKey('application_windows.window_id'), nullable=True)
+    due_at = Column(Date, nullable=True)
+    remind_at = Column(Date, nullable=True)
+    status = Column(String(32), nullable=False, default='pending')
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('tenant_id', 'enterprise_id', 'policy_id', 'window_id',
+                         name='uq_calendar_tenant_enterprise_policy_window'),
+    )
+
+
+class QaRecord(Base):
+    """政策问答记录：按租户隔离，引用列表存 JSON。"""
+    __tablename__ = 'qa_records'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='SET NULL'),
+                           nullable=True, index=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=True, index=True)
+    question = Column(Text, nullable=False)
+    answer = Column(Text, nullable=True)
+    citations = Column(JSON, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+
+class PolicyReviewTask(Base):
+    """全局政策复核队列：引用失败/高风险解读；仅 reviewer/admin 处理。"""
+    __tablename__ = 'policy_review_tasks'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id', ondelete='CASCADE'),
+                       nullable=False, index=True)
+    status = Column(String(32), nullable=False, default='pending')
+    reason = Column(Text, nullable=True)
+    assignee = Column(String(64), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    resolved_at = Column(DateTime, nullable=True)
+    resolved_by = Column(String(64), nullable=True)
 
 
 def get_default_database_url() -> str:
