@@ -29,8 +29,8 @@ envs:
     api_key_env: PRIVATE_API_KEY
     timeout: 60
     models:
-      flagship: GLM-5.2-Inner
-      flash: GLM-5.2-Inner
+      flagship: DeepSeek-V4.1-Flash-1017
+      flash: DeepSeek-V4.1-Flash-1017       #inner目前下架
       # embedding: <可选：内网网关上架向量模型后填入模型名，即可启用 L2 混合检索>
       supports_vision: false
     chat_options:
