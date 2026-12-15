@@ -465,20 +465,66 @@ class QaRecord(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.now)
 
 
+class PolicyInterpretation(Base):
+    """五段式政策解读：按租户+企业隔离，只读已发布版本，变更/失败走人工复核。"""
+    __tablename__ = 'policy_interpretations'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='CASCADE'),
+                           nullable=False, index=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id', ondelete='CASCADE'),
+                       nullable=False, index=True)
+    policy_version = Column(String(64), nullable=False)
+    status = Column(String(32), nullable=False, default='pending_review')  # published|pending_review|rejected|superseded
+    is_current = Column(Boolean, nullable=False, default=True)
+    sections = Column(JSON, nullable=False)
+    citations = Column(JSON, nullable=True)
+    facts = Column(JSON, nullable=True)
+    errors = Column(JSON, nullable=True)
+    review_code = Column(String(64), nullable=True, index=True)
+    model_env = Column(String(64), nullable=True)
+    model_name = Column(String(128), nullable=True)
+    created_by = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    published_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
+
+    __table_args__ = (
+        Index('ix_interp_tenant_ent_pol_curr', 'tenant_id', 'enterprise_id', 'policy_id', 'is_current'),
+        Index('ix_interp_pol_status', 'policy_id', 'status'),
+    )
+
+
 class PolicyReviewTask(Base):
     """全局政策复核队列：引用失败/高风险解读；仅 reviewer/admin 处理。"""
     __tablename__ = 'policy_review_tasks'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    review_code = Column(String(64), nullable=True, unique=True)
     policy_id = Column(String(64), ForeignKey('policies.policy_id', ondelete='CASCADE'),
                        nullable=False, index=True)
+    review_type = Column(String(48), nullable=False, default='citation_validation_failed')
+    risk_level = Column(String(16), nullable=False, default='high')
     status = Column(String(32), nullable=False, default='pending')
     reason = Column(Text, nullable=True)
+    summary = Column(JSON, nullable=True)
+    interpretation_id = Column(Integer, ForeignKey('policy_interpretations.id', ondelete='SET NULL'),
+                               nullable=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id', ondelete='SET NULL'), nullable=True)
+    enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='SET NULL'), nullable=True)
+    history = Column(JSON, nullable=True)
     assignee = Column(String(64), nullable=True)
     note = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=True, default=datetime.now, onupdate=datetime.now)
     resolved_at = Column(DateTime, nullable=True)
     resolved_by = Column(String(64), nullable=True)
+
+    __table_args__ = (
+        Index('ix_review_type_status', 'review_type', 'status'),
+    )
 
 
 def get_default_database_url() -> str:

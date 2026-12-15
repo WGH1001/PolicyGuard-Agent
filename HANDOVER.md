@@ -1,13 +1,13 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.6（2026-12-14）
-> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换 `27c82e9`、维护收口 `f971b4c`、C4 `491790a` 已提交；本轮已完成解除 C2 单租户 20 户上限与 D1 北京/国家 2026–2027 增量政策双通道入库（18/21 落盘并幂等导入 PG16，3 条待离线补齐，均未 commit）。**
+> 版本：v0.7（2026-12-15）
+> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换 `27c82e9`、维护收口 `f971b4c`、C4 `491790a`、去上限+D1+新鲜度 `976ee01`、双湃偏好+D1满额 `92dbb74` 已提交；C5 五段解读、18 项引用闸门与人工复核已实现并实测全绿（`68 passed`，待审查侧复核与确认 commit）。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
 ---
 
-## 0. 跨 Agent 交接快照（2026-12-14）
+## 0. 跨 Agent 交接快照（2026-12-15）
 
 ### 0.1 交接坐标
 
@@ -15,28 +15,29 @@
 |---|---|
 | 仓库 | `E:\agent\PolicyGuard-Agent` |
 | 分支 | `main` |
-| 最新 commit | `491790a`（`C4`: 实现确定性政策匹配引擎、雷达页与工作台真实统计） |
+| 最新 commit | `92dbb74`（`chore`: 补齐双湃默认政策偏好与北京增量政策 21 篇满额入库；前序 `976ee01` / `491790a`） |
 | C1 状态 | **已提交 `966adad`**（13 个文件） |
-| C2 状态 | **已提交 `fbe0237`**（27 个文件）+ **`f971b4c`**（回落合并复用、模型下架同步、`smart_intake` 优先级收口）；本轮已拍板解除单租户 20 户上限 |
-| C4 状态 | **已提交 `491790a`**；`config/matching.yaml` + `core/matching.py` + `backend/services/matching.py` + `backend/routers/matches.py` + `MatchesView.vue` + `MatchTier.vue` + `OverviewView.vue` 真实统计联动 |
-| 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，Key 留空）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
-| C4 卡 | `docs/cards/C4-匹配引擎与政策雷达卡.md`（已随 `491790a` 提交） |
+| C2 状态 | **已提交 `fbe0237`** + **`f971b4c`** + **`976ee01`**（解除单租户 20 户上限）+ **`92dbb74`**（双湃默认 4 类偏好幂等种子） |
+| C4 状态 | **已提交 `491790a`** + **`976ee01`**（`summary` 全局政策库新鲜度校验） |
+| C5 状态 | **已实现并实测全绿（未 commit，待审查侧复核）**；`core/text_normalize.py` + `core/citation_gate.py` + `backend/services/{interpretation,review}.py` + `backend/routers/{interpretations,reviews}.py` + `PolicyDetailView.vue` + `AdminReviewView.vue` + `CitationPanel.vue` + `migrate_c5_interpretation.py` |
+| 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，`PRIVATE_API_KEY` 已配置）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
+| C4 / C5 卡 | `docs/cards/C4-匹配引擎与政策雷达卡.md`（已随 `491790a` 提交）；`docs/cards/C5-五段解读与引用闸门卡.md`（待随 C5 一并提交） |
 | PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
-| 下一 AI 首条纪律 | **先让用户确认本轮变更 commit；未确认前不得 commit/amend。** |
+| 下一 AI 首条纪律 | **先让用户与审查侧确认 C5 commit；未确认前不得 commit/amend。** |
 
-### 0.2 实测快照（2026-12-14）
+### 0.2 实测快照（2026-12-15）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | 容器化 `pytest tests/ -q` → **59 passed in 76.99s**（C0 15 + C1 10 + C2 16 + C4 15 + D1 3，0 warnings） |
-| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 5.65s`（`vendor-element-plus` `319.00 kB`） |
-| 四容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
+| Python 测试 | 容器化 `pytest tests/ -q`（挂 `data/migration:ro`）→ **68 passed in 77.22s**（C0 15 + C1 10 + C2 17 + C4 15 + D1 3 + C5 8，0 warnings） |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 4.51s`（`vendor-element-plus` `319.00 kB`） |
+| 四容器 | `policyguard-app`（已重建，含 `run_in_threadpool` 非阻塞生成）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
 | Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（线上 JS 包已确认 `policyguard_auth=True`、`cra_auth=False`） |
-| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py`（二次执行无新增列/索引；含 `uq_enterprise_tenant_single_active` 部分唯一索引） |
+| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py` 与 `scripts/migrate_c5_interpretation.py`（均二次执行幂等无新增列/索引） |
 | 本地裸跑后端 | 约定端口 `8020`；当前未启动。需要时：`uvicorn backend.main:app --host 127.0.0.1 --port 8020` |
 | 健康检查 | `http://127.0.0.1:8084/api/health/ready` → `{"status":"ready","checks":{"database":"ok","redis":"ok"},"version":"0.1.0"}` |
-| 容器数据 | 全局政策库：**185 政策**（基线 `pi_export_20261211` 167 篇未动，含 36 `link_only`；增量 `beijing_2027_batch` **18 篇** / 18 文件 / 1,241 条款 / 48 `policy_industries` / 6 `application_windows`，`sha_mismatch=0`/`slice_bad=0`/`cl_sha_bad=0`）；演示企业：`enterprises=1`、`enterprise_profiles=1`（`北京双湃智安` / `110000` / `I65` / `confirmed` / `is_active=true`） |
-| C4 冒烟（185 篇） | `8084` `/api/enterprises` 返回 `limit: null`；`/api/matches` 扫描 185 篇 `52ms`；双湃默认 `policy_types=[]` 为 `strong=0`/`possible=16`/`low=0`/`closed_excluded=9`（`POST /api/matches/refresh` 后 `/api/matches/summary` 一致，`5ms`）；设典型 4 类 `['资质认定','财政补贴','税收优惠','研发创新']` 为 `strong=6`/`possible=10`（`29ms`）；设 7 类（不含合规义务）为 `strong=9`/`possible=7`（`28ms`）。`GET /api/matches/summary` 已补齐全局政策库新鲜度校验（聚合政策总数与最新变更时间，变更即自动回落 `source='live'`） |
+| 容器数据 | 全局政策库：**188 政策**（基线 `pi_export_20261211` 167 篇未动，含 36 `link_only`；增量 `beijing_2027_batch` **21/21 篇** / 21 文件 / 1,424 条款 / 57 `policy_industries` / 6 `application_windows`，`sha_bad=0`/`slice_bad=0`/`cl_sha_bad=0`）；演示企业：`北京双湃智安`（`110000` / `I65` / `confirmed` / `is_active=true` / 默认 4 类 `policy_types=['资质认定','财政补贴','税收优惠','研发创新']`，`strong=9`/`possible=10`/`closed_excluded=9`） |
+| C5 实测 | 两批实库检查 11：`beijing_2027_batch` **21/21**（HTML+PDF）、`pi_export_20261211` `.txt` **119/119** / `.docx` **108/108** / `.html` **12/12** 逐字一致（注：17 个旧 `.pdf` 附件因容器无 `pypdf` 仅装 `pymupdf` 严格 fail-closed 报 `source_changed`）；`POL-BJ27-001/010` 正例通过、改 1 字拒 `quote_mismatch`；`POL-BJ27-020/021` 缺 `[状态:closed]` 拒 `status_marker_missing`，补齐后无硬错误；`8084` 读路径 `41.8ms`（PG 直测 `22.7ms`）；`link_only` GET 返回 `unavailable`、POST 返回 `409 policy_not_interpretable`；空 `PRIVATE_API_KEY` 返回 `503 llm_not_configured`；`reader` 访问 `/api/reviews` 返回 `403 reviewer_required`；内网 `DeepSeek-V4.1-Flash-1017` 实弹生成 `POL-BJ27-001` **0 硬错误**（3 条 `fact_semantics_uncertain` 入队 `REV-CITE-e4ac4c4385c84081baa0afee3a8a1f65`） |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
 
 **容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**
@@ -124,10 +125,9 @@ docker compose run --rm --no-deps `
 
 ### 0.5 建议接手顺序
 
-1. 用户确认本轮变更 commit（解除 C2 单租户 20 户上限 + D1 北京/国家 2026–2027 增量政策入库 + `GET /api/matches/summary` 全局政策库新鲜度修复）。
-2. C5：五段解读 + `citation_gate` + 复核队列；C3：政策库/详情/来源治理（严守官方政务定向采集 + 手动导入/离线包边界）。
-3. 按需补放 3 条离线失败文件（`POL-BJ27-002`/`005`/`017`）并重跑增量导入。
-4. C6/C7/C8 → C8.5 → C9/C10。
+1. 审查侧复核并由用户确认 C5 commit（五段解读 + 18 项引用闸门 + 人工复核台 + `run_in_threadpool` 非阻塞生成 + 文档同步）。
+2. C3：政策库/详情筛选/来源治理（严守官方政务定向采集 + 手动导入/离线包边界）；按需补装 `pypdf` 以对齐 `pi_export_20261211` 17 份历史 `.pdf` 附件的检查 11 重抽。
+3. C6（自评 + 政策问答）→ C7（台账 + 日历）→ C8（一页纸 + 动线）→ C8.5 → C9/C10。
 
 ---
 
@@ -141,7 +141,7 @@ docker compose run --rm --no-deps `
 | 架构方案 | `docs/architecture/00-架构方案.md`（C0 已按此落地，已补官方来源采集与代理合规边界） |
 | 页面/路由 | `docs/architecture/01-页面与路由清单.md`（C0 已按此落地） |
 | 算法蓝本 | `docs/architecture/02-核心算法移植蓝本.md` |
-| 任务卡 | `docs/architecture/03-任务卡总览.md`（C0/C1/C2/C4 均已提交；本轮完成去 20 户上限与 D1 增量入库） |
+| 任务卡 | `docs/architecture/03-任务卡总览.md`（C0/C1/C2/C4/D1 均已提交至 `92dbb74`；C5 已完成实测待确认 commit） |
 | 数据包 | `data/migration/pi_export_20261211/`（76 MB，`VERIFY.json` 全绿） |
 | 旧包 | 原包只读；体检副本 `E:/agent/PI-agent-handover-reference` |
 | 旧容器 | `pi_handover_20261125` 已 down；其他项目容器未动 |
@@ -165,21 +165,22 @@ docker compose run --rm --no-deps `
 
 ## 3. 下一步
 
-1. 用户确认本轮变更 commit（解除 C2 单租户 20 户上限、D1 18/21 增量政策入库、`summary` 全局政策库新鲜度校验与文档同步）。
-2. C5 → C3（严守官方政务定向采集 + 手动导入/离线包边界，不爬第三方商业站）→ C6/C7/C8 → C8.5 → C9/C10。
-3. 补放 D1 失败的 3 条官方文件至 `data/migration/beijing_2027_batch/offline_raw/` 后增量重跑导入。
+1. 审查侧复核并由用户确认 C5 commit。
+2. C3（政策库/来源治理，严守官方政务定向采集 + 手动导入/离线包边界）→ C6（自评 + 问答）→ C7/C8 → C8.5 → C9/C10。
+3. 内网演示前可基于已验证通畅的内网 `DeepSeek-V4.1-Flash-1017` 预生成 20–30 条北京政策解读并完成人工复核发布。
 
 ## 4. 当前风险
 
 - `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库。
 - 旧包容器已停止；原包与体检副本均为只读参考。
+- **检查 11 历史 PDF 附件提示**：`pi_export_20261211` 含 17 份历史 `.pdf` 附件（原由 `pypdf` 抽取），当前容器仅安装 `pymupdf`，检查 11 严格 fail-closed 判 `source_changed`（未放宽）；`beijing_2027_batch` 21/21 与 `pi_export` `.txt`/`.docx`/`.html` 均 100% 逐字通过。后续若需引用该 17 份历史附件，可在独立维护卡中评估补装 `pypdf`。
 - **当前字典与语料差异提醒（C4 实测发现）**：`backend/services/dictionary.py` 的 `ALLOWED_POLICY_TYPES` 列为 `'研发创新'`，而 PG16 实际导入语料使用 `'研发支持'`（5 篇）与 `'政策指引'`（1 篇）；后续演示口径对齐时可按需补充别名或扩字典。
-- **当前 HEAD 为 `491790a`；已完成 C2 去 20 户上限、D1 北京/国家 2026–2027 增量政策入库（18/21）及 `GET /api/matches/summary` 全局政策库新鲜度修复，等待确认提交。**
+- **当前 HEAD 为 `92dbb74`（前序 `976ee01` / `491790a`）；全局政策库 188 篇（167 基线 + 21/21 `beijing_2027_batch`），C5 已完成实现与实测（`68 passed`），等待审查侧复核与确认提交。**
 - 旧基座 407 项合同测试已随合同业务迁出；新基座基线为 `tests/test_c0_base.py` 15 项 + C1 10 项。
 - 原计划 `8083` 被 `gemini-web2api-go.exe` 占用，C0 收尾已改用 `8084`；8084 已核验 `127.0.0.1 / 0.0.0.0 / [::]` 均无占用。
 - 36 篇仅外链政策无正文；统一标「正文待补充（仅外链）」，不进自动解读/引用，不补抓。
 - 数据包 76 MB 不入 git；重新生成用 `scripts/export_pi_data.py`。
-- C8.5 尚未实现；C0/C1/C2/C4 均已提交，下一步推进 C5 / C3。
+- C8.5 尚未实现；C0/C1/C2/C4/D1 已提交，C5 待确认提交，下一步推进 C3 / C6。
 - 官方采集与代理合规边界（C3 约束）：已登记政务渠道（`*.gov.cn` 等）定向采集 + 手动导入/离线包保底合规；严禁爬取查策网等第三方商业聚合平台或全量公众号；`pytest` 100% 离线化（HTML fixture）；采集器 HTTP 客户端默认 `trust_env=False`，遇 `198.18.0.0/15` TUN Fake-IP 拦截须在日志明确提示检查 `fake-ip-filter`。
 
 ## 5. 运行入口（C0 已实测）

@@ -286,3 +286,168 @@ class MatchSummaryOut(BaseModel):
     due_soon_count: int = 0
     source: Literal['snapshot', 'live', 'none'] = 'none'
     elapsed_ms: int = 0
+
+
+# ── C5: 政策详情、五段解读、引用闸门与人工复核 ────────────────────────────────────
+
+class PolicyClauseOut(BaseModel):
+    clause_id: str
+    file_id: str
+    seq: int
+    clause_no: Optional[str] = None
+    char_start: int
+    char_end: int
+    text: str
+    page_no: Optional[str] = None
+    path: Optional[str] = None
+
+
+class PolicyFileSummaryOut(BaseModel):
+    file_id: str
+    role: Optional[str] = None
+    mime_type: Optional[str] = None
+    parse_status: Optional[str] = None
+    source_url: Optional[str] = None
+    extracted_text: Optional[str] = None
+
+
+class PolicyDetailOut(BaseModel):
+    policy_id: str
+    title: str
+    issuer: Optional[str] = None
+    document_no: Optional[str] = None
+    policy_type: Optional[str] = None
+    region_code: Optional[str] = None
+    region_name: Optional[str] = None
+    source_url: Optional[str] = None
+    published_at: Optional[date] = None
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    deadline: Optional[date] = None
+    status: str = 'active'
+    is_non_active: bool = False
+    content_status: str = 'link_only'
+    body_status_label: Optional[str] = None
+    auto_interpretation_enabled: bool = False
+    policy_version: str = ''
+    raw_text: Optional[str] = None
+    files: list[PolicyFileSummaryOut] = Field(default_factory=list)
+    clauses: list[PolicyClauseOut] = Field(default_factory=list)
+    industries: list[str] = Field(default_factory=list)
+    disclaimer: str = '仅展示基于政策原文的预检解读，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
+
+
+class CitationItemOut(BaseModel):
+    section: str
+    citation_index: int = 0
+    clause_id: str
+    clause_seq: Optional[int] = None
+    title: Optional[str] = None
+    clause_no: Optional[str] = None
+    path: Optional[str] = None
+    file_id: Optional[str] = None
+    role: Optional[str] = None
+    member_path: Optional[str] = None
+    page_no: Optional[str] = None
+    source_url: Optional[str] = None
+    policy_status: str = 'active'
+    quote: str
+    char_start: int
+    char_end: int
+    clause_char_start: Optional[int] = None
+    clause_char_end: Optional[int] = None
+    status_marker: Optional[str] = None
+
+
+class FactCheckItemOut(BaseModel):
+    section: str
+    kind: str
+    token: str
+    origins: list[dict[str, Any]] = Field(default_factory=list)
+    literal_found: bool = False
+    semantic_verified: bool = False
+
+
+class InterpretationErrorOut(BaseModel):
+    code: str
+    message: Optional[str] = None
+    section: Optional[Any] = None
+    citation_index: Optional[int] = None
+    kind: Optional[str] = None
+    token: Optional[str] = None
+    expected_marker: Optional[str] = None
+
+
+class InterpretationSectionOut(BaseModel):
+    section: str
+    content: str
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class InterpretationResponseOut(BaseModel):
+    policy_id: str
+    policy_title: str = ''
+    policy_status: str = 'active'
+    is_non_active: bool = False
+    content_status: str = 'full_text'
+    body_status_label: Optional[str] = None
+    auto_interpretation_enabled: bool = True
+    policy_version: str = ''
+    status: Literal['published', 'pending_review', 'absent', 'unavailable'] = 'absent'
+    stale: bool = False
+    sections: list[InterpretationSectionOut] = Field(default_factory=list)
+    citations: list[CitationItemOut] = Field(default_factory=list)
+    facts: list[FactCheckItemOut] = Field(default_factory=list)
+    errors: list[InterpretationErrorOut] = Field(default_factory=list)
+    review_code: Optional[str] = None
+    published_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    elapsed_ms: int = 0
+    disclaimer: str = '仅展示基于政策原文的预检解读，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
+
+
+class ReviewTaskSummaryOut(BaseModel):
+    id: int
+    review_code: str
+    policy_id: str
+    policy_title: Optional[str] = None
+    policy_status: Optional[str] = None
+    review_type: str
+    risk_level: str
+    status: str
+    error_count: int = 0
+    has_hard_errors: bool = False
+    assignee: Optional[str] = None
+    note: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    resolved_at: Optional[str] = None
+    resolved_by: Optional[str] = None
+
+
+class ReviewTaskDetailOut(ReviewTaskSummaryOut):
+    errors: list[InterpretationErrorOut] = Field(default_factory=list)
+    facts: list[FactCheckItemOut] = Field(default_factory=list)
+    summary: dict[str, Any] = Field(default_factory=dict)
+    history: list[dict[str, Any]] = Field(default_factory=list)
+    clauses: list[PolicyClauseOut] = Field(default_factory=list)
+
+
+class ReviewListResponseOut(BaseModel):
+    items: list[ReviewTaskSummaryOut] = Field(default_factory=list)
+    total: int = 0
+    pending_count: int = 0
+
+
+class ReviewDecisionIn(BaseModel):
+    action: Literal['approve', 'reject', 'request_revision', 'revise']
+    note: Optional[str] = None
+    revised_payload: Optional[dict[str, Any]] = None
+
+
+class ReviewDecisionOut(BaseModel):
+    ok: bool = True
+    review: ReviewTaskDetailOut
+    publishable: Optional[bool] = None
+    errors: list[InterpretationErrorOut] = Field(default_factory=list)
+    facts: list[FactCheckItemOut] = Field(default_factory=list)

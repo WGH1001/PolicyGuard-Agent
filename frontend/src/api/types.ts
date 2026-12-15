@@ -369,3 +369,181 @@ export interface MatchSummaryResponse {
   source: 'snapshot' | 'live' | 'none'
   elapsed_ms: number
 }
+
+// ── C5: 政策详情、五段解读、引用闸门与人工复核 ────────────────────────────────
+
+export interface PolicyClauseItem {
+  clause_id: string
+  file_id: string
+  seq: number
+  clause_no: string | null
+  char_start: number
+  char_end: number
+  text: string
+  page_no: string | null
+  path: string | null
+}
+
+export interface PolicyFileSummary {
+  file_id: string
+  role: string | null
+  mime_type: string | null
+  parse_status: string | null
+  source_url: string | null
+  extracted_text: string | null
+}
+
+export interface PolicyDetailResponse {
+  policy_id: string
+  title: string
+  issuer: string | null
+  document_no: string | null
+  policy_type: string | null
+  region_code: string | null
+  region_name: string | null
+  source_url: string | null
+  published_at: string | null
+  effective_from: string | null
+  effective_to: string | null
+  deadline: string | null
+  status: string
+  is_non_active: boolean
+  content_status: 'full_text' | 'link_only' | string
+  body_status_label: string | null
+  auto_interpretation_enabled: boolean
+  policy_version: string
+  raw_text: string | null
+  files: PolicyFileSummary[]
+  clauses: PolicyClauseItem[]
+  industries: string[]
+  disclaimer: string
+}
+
+export interface CitationItem {
+  section: string
+  citation_index: number
+  clause_id: string
+  clause_seq: number | null
+  title: string | null
+  clause_no: string | null
+  path: string | null
+  file_id: string | null
+  role: string | null
+  member_path: string | null
+  page_no: string | null
+  source_url: string | null
+  policy_status: string
+  quote: string
+  char_start: number
+  char_end: number
+  clause_char_start: number | null
+  clause_char_end: number | null
+  status_marker: string | null
+}
+
+export interface FactCheckItem {
+  section: string
+  kind: string
+  token: string
+  origins: Array<Record<string, unknown>>
+  literal_found: boolean
+  semantic_verified: boolean
+}
+
+export interface InterpretationErrorItem {
+  code: string
+  message: string | null
+  section: string | number | null
+  citation_index: number | null
+  kind?: string | null
+  token?: string | null
+  expected_marker?: string | null
+}
+
+export interface InterpretationSection {
+  section: string
+  content: string
+  citations: Array<Record<string, unknown>>
+}
+
+export type InterpretationStatus = 'published' | 'pending_review' | 'absent' | 'unavailable'
+
+export interface InterpretationResponse {
+  policy_id: string
+  policy_title: string
+  policy_status: string
+  is_non_active: boolean
+  content_status: 'full_text' | 'link_only' | string
+  body_status_label: string | null
+  auto_interpretation_enabled: boolean
+  policy_version: string
+  status: InterpretationStatus
+  stale: boolean
+  sections: InterpretationSection[]
+  citations: CitationItem[]
+  facts: FactCheckItem[]
+  errors: InterpretationErrorItem[]
+  review_code: string | null
+  published_at: string | null
+  updated_at: string | null
+  elapsed_ms: number
+  disclaimer: string
+}
+
+export interface ReviewTaskSummary {
+  id: number
+  review_code: string
+  policy_id: string
+  policy_title: string | null
+  policy_status: string | null
+  review_type: string
+  risk_level: string
+  status: string
+  error_count: number
+  has_hard_errors: boolean
+  assignee: string | null
+  note: string | null
+  created_at: string | null
+  updated_at: string | null
+  resolved_at: string | null
+  resolved_by: string | null
+}
+
+export interface ReviewHistoryEntry {
+  at?: string
+  actor?: string
+  role?: string
+  action?: string
+  from_status?: string
+  to_status?: string
+  note?: string | null
+  error_count?: number
+}
+
+export interface ReviewTaskDetail extends ReviewTaskSummary {
+  errors: InterpretationErrorItem[]
+  facts: FactCheckItem[]
+  summary: Record<string, unknown>
+  history: ReviewHistoryEntry[]
+  clauses: PolicyClauseItem[]
+}
+
+export interface ReviewListResponse {
+  items: ReviewTaskSummary[]
+  total: number
+  pending_count: number
+}
+
+export interface ReviewDecisionPayload {
+  action: 'approve' | 'reject' | 'request_revision' | 'revise'
+  note?: string | null
+  revised_payload?: Record<string, unknown> | null
+}
+
+export interface ReviewDecisionResponse {
+  ok: boolean
+  review: ReviewTaskDetail
+  publishable: boolean | null
+  errors: InterpretationErrorItem[]
+  facts: FactCheckItem[]
+}

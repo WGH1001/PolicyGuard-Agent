@@ -1,20 +1,710 @@
 <script setup lang="ts">
-import { useRoute } from 'vue-router'
-import PlaceholderPage from '@/components/PlaceholderPage.vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus/es/components/message/index'
+import { policyApi } from '@/api'
+import type {
+  CitationItem,
+  InterpretationResponse,
+  PolicyClauseItem,
+  PolicyDetailResponse,
+} from '@/api/types'
+import CitationPanel from '@/components/CitationPanel.vue'
 
 const route = useRoute()
+const router = useRouter()
+
+const loadingDetail = ref(false)
+const loadingInterp = ref(false)
+const generating = ref(false)
+const detailError = ref<string | null>(null)
+const interpNotice = ref<{ kind: 'no_active' | 'unconfirmed' | 'error'; text: string } | null>(null)
+const policy = ref<PolicyDetailResponse | null>(null)
+const interpretation = ref<InterpretationResponse | null>(null)
+const activeTab = ref<'interpretation' | 'clauses'>('interpretation')
+const highlighted = ref<{ clauseKey: string; start: number; end: number; quote: string } | null>(null)
+
+const FIXED_SECTIONS = ['一句话结论', '谁可能受影响', '关键条件与时间', '下一步建议', '原文出处'] as const
+
+const currentPolicyId = computed(() => String(route.params.id || '').trim())
+const isLinkOnly = computed(() => policy.value?.content_status === 'link_only')
+
+function safeExternalUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  const trimmed = url.trim()
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return null
+}
+
+function statusLabel(status: string): string {
+  if (status === 'active') return '现行有效'
+  if (status === 'closed') return '已关闭/失效'
+  if (status === 'expired') return '已过期'
+  if (status === 'superseded') return '已被替代'
+  if (status === 'revoked' || status === 'repealed') return '已废止'
+  return status || '未知状态'
+}
+
+function clauseDisplayLabel(cl: PolicyClauseItem): string {
+  if (cl.clause_no && cl.clause_no.trim()) return cl.clause_no.trim()
+  return `原文段 ${cl.seq}`
+}
+
+function extractApiError(err: unknown): { status?: number; code?: string; message: string } {
+  const anyErr = err as {
+    response?: { status?: number; data?: { detail?: unknown } }
+    message?: string
+  }
+  const status = anyErr?.response?.status
+  const detail = anyErr?.response?.data?.detail
+  if (detail && typeof detail === 'object') {
+    const obj = detail as { code?: string; message?: string }
+    return {
+      status,
+      code: obj.code,
+      message: obj.message || '请求失败，请稍后重试',
+    }
+  }
+  if (typeof detail === 'string') {
+    return { status, message: detail }
+  }
+  return { status, message: anyErr?.message || '请求失败，请稍后重试' }
+}
+
+const orderedSections = computed(() => {
+  const list = interpretation.value?.sections || []
+  const byName = new Map(list.map((s) => [s.section, s]))
+  return FIXED_SECTIONS.map((name) => ({
+    section: name,
+    content: byName.get(name)?.content || '',
+    citations: (interpretation.value?.citations || []).filter((c) => c.section === name),
+  }))
+})
+
+function clauseParts(cl: PolicyClauseItem): Array<{ text: string; hit: boolean }> {
+  const hl = highlighted.value
+  if (!hl || hl.clauseKey !== cl.clause_id) {
+    return [{ text: cl.text, hit: false }]
+  }
+  const relStart = hl.start - cl.char_start
+  const relEnd = hl.end - cl.char_start
+  if (relStart >= 0 && relEnd > relStart && relEnd <= cl.text.length) {
+    return [
+      { text: cl.text.slice(0, relStart), hit: false },
+      { text: cl.text.slice(relStart, relEnd), hit: true },
+      { text: cl.text.slice(relEnd), hit: false },
+    ].filter((p) => p.text.length > 0)
+  }
+  const idx = cl.text.indexOf(hl.quote)
+  if (idx >= 0) {
+    return [
+      { text: cl.text.slice(0, idx), hit: false },
+      { text: cl.text.slice(idx, idx + hl.quote.length), hit: true },
+      { text: cl.text.slice(idx + hl.quote.length), hit: false },
+    ].filter((p) => p.text.length > 0)
+  }
+  return [{ text: cl.text, hit: false }]
+}
+
+async function locateCitation(item: CitationItem): Promise<void> {
+  highlighted.value = {
+    clauseKey: item.clause_id,
+    start: item.char_start,
+    end: item.char_end,
+    quote: item.quote,
+  }
+  activeTab.value = 'clauses'
+  await nextTick()
+  const el = document.getElementById(`clause-seq-${item.clause_seq || ''}`)
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+}
+
+async function loadInterpretation(pid: string): Promise<void> {
+  loadingInterp.value = true
+  interpNotice.value = null
+  try {
+    interpretation.value = await policyApi.getInterpretation(pid)
+  } catch (err) {
+    const parsed = extractApiError(err)
+    interpretation.value = null
+    if (parsed.status === 404 && parsed.code === 'no_active_enterprise') {
+      interpNotice.value = {
+        kind: 'no_active',
+        text: '尚未激活企业画像。请先前往企业画像页创建或激活企业后，再查看或生成专属五段式解读。',
+      }
+    } else if (parsed.status === 409 && parsed.code === 'profile_not_confirmed') {
+      interpNotice.value = {
+        kind: 'unconfirmed',
+        text: '当前激活企业画像尚未人工确认。请先确认画像信息后，再查看或生成五段式解读。',
+      }
+    } else {
+      interpNotice.value = {
+        kind: 'error',
+        text: parsed.message,
+      }
+    }
+  } finally {
+    loadingInterp.value = false
+  }
+}
+
+async function loadAll(): Promise<void> {
+  const pid = currentPolicyId.value
+  if (!pid) return
+  loadingDetail.value = true
+  detailError.value = null
+  policy.value = null
+  interpretation.value = null
+  highlighted.value = null
+  interpNotice.value = null
+  try {
+    policy.value = await policyApi.detail(pid)
+    if (policy.value.content_status !== 'link_only') {
+      await loadInterpretation(pid)
+    } else {
+      activeTab.value = 'interpretation'
+    }
+  } catch (err) {
+    const parsed = extractApiError(err)
+    detailError.value = parsed.status === 404 ? '未找到对应的政策文件' : parsed.message
+  } finally {
+    loadingDetail.value = false
+  }
+}
+
+async function handleGenerate(): Promise<void> {
+  if (!policy.value || isLinkOnly.value || generating.value) return
+  generating.value = true
+  interpNotice.value = null
+  try {
+    const res = await policyApi.generateInterpretation(policy.value.policy_id)
+    interpretation.value = res
+    if (res.status === 'published') {
+      ElMessage.success('已生成五段式解读并通过引用逐字校验')
+    } else if (res.status === 'pending_review') {
+      ElMessage.warning('解读草稿未通过全部自动校验，已进入人工复核队列')
+    }
+  } catch (err) {
+    const parsed = extractApiError(err)
+    if (parsed.code === 'llm_not_configured' || parsed.code === 'strict_inner_policy_blocked') {
+      interpNotice.value = {
+        kind: 'error',
+        text: '当前内网生成服务尚未完成配置，暂无法自动生成解读。请完成配置后再试。',
+      }
+    } else if (parsed.code === 'no_active_enterprise') {
+      interpNotice.value = {
+        kind: 'no_active',
+        text: '请先创建并激活企业画像，再触发解读生成。',
+      }
+    } else if (parsed.code === 'profile_not_confirmed') {
+      interpNotice.value = {
+        kind: 'unconfirmed',
+        text: '请先确认当前企业画像，再触发解读生成。',
+      }
+    } else {
+      interpNotice.value = { kind: 'error', text: parsed.message }
+    }
+  } finally {
+    generating.value = false
+  }
+}
+
+watch(currentPolicyId, () => {
+  void loadAll()
+}, { immediate: true })
 </script>
 
 <template>
-  <PlaceholderPage
-    title="政策详情"
-    :subtitle="`政策 ID：${route.params.id} · 正文、条款坐标与五段解读在 C4 起接入。`"
-    stage="C4 起接入"
-    :bullets="[
-      '正文阅读：按条款坐标高亮引用片段',
-      '五段解读：政策原文、适用条件、材料清单、办理流程、风险提示',
-      '引用闸门：固定五段、逐字切片、来源 SHA 与事实 token 校验',
-      '36 篇仅外链政策不进入自动解读与引用闸门',
-    ]"
-  />
+  <div class="detail-page">
+    <div class="top-nav-row">
+      <el-button link type="primary" @click="router.push('/matches')">← 返回政策雷达</el-button>
+    </div>
+
+    <el-card v-if="loadingDetail" shadow="never" class="block-card">
+      <div class="loading-box">正在加载政策详情与原文条款…</div>
+    </el-card>
+
+    <el-result
+      v-else-if="detailError"
+      icon="error"
+      title="无法加载政策详情"
+      :sub-title="detailError"
+    >
+      <template #extra>
+        <el-button type="primary" @click="router.push('/matches')">返回政策雷达</el-button>
+      </template>
+    </el-result>
+
+    <template v-else-if="policy">
+      <el-card shadow="never" class="block-card meta-card">
+        <div class="meta-head">
+          <div class="title-block">
+            <h1 class="policy-title">{{ policy.title }}</h1>
+            <div class="tag-strip">
+              <el-tag :type="policy.is_non_active ? 'danger' : 'success'" effect="dark" size="small">
+                {{ statusLabel(policy.status) }}
+              </el-tag>
+              <el-tag v-if="isLinkOnly" type="warning" effect="plain" size="small">
+                {{ policy.body_status_label || '正文待补充（仅外链）' }}
+              </el-tag>
+              <el-tag v-else type="success" effect="plain" size="small">
+                含原文正文 · {{ policy.clauses.length }} 段
+              </el-tag>
+              <el-tag v-if="policy.region_name" size="small" effect="light">{{ policy.region_name }}</el-tag>
+              <el-tag v-if="policy.policy_type" size="small" effect="light">{{ policy.policy_type }}</el-tag>
+            </div>
+          </div>
+
+          <div class="head-actions">
+            <a
+              v-if="safeExternalUrl(policy.source_url)"
+              :href="safeExternalUrl(policy.source_url)!"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="official-link-btn"
+            >
+              官方原文 ↗
+            </a>
+          </div>
+        </div>
+
+        <el-alert
+          v-if="policy.is_non_active"
+          type="error"
+          show-icon
+          :closable="false"
+          class="non-active-alert"
+          :title="`当前政策处于非现行状态（[状态:${policy.status}] · ${statusLabel(policy.status)}），仅供参考，请核对官方最新替代文件。`"
+        />
+
+        <div class="meta-grid">
+          <div v-if="policy.issuer" class="meta-item">
+            <span class="meta-label">发文机关</span>
+            <span class="meta-val">{{ policy.issuer }}</span>
+          </div>
+          <div v-if="policy.document_no" class="meta-item">
+            <span class="meta-label">文号</span>
+            <span class="meta-val">{{ policy.document_no }}</span>
+          </div>
+          <div v-if="policy.published_at" class="meta-item">
+            <span class="meta-label">发布日期</span>
+            <span class="meta-val">{{ policy.published_at }}</span>
+          </div>
+          <div v-if="policy.effective_from" class="meta-item">
+            <span class="meta-label">生效日期</span>
+            <span class="meta-val">{{ policy.effective_from }}</span>
+          </div>
+          <div v-if="policy.effective_to" class="meta-item">
+            <span class="meta-label">失效日期</span>
+            <span class="meta-val">{{ policy.effective_to }}</span>
+          </div>
+          <div v-if="policy.deadline" class="meta-item">
+            <span class="meta-label">申报截止</span>
+            <span class="meta-val">{{ policy.deadline }}</span>
+          </div>
+        </div>
+      </el-card>
+
+      <el-card v-if="isLinkOnly" shadow="never" class="block-card">
+        <el-alert
+          type="warning"
+          show-icon
+          :closable="false"
+          title="正文待补充（仅外链）"
+          description="本政策当前仅有官方元数据与外部链接，未收录完整正文，不进入自动解读与逐字引用校验链路。请直接前往官方原文链接查阅。"
+        />
+        <div v-if="safeExternalUrl(policy.source_url)" class="link-only-action">
+          <a
+            :href="safeExternalUrl(policy.source_url)!"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="official-link-btn"
+          >
+            打开官方原文链接 ↗
+          </a>
+        </div>
+      </el-card>
+
+      <el-card v-else shadow="never" class="block-card">
+        <el-tabs v-model="activeTab">
+          <el-tab-pane label="五段式预检解读" name="interpretation">
+            <div v-if="loadingInterp" class="loading-box">正在读取已发布解读…</div>
+
+            <div v-else-if="interpNotice" class="interp-notice-box">
+              <el-alert
+                :type="interpNotice.kind === 'error' ? 'warning' : 'info'"
+                show-icon
+                :closable="false"
+                :title="interpNotice.text"
+              />
+              <div v-if="interpNotice.kind === 'no_active' || interpNotice.kind === 'unconfirmed'" class="notice-actions">
+                <el-button type="primary" size="small" @click="router.push('/enterprises')">
+                  前往企业画像 →
+                </el-button>
+              </div>
+              <div v-else class="notice-actions">
+                <el-button
+                  v-if="policy.auto_interpretation_enabled"
+                  size="small"
+                  :loading="generating"
+                  @click="handleGenerate"
+                >
+                  重试生成解读
+                </el-button>
+              </div>
+            </div>
+
+            <div v-else-if="generating" class="loading-box">
+              正在生成（可能 30–60 秒），完成后将自动执行逐字引用与事实校验…
+            </div>
+
+            <div v-else-if="interpretation?.status === 'pending_review'" class="state-box">
+              <el-alert
+                type="warning"
+                show-icon
+                :closable="false"
+                title="正在人工复核中"
+                description="本政策最新解读草稿未通过全部自动引用或事实核查规则，已转交人工复核队列，复核通过前不展示未核验正文。"
+              />
+              <div v-if="interpretation.review_code" class="neutral-ref">
+                审核编号：{{ interpretation.review_code }}
+              </div>
+            </div>
+
+            <div v-else-if="interpretation?.status === 'published'" class="interp-content">
+              <div class="interp-toolbar">
+                <div class="toolbar-left">
+                  <el-tag type="success" size="small" effect="plain">已通过引用逐字校验</el-tag>
+                  <el-tag v-if="interpretation.stale" type="warning" size="small" effect="plain">
+                    政策信息已更新，建议重新生成
+                  </el-tag>
+                </div>
+                <el-button
+                  size="small"
+                  :loading="generating"
+                  @click="handleGenerate"
+                >
+                  重新生成解读
+                </el-button>
+              </div>
+
+              <div class="section-list">
+                <div
+                  v-for="sec in orderedSections"
+                  :key="sec.section"
+                  class="section-card"
+                >
+                  <h3 class="section-title">{{ sec.section }}</h3>
+                  <p class="section-body">{{ sec.content || '（暂无内容）' }}</p>
+                  <CitationPanel
+                    v-if="sec.citations.length"
+                    :citations="sec.citations"
+                    @locate="locateCitation"
+                  />
+                </div>
+              </div>
+
+              <div v-if="interpretation.facts.length" class="facts-block">
+                <div class="facts-title">事实核查摘要（仅校验来源出处，语义仍需人工判断）</div>
+                <div class="facts-tags">
+                  <el-tag
+                    v-for="(fact, idx) in interpretation.facts"
+                    :key="`${fact.section}-${fact.token}-${idx}`"
+                    :type="fact.literal_found ? 'info' : 'danger'"
+                    size="small"
+                    effect="plain"
+                  >
+                    {{ fact.token }} · {{ fact.literal_found ? '已命中原文或元数据' : '未命中来源' }}
+                  </el-tag>
+                </div>
+              </div>
+            </div>
+
+            <div v-else class="state-box">
+              <el-empty description="暂无已发布的五段式解读">
+                <el-button
+                  type="primary"
+                  :loading="generating"
+                  @click="handleGenerate"
+                >
+                  {{ generating ? '正在生成（可能 30–60 秒）' : '生成五段式解读' }}
+                </el-button>
+              </el-empty>
+            </div>
+          </el-tab-pane>
+
+          <el-tab-pane :label="`原文条款（${policy.clauses.length}）`" name="clauses">
+            <div v-if="!policy.clauses.length" class="empty-clauses">
+              暂无已切分的条款记录
+            </div>
+            <div v-else class="clause-list">
+              <div
+                v-for="cl in policy.clauses"
+                :id="`clause-seq-${cl.seq}`"
+                :key="cl.clause_id"
+                class="clause-item"
+                :class="{ 'is-highlighted': highlighted?.clauseKey === cl.clause_id }"
+              >
+                <div class="clause-head">
+                  <el-tag size="small" effect="plain">{{ clauseDisplayLabel(cl) }}</el-tag>
+                  <span v-if="cl.page_no" class="clause-meta">第 {{ cl.page_no }} 页</span>
+                </div>
+                <div class="clause-text">
+                  <template v-for="(part, idx) in clauseParts(cl)" :key="idx">
+                    <mark v-if="part.hit" class="quote-highlight">{{ part.text }}</mark>
+                    <span v-else>{{ part.text }}</span>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </el-tab-pane>
+        </el-tabs>
+      </el-card>
+
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        class="disclaimer-bar"
+        :title="policy.disclaimer"
+      />
+    </template>
+  </div>
 </template>
+
+<style scoped>
+.detail-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.top-nav-row {
+  display: flex;
+  align-items: center;
+}
+
+.block-card {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+
+.meta-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.title-block {
+  flex: 1;
+  min-width: 240px;
+}
+
+.policy-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--navy);
+  line-height: 1.4;
+}
+
+.tag-strip {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.official-link-btn {
+  display: inline-block;
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid #bfdbfe;
+}
+
+.official-link-btn:hover {
+  background: #dbeafe;
+}
+
+.non-active-alert {
+  margin-top: 12px;
+}
+
+.meta-grid {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px 16px;
+}
+
+.meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.meta-label {
+  font-size: 11.5px;
+  color: var(--mut);
+}
+
+.meta-val {
+  font-size: 13px;
+  color: var(--txt);
+  font-weight: 500;
+}
+
+.link-only-action,
+.notice-actions {
+  margin-top: 12px;
+}
+
+.loading-box {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--mut);
+  font-size: 13.5px;
+}
+
+.state-box,
+.interp-notice-box {
+  padding: 12px 0;
+}
+
+.neutral-ref {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--mut);
+}
+
+.interp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.toolbar-left {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.section-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.section-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: #ffffff;
+}
+
+.section-title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--navy);
+}
+
+.section-body {
+  margin: 0 0 10px;
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--txt);
+  white-space: pre-wrap;
+}
+
+.facts-block {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+}
+
+.facts-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--navy);
+  margin-bottom: 8px;
+}
+
+.facts-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.clause-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.clause-item {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: #ffffff;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.clause-item.is-highlighted {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+.clause-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.clause-meta {
+  font-size: 11.5px;
+  color: var(--mut);
+}
+
+.clause-text {
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--txt);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.quote-highlight {
+  background: #fde68a;
+  padding: 1px 2px;
+  border-radius: 3px;
+}
+
+.empty-clauses {
+  padding: 24px;
+  text-align: center;
+  color: var(--mut);
+  font-size: 13px;
+}
+
+.disclaimer-bar {
+  border-radius: 10px;
+}
+</style>

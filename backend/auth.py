@@ -249,6 +249,18 @@ def require_admin(user_payload: Optional[dict]) -> dict:
     return user_payload
 
 
+def require_reviewer(user_payload: Optional[dict]) -> dict:
+    """审核员守卫：payload 缺失 401、role 非 reviewer/admin 返回 403 reviewer_required。"""
+    if user_payload is None:
+        raise HTTPException(status_code=401, detail='需要登录后访问（Authorization: Bearer <token>）')
+    if user_payload.get('role') not in ('reviewer', 'admin'):
+        raise HTTPException(
+            status_code=403,
+            detail={'code': 'reviewer_required', 'message': '该操作仅审核用户或系统管理员可执行'},
+        )
+    return user_payload
+
+
 def record_audit(session_factory, user_name: str, role: str, tenant_id,
                  action: str, target: str = None, detail: str = None) -> None:
     """写一条审计日志（独立短 Session，失败静默——审计绝不阻断主流程）。"""

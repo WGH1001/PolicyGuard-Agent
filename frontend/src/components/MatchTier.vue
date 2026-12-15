@@ -152,9 +152,13 @@ function safeExternalUrl(url: string | null): string | null {
             <span v-if="item.content_status === 'link_only'" class="muted-hint">
               仅外链政策，不提供自动解读
             </span>
-            <span v-else class="muted-hint">
-              五段解读将在下一阶段接入
-            </span>
+            <router-link
+              v-else
+              :to="`/policies/${encodeURIComponent(item.policy_id)}`"
+              class="detail-link"
+            >
+              查看详情 →
+            </router-link>
           </div>
         </div>
 
@@ -350,6 +354,17 @@ function safeExternalUrl(url: string | null): string | null {
 .muted-hint {
   font-size: 12px;
   color: #94a3b8;
+}
+
+.detail-link {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.detail-link:hover {
+  text-decoration: underline;
 }
 
 .breakdown-grid {

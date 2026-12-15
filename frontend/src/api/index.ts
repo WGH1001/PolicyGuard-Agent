@@ -15,11 +15,17 @@ import type {
   EnterpriseListResponse,
   EnterpriseUpdatePayload,
   HealthReadyResponse,
+  InterpretationResponse,
   LoginResponse,
   MatchResponse,
   MatchSummaryResponse,
   MeResponse,
+  PolicyDetailResponse,
   ProfileConfirmPayload,
+  ReviewDecisionPayload,
+  ReviewDecisionResponse,
+  ReviewListResponse,
+  ReviewTaskDetail,
   SmartIntakePayload,
   SmartIntakeResponse,
   TenantCreatePayload,
@@ -192,5 +198,42 @@ export const matchApi = {
     return get<MatchSummaryResponse>('/matches/summary', {
       params: asOf ? { as_of: asOf } : undefined,
     })
+  },
+}
+
+export const policyApi = {
+  detail(policyId: string): Promise<PolicyDetailResponse> {
+    return get<PolicyDetailResponse>(`/policies/${encodeURIComponent(policyId)}`)
+  },
+  getInterpretation(policyId: string, profileId?: number): Promise<InterpretationResponse> {
+    return get<InterpretationResponse>(`/policies/${encodeURIComponent(policyId)}/interpretation`, {
+      params: profileId !== undefined ? { profile_id: profileId } : undefined,
+    })
+  },
+  generateInterpretation(policyId: string, profileId?: number): Promise<InterpretationResponse> {
+    return post<InterpretationResponse>(
+      `/policies/${encodeURIComponent(policyId)}/interpretation/generate`,
+      profileId !== undefined ? { profile_id: profileId } : {},
+      { timeout: 120000 },
+    )
+  },
+}
+
+export const reviewApi = {
+  list(params?: {
+    status?: string
+    review_type?: string
+    policy_id?: string
+  }): Promise<ReviewListResponse> {
+    return get<ReviewListResponse>('/reviews', { params })
+  },
+  detail(reviewIdOrCode: string | number): Promise<ReviewTaskDetail> {
+    return get<ReviewTaskDetail>(`/reviews/${encodeURIComponent(String(reviewIdOrCode))}`)
+  },
+  decide(reviewIdOrCode: string | number, payload: ReviewDecisionPayload): Promise<ReviewDecisionResponse> {
+    return post<ReviewDecisionResponse>(
+      `/reviews/${encodeURIComponent(String(reviewIdOrCode))}/decision`,
+      payload,
+    )
   },
 }
