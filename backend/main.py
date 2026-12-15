@@ -22,11 +22,33 @@ from backend.database import get_session_factory, init_db
 from backend.version import APP_VERSION
 
 DIST_DIR = Path(__file__).resolve().parent.parent / 'frontend' / 'dist'
-_CORS_ORIGINS = [
+_BASE_CORS_ORIGINS = [
     'http://localhost:5173', 'http://127.0.0.1:5173',
     'http://localhost:8020', 'http://127.0.0.1:8020',
     'http://localhost:8084', 'http://127.0.0.1:8084',
 ]
+_CORS_ORIGINS = list(_BASE_CORS_ORIGINS)
+
+
+def parse_cors_origins(env_value: str | None = None) -> list[str]:
+    """合并基础白名单与 CORS_ORIGINS 环境变量（严禁放行 * 通配）。"""
+    raw = os.environ.get('CORS_ORIGINS', '') if env_value is None else env_value
+    merged: list[str] = []
+    seen: set[str] = set()
+    for origin in _BASE_CORS_ORIGINS:
+        if origin not in seen:
+            seen.add(origin)
+            merged.append(origin)
+    for part in str(raw or '').split(','):
+        cleaned = part.strip().rstrip('/')
+        if not cleaned or cleaned == '*' or '*' in cleaned:
+            continue
+        if not cleaned.startswith(('http://', 'https://')):
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            merged.append(cleaned)
+    return merged
 _RESERVED_PREFIXES = ('api/', 'docs/', 'redoc/')
 _RESERVED_EXACT = {'api', 'docs', 'redoc', 'openapi.json'}
 
@@ -56,7 +78,7 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     app.state.session_factory = session_factory
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=_CORS_ORIGINS,
+        allow_origins=parse_cors_origins(),
         allow_credentials=True,
         allow_methods=['*'],
         allow_headers=['*'],

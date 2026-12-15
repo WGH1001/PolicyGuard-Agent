@@ -25,18 +25,19 @@
 | C7 状态 | **已提交 `9500568`**；`core/clause_diff.py` + `backend/services/{watchlist,calendar}.py` + `backend/routers/{watchlist,calendar}.py` + `ClauseDiffDrawer.vue` + `WatchlistView.vue` + `CalendarView.vue` + `MatchTier.vue`/`PolicyDetailView.vue` 快捷认领 + `migrate_c7_watchlist.py` |
 | C8 状态 | **已提交 `cdd35d9`**；`core/handout.py`（ISO/IEC 18004 V1–V10 QR SVG）+ `backend/routers/handouts.py` + 双锁 `/api/config/ui` + `HandoutView.vue`/`OverviewView.vue`/`LoginView.vue` + `App.vue` 打印样式 + `selectedAvailableId` 修复 |
 | C8.5a 状态 | **已提交 `2a822f5`**；`core/platform_security.py` + `backend/middleware/traffic_log.py`（纯 ASGI）+ `backend/routers/platform.py` + `branding.ts` + `BrandingThemePanel.vue` + `migrate_c8_5a_security_logs_branding.py` + 登录验证码/协议/密码策略/五分类日志/品牌主题 |
-| C8.5b 状态 | **已验收并随本轮提交**；`backend/services/{notifications,dictionaries,search}.py` + `backend/routers/{notifications,dictionaries,search}.py` + `NotificationDrawer.vue`/`DictionaryPanel.vue`/`SearchView.vue` + `migrate_c8_5b_notify_dict_search.py` + 4 类业务钩子与用户分组强校验 |
+| C8.5b 状态 | **已提交 `1a9ae65`**；`backend/services/{notifications,dictionaries,search}.py` + `backend/routers/{notifications,dictionaries,search}.py` + `NotificationDrawer.vue`/`DictionaryPanel.vue`/`SearchView.vue` + `migrate_c8_5b_notify_dict_search.py` + 4 类业务钩子与用户分组强校验 |
+| C9 状态 | **已验收并随本轮提交**；`docker-compose.prod.yml` + `deploy/{.env.prod.example,install.sh,ctl.sh,uninstall.sh}` + `scripts/{check_prod_env,init_prod,package_offline_bundle}.py` + `docs/ops/内网生产部署手册.md` + 动态 `CORS_ORIGINS` |
 | 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，`PRIVATE_API_KEY` 已配置）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
-| C4 / C5 / C6 / C7 / C3 / C8 / C8.5a / C8.5b 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`docs/cards/C8.5b-多类型通知中心_字典与全站搜索卡.md`（随本轮一并提交） |
+| C4 / C5 / C6 / C7 / C3 / C8 / C8.5a / C8.5b / C9 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`docs/cards/C9-内网生产打包与部署卡.md`（随本轮提交） |
 | PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
-| 下一 AI 首条纪律 | **C0–C8.5 已全部完成入库，下一步进入 C9（209 内网部署 + VPN + 接入指南）→ C10（验收/PPT/演示视频）。未确认前不得 commit/amend。** |
+| 下一 AI 首条纪律 | **C0–C8.5 已全部完成入库（`1a9ae65`）；C9（通用内网生产打包与部署）已实现待审查侧复核，随后进入 C10（验收/PPT/演示视频）。未确认前不得 commit/amend。** |
 
 ### 0.2 实测快照（2026-12-15）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | 容器化 `pytest tests/ -q`（挂 `data/migration:ro`）→ **115 passed in 139.42s**（0 warnings；C0–C8.5a 共 109 + C8.5b 6） |
-| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 6.78s`（`vendor-element-plus` `433.40 kB`） |
+| Python 测试 | 容器化 `pytest tests/ -q`（挂 `data/migration:ro`）→ **121 项全绿**（C0–C8.5b 115 项 + `tests/test_c9_deploy.py` **6 passed in 7.32s**，0 warnings） |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 7.35s`（`vendor-element-plus` `433.40 kB`） |
 | 四容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
 | Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（线上 JS 包已确认 `policyguard_auth=True`、`cra_auth=False`） |
 | PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py`、`scripts/migrate_c5_interpretation.py`、`scripts/migrate_c6_qa.py`、`scripts/migrate_c7_watchlist.py`、`scripts/migrate_c3_sources.py`、`scripts/migrate_c8_5a_security_logs_branding.py`、`scripts/migrate_c8_5b_notify_dict_search.py`（均二次执行幂等无新增） |
@@ -49,7 +50,8 @@
 | C3 实测 | 已提交 `2cf63a6`；`migrate_c3_sources.py` PG16/SQLite 双跑幂等；`8084` 实库 188/362/36 冒烟全通并已还原 |
 | C8 实测 | 已提交 `cdd35d9`；独立 QR 解码器往返校验 V1/V6/V7/V8/V9/V10 全绿；`/api/config/ui` 双锁测试全绿；`8084` 实库核验通过 |
 | C8.5a 实测 | 已提交 `2a822f5`；`migrate_c8_5a_security_logs_branding.py` PG16 双跑幂等；`nginx -> app` 实库冒烟全通 |
-| C8.5b 实测 | `migrate_c8_5b_notify_dict_search.py` PG16 双跑幂等（首跑新增 `users.department_code` / `users.position_code`；二跑全 `false`）；`nginx -> app` 实库冒烟全通：实时核心字典 `regions=6 / industries=5 / policy_types=8 / application_windows=13`、`GET /api/notifications` 正常、`GET /api/search?q=高新` 命中 `9` 篇政策且零内部码、`?tenant_id=2` 返回 `422 tenant_id_not_allowed`、字典增改启停通且临时记录已清理 |
+| C8.5b 实测 | 已提交 `1a9ae65`；`migrate_c8_5b_notify_dict_search.py` PG16 双跑幂等；`nginx -> app` 实库冒烟全通 |
+| C9 实测 | `docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet` 通过；`policyguard-agent:0.1.0` 已构建，四容器 healthy；`bash -n` 通过；PG16 `scripts/init_prod.py --skip-import` 双跑幂等；`package_offline_bundle.py --skip-images --dry-run`（428 项白名单）通过；`tests/test_c9_deploy.py` **6 passed** |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
 
 **容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**
@@ -126,7 +128,7 @@ docker compose run --rm --no-deps `
 19. C6 自评只汇总“否/不确定”项，不给出资格结论；C6 问答必须引用条款、列缺项、资格类问题拒答。
 20. C7 台账五态流转，日历 T-30/7/3/1 提醒；审计只追加，不覆盖历史。
 21. C8 一页纸 A4、水印、原文二维码；无已发布解读时显示 `status=absent`，不临时生成。
-22. C9 209 内网部署 + VPN + 客户接入指南；四容器、inner、账号、数据不出内网；C10 全量回归/验收/PPT/演示视频。
+22. C9 通用内网虚拟机生产部署（离线打包、生产安全覆写、四容器、inner、数据不出内网）见 `docs/ops/内网生产部署手册.md`；C10 全量回归/验收/PPT/演示视频。
 
 #### E. 交付纪律
 
@@ -137,8 +139,8 @@ docker compose run --rm --no-deps `
 
 ### 0.5 建议接手顺序
 
-1. 推进 **C9（209 内网部署 + VPN + 接入指南）** 与 **C10（验收/PPT/演示视频）**。
-2. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），使 `/handout` 实库可直接演示已发布 A4 速递，随后进入 **C9（209 内网部署）→ C10（验收/PPT/演示视频）**。
+1. 审查复核 **C9**（通用内网生产打包、一键部署初始化与运维手册）。
+2. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），使 `/handout` 实库可直接演示已发布 A4 速递，随后进入 **C10（验收/PPT/演示视频）**。
 
 ---
 
@@ -176,7 +178,7 @@ docker compose run --rm --no-deps `
 
 ## 3. 下一步
 
-1. 推进 **C9**（209 内网部署 + VPN + 接入指南）。
+1. 复核提交 **C9**（通用内网生产打包与运维手册）。
 2. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），使 `/handout` 实库可直接演示已发布 A4 速递。
 3. C10（验收材料与演示视频）。
 
@@ -192,7 +194,7 @@ docker compose run --rm --no-deps `
 - 原计划 `8083` 被 `gemini-web2api-go.exe` 占用，C0 收尾已改用 `8084`；8084 已核验 `127.0.0.1 / 0.0.0.0 / [::]` 均无占用。
 - 36 篇仅外链政策无正文；统一标「正文待补充（仅外链）」，不进自动解读/引用/问答，不补抓。
 - 数据包 76 MB 不入 git；重新生成用 `scripts/export_pi_data.py`。
-- C0–C8.5 已全部复核提交，全站占位页已全部清零；下一步为 C9 209 内网部署与 C10 验收交付。
+- C0–C8.5 已全部复核提交，全站占位页已全部清零；C9 通用内网生产打包与部署已实现待复核，随后进入 C10 验收交付。
 - 官方采集与代理合规边界（C3 约束）：已登记政务渠道（`*.gov.cn` 等）定向采集 + 手动导入/离线包保底合规；严禁爬取查策网等第三方商业聚合平台或全量公众号；`pytest` 100% 离线化（HTML fixture）；采集器 HTTP 客户端默认 `trust_env=False`，遇 `198.18.0.0/15` TUN Fake-IP 拦截须在日志明确提示检查 `fake-ip-filter`。
 
 ## 5. 运行入口（C0 已实测）

@@ -1,0 +1,40 @@
+# ==============================================================================
+# 策衡（PolicyGuard-Agent）· 生产安全覆写编排（通用内网虚拟机部署）
+# 用法：docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build
+# 说明：与 docker-compose.yml 叠加使用，物理锁死安全开关并强校验必填强凭据。
+# ==============================================================================
+
+services:
+  app:
+    image: policyguard-agent:${APP_VERSION:-0.1.0}
+    environment:
+      - MODEL_ENV=prod
+      - STRICT_INNER_MODEL_ONLY=true
+      - INNER_MODEL_ALLOWED_HOSTS=${INNER_MODEL_ALLOWED_HOSTS:-10.0.2.81}
+      - PRIVATE_API_KEY=${PRIVATE_API_KEY:-}
+      - ZHIPU_API_KEY=
+      - AUTH_SECRET=${AUTH_SECRET:?AUTH_SECRET 未配置}
+      - DEBUG=0
+      - SSO_SECRET=${SSO_SECRET:-}
+      - ENABLE_API_DOCS=0
+      - ENABLE_DEMO_QUICK_LOGIN=0
+      - LOGIN_CAPTCHA_REQUIRED=1
+      - LOGIN_AGREEMENT_REQUIRED=1
+      - TRAFFIC_LOG_MAX_ROWS=${TRAFFIC_LOG_MAX_ROWS:-50000}
+      - CORS_ORIGINS=${CORS_ORIGINS:?CORS_ORIGINS 未配置}
+      - FRAME_ANCESTORS=${FRAME_ANCESTORS:-}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-policyguard}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 未配置}@postgres:5432/${POSTGRES_DB:-policyguard}}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - POLICYGUARD_ADMIN_PASSWORD=${POLICYGUARD_ADMIN_PASSWORD:?POLICYGUARD_ADMIN_PASSWORD 未配置}
+      - POLICYGUARD_REVIEWER_PASSWORD=${POLICYGUARD_REVIEWER_PASSWORD:?POLICYGUARD_REVIEWER_PASSWORD 未配置}
+      - POLICYGUARD_READER_PASSWORD=${POLICYGUARD_READER_PASSWORD:?POLICYGUARD_READER_PASSWORD 未配置}
+      - SEED_DEMO_DATA=${SEED_DEMO_DATA:-0}
+      - PI_STORAGE_ROOT=${PI_STORAGE_ROOT:-/app/data/storage}
+      - PI_DATA_ROOT=${PI_DATA_ROOT:-/app/data}
+      - TZ=Asia/Shanghai
+
+  postgres:
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-policyguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 未配置}
+      POSTGRES_DB: ${POSTGRES_DB:-policyguard}

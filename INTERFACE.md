@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.1（2026-12-15）
-> 状态：**C0–C8.5b（至 `2a822f5` + 本轮 C8.5b）已全部冻结/提交；下一步进入 C9 部署。**
+> 版本：v1.2（2026-12-15）
+> 状态：**C0–C9（至 `1a9ae65` + 本轮 C9）已全部冻结/提交；下一步进入 C10 验收交付。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -331,6 +331,11 @@ class GateResult:
   - `GET /api/notifications`、`POST /api/notifications/{notification_id}/read`（跨用户/跨租户 `404 notification_not_found`）、`POST /api/notifications/read-all`；
   - `GET /api/dictionaries/summary`（核心只读字典实时统计）、`GET /api/dictionaries`、`POST /api/dictionaries`（`admin`，重码 `409 dictionary_code_exists`）、`PUT /api/dictionaries/{dict_id}` / `POST /api/dictionaries/{dict_id}/toggle`（跨租户 `404 dictionary_not_found`）；用户绑定跨租户/停用编码返回 `422 invalid_dictionary_code`；
   - `GET /api/search`（拦截 `?tenant_id=` 返回 `422 tenant_id_not_allowed`，空白 `q` 返回空态，支持 `category`/`policy_status`/`sort_by=relevance|time_desc|time_asc`）。
+- C9 生产编排与运维契约：
+  - `backend/main.py::parse_cors_origins(env_value=None)`：动态合并 `CORS_ORIGINS` 逗号分隔白名单，严格丢弃 `*` 及含通配项；
+  - `scripts/check_prod_env.py::validate_prod_env(env)`：离线预检门禁，阻断非生产开关、弱/默认 `AUTH_SECRET`、开发口令、`CORS_ORIGINS=*`/占位符（零明文输出）；
+  - `scripts/init_prod.py::run_init_prod(...)`：一键幂等串联 `init_db()` → 7 份迁移 → 两批政策数据包导入 → 可选 `SEED_DEMO_DATA=1` 种子；
+  - `scripts/package_offline_bundle.py::build_offline_bundle(...)`：白名单导出 `policyguard-offline-deploy-<ver>.tar.gz`（含 4 镜像与 `SHA256SUMS`，禁含 `.env`/`.git`/`data/pgdata`/`tests/`）。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -349,4 +354,5 @@ class GateResult:
 | C3 | 政策库检索筛选、来源治理与手动保底导入接口 | 已冻结（`2cf63a6`） |
 | C8 | handout 与双锁 `/api/config/ui` 接口 | 已冻结（`cdd35d9`） |
 | C8.5a | 图形验证码/协议/密码策略、纯 ASGI 流量日志、五分类审计、品牌主题样式接口 | 已冻结（`2a822f5`） |
-| C8.5b | 多类型通知中心、字典管理、用户分组绑定、全站联合搜索接口 | 已冻结（本轮提交） |
+| C8.5b | 多类型通知中心、字典管理、用户分组绑定、全站联合搜索接口 | 已冻结（`1a9ae65`） |
+| C9 | 生产编排覆写、动态 `CORS_ORIGINS`、环境预检/初始化/离线打包脚本与部署手册 | 已冻结（本轮提交） |

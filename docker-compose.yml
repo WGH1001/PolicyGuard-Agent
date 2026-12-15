@@ -7,6 +7,7 @@
 
 services:
   app:
+    image: policyguard-agent:${APP_VERSION:-0.1.0}
     build:
       context: .
       dockerfile: Dockerfile
@@ -26,6 +27,7 @@ services:
       - LOGIN_AGREEMENT_REQUIRED=${LOGIN_AGREEMENT_REQUIRED:-1}
       - TRAFFIC_LOG_MAX_ROWS=${TRAFFIC_LOG_MAX_ROWS:-50000}
       - FRAME_ANCESTORS=${FRAME_ANCESTORS:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://policyguard:policyguard-dev-password@postgres:5432/policyguard}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
       - POLICYGUARD_ADMIN_PASSWORD=${POLICYGUARD_ADMIN_PASSWORD:-policyguard-dev-password}
