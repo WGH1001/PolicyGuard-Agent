@@ -2,14 +2,16 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
-import { policyApi } from '@/api'
+import { policyApi, watchlistApi } from '@/api'
 import type {
   CitationItem,
   InterpretationResponse,
   PolicyClauseItem,
   PolicyDetailResponse,
+  WatchlistItem,
 } from '@/api/types'
 import CitationPanel from '@/components/CitationPanel.vue'
+import ClauseDiffDrawer from '@/components/ClauseDiffDrawer.vue'
 import SelfCheckPanel from '@/components/SelfCheckPanel.vue'
 
 const route = useRoute()
@@ -24,6 +26,9 @@ const policy = ref<PolicyDetailResponse | null>(null)
 const interpretation = ref<InterpretationResponse | null>(null)
 const activeTab = ref<'interpretation' | 'self-check' | 'clauses'>('interpretation')
 const highlighted = ref<{ clauseKey: string; start: number; end: number; quote: string } | null>(null)
+const watchlistEntry = ref<WatchlistItem | null>(null)
+const claimingWatch = ref(false)
+const diffDrawerOpen = ref(false)
 
 const FIXED_SECTIONS = ['一句话结论', '谁可能受影响', '关键条件与时间', '下一步建议', '原文出处'] as const
 
@@ -188,8 +193,10 @@ async function loadAll(): Promise<void> {
   interpretation.value = null
   highlighted.value = null
   interpNotice.value = null
+  watchlistEntry.value = null
   try {
     policy.value = await policyApi.detail(pid)
+    void loadWatchlistEntry(pid)
     if (policy.value.content_status !== 'link_only') {
       await loadInterpretation(pid)
     } else {
@@ -200,6 +207,41 @@ async function loadAll(): Promise<void> {
     detailError.value = parsed.status === 404 ? '未找到对应的政策文件' : parsed.message
   } finally {
     loadingDetail.value = false
+  }
+}
+
+async function loadWatchlistEntry(pid: string): Promise<void> {
+  try {
+    const res = await watchlistApi.list()
+    watchlistEntry.value = (res.items || []).find((it) => it.policy_id === pid) || null
+  } catch {
+    watchlistEntry.value = null
+  }
+}
+
+async function handleClaimPolicy(): Promise<void> {
+  if (!policy.value || claimingWatch.value) return
+  claimingWatch.value = true
+  try {
+    const created = await watchlistApi.claim({ policy_id: policy.value.policy_id })
+    watchlistEntry.value = created
+    if (created.is_expired) {
+      ElMessage.warning('该政策非现行状态，已以「已失效」加入关注台账并标红警示')
+    } else {
+      ElMessage.success('已加入关注台账，并同步生成申报日历节点')
+    }
+  } catch (err) {
+    const parsed = extractApiError(err)
+    if (parsed.code === 'watchlist_already_exists') {
+      await loadWatchlistEntry(policy.value.policy_id)
+      ElMessage.info('该政策已在关注台账中')
+    } else if (parsed.code === 'no_active_enterprise' || parsed.code === 'profile_not_confirmed') {
+      ElMessage.warning('请先创建、激活并确认企业画像后再加入关注台账')
+    } else {
+      ElMessage.error(parsed.message)
+    }
+  } finally {
+    claimingWatch.value = false
   }
 }
 
@@ -287,6 +329,31 @@ watch(currentPolicyId, () => {
           </div>
 
           <div class="head-actions">
+            <template v-if="watchlistEntry">
+              <el-tag
+                :type="watchlistEntry.is_expired ? 'danger' : 'success'"
+                size="small"
+                effect="plain"
+              >
+                已在台账 · {{ watchlistEntry.status_label }}
+              </el-tag>
+              <el-button size="small" link type="primary" @click="router.push('/watchlist')">
+                查看台账 →
+              </el-button>
+            </template>
+            <el-button
+              v-else
+              size="small"
+              type="primary"
+              plain
+              :loading="claimingWatch"
+              @click="handleClaimPolicy"
+            >
+              加入关注台账
+            </el-button>
+            <el-button size="small" plain @click="diffDrawerOpen = true">
+              版本对照
+            </el-button>
             <a
               v-if="safeExternalUrl(policy.source_url)"
               :href="safeExternalUrl(policy.source_url)!"
@@ -511,6 +578,12 @@ watch(currentPolicyId, () => {
         class="disclaimer-bar"
         :title="policy.disclaimer"
       />
+
+      <ClauseDiffDrawer
+        v-model="diffDrawerOpen"
+        :policy-id="policy.policy_id"
+        :policy-title="policy.title"
+      />
     </template>
   </div>
 </template>
@@ -556,6 +629,13 @@ watch(currentPolicyId, () => {
 .tag-strip {
   margin-top: 10px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }

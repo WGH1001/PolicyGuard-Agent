@@ -415,7 +415,7 @@ class PolicySelfCheck(Base):
 
 
 class WatchlistItem(Base):
-    """关注台账：按租户隔离。"""
+    """关注台账：按租户+企业隔离，严格五态流转，history 只追加。"""
     __tablename__ = 'watchlist_items'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -423,9 +423,12 @@ class WatchlistItem(Base):
     enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='CASCADE'),
                            nullable=False, index=True)
     policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=False, index=True)
-    status = Column(String(32), nullable=False, default='watching')
+    status = Column(String(32), nullable=False, default='evaluating')
     owner = Column(String(64), nullable=True)
+    target_deadline = Column(Date, nullable=True)
     note = Column(Text, nullable=True)
+    history = Column(JSON, nullable=True)
+    acknowledged_version = Column(String(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
     updated_at = Column(DateTime, nullable=False, default=datetime.now,
                         onupdate=datetime.now)
@@ -433,11 +436,12 @@ class WatchlistItem(Base):
     __table_args__ = (
         UniqueConstraint('tenant_id', 'enterprise_id', 'policy_id',
                          name='uq_watch_tenant_enterprise_policy'),
+        Index('ix_watch_tenant_ent_status', 'tenant_id', 'enterprise_id', 'status'),
     )
 
 
 class CalendarObligation(Base):
-    """申报日历义务：按租户隔离，可关联申报窗口。"""
+    """申报日历义务：按租户+企业隔离，区分机会型申报窗口与强制合规义务。"""
     __tablename__ = 'calendar_obligations'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -446,15 +450,34 @@ class CalendarObligation(Base):
                            nullable=False, index=True)
     policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=False, index=True)
     window_id = Column(String(64), ForeignKey('application_windows.window_id'), nullable=True)
+    title = Column(String(256), nullable=True)
+    obligation_type = Column(String(32), nullable=False, default='opportunity_window')
+    sub_type = Column(String(32), nullable=True)
+    open_at = Column(Date, nullable=True)
     due_at = Column(Date, nullable=True)
     remind_at = Column(Date, nullable=True)
+    remind_level = Column(String(16), nullable=True)
+    source_clause_id = Column(String(160), nullable=True)
     status = Column(String(32), nullable=False, default='pending')
     note = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
 
     __table_args__ = (
         UniqueConstraint('tenant_id', 'enterprise_id', 'policy_id', 'window_id',
                          name='uq_calendar_tenant_enterprise_policy_window'),
+        Index('ix_calendar_tenant_ent_due', 'tenant_id', 'enterprise_id', 'due_at'),
+        Index(
+            'uq_calendar_no_win_tenant_ent_pol_type',
+            'tenant_id',
+            'enterprise_id',
+            'policy_id',
+            'obligation_type',
+            unique=True,
+            sqlite_where=text('window_id IS NULL'),
+            postgresql_where=text('window_id IS NULL'),
+        ),
     )
 
 

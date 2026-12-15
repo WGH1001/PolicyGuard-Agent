@@ -655,3 +655,245 @@ export interface QaRecordListResponse {
   items: QaRecordItem[]
   total: number
 }
+
+// ── C7: 关注台账、申报日历与条款变更追踪 ──────────────────────────────────────
+
+export type WatchlistStatus = 'evaluating' | 'preparing' | 'submitted' | 'completed' | 'expired'
+
+export interface WatchlistSignal {
+  type: string
+  label: string
+  status: string | null
+  related_policy_id: string | null
+}
+
+export interface WatchlistItem {
+  id: number
+  enterprise_id: number
+  policy_id: string
+  policy_title: string
+  policy_status: string
+  policy_type: string | null
+  region_name: string | null
+  document_no: string | null
+  source_url: string | null
+  policy_deadline: string | null
+  target_deadline: string | null
+  status: WatchlistStatus
+  status_label: string
+  allowed_next_statuses: WatchlistStatus[]
+  is_terminal: boolean
+  is_expired: boolean
+  policy_inactive: boolean
+  has_change: boolean
+  change_summary: string | null
+  compare_policy_id: string | null
+  acknowledged: boolean
+  owner: string | null
+  note: string | null
+  history_count: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface WatchlistChangeItem extends WatchlistItem {
+  signals: WatchlistSignal[]
+  policy_version: string | null
+}
+
+export interface WatchlistCounts {
+  total: number
+  evaluating: number
+  preparing: number
+  submitted: number
+  completed: number
+  expired: number
+  expired_warning: number
+  with_changes: number
+}
+
+export interface WatchlistListResponse {
+  enterprise_id: number
+  enterprise_name: string
+  counts: WatchlistCounts
+  items: WatchlistItem[]
+  total: number
+}
+
+export interface WatchlistChangesListResponse {
+  enterprise_id: number
+  enterprise_name: string
+  items: WatchlistChangeItem[]
+  total: number
+}
+
+export interface WatchlistHistoryEntry {
+  seq: number
+  timestamp: string
+  actor: string
+  role?: string
+  action: string
+  from_status: string | null
+  to_status: string | null
+  changes: Record<string, unknown>
+  note: string | null
+}
+
+export interface WatchlistHistoryResponse {
+  item: WatchlistItem
+  history: WatchlistHistoryEntry[]
+  signals: WatchlistSignal[]
+}
+
+export interface WatchlistClaimPayload {
+  policy_id: string
+  owner?: string | null
+  target_deadline?: string | null
+  note?: string | null
+  profile_id?: number
+}
+
+export interface WatchlistUpdatePayload {
+  owner?: string | null
+  target_deadline?: string | null
+  note?: string | null
+  status?: WatchlistStatus
+  acknowledge_change?: boolean
+}
+
+export interface WatchlistDeleteResponse {
+  ok: boolean
+  deleted_id: number
+  removed_calendar_obligations: number
+}
+
+export interface DiffPolicyMeta {
+  policy_id: string
+  title: string
+  document_no: string | null
+  issuer: string | null
+  status: string
+  status_marker: string | null
+  published_at: string | null
+  effective_from: string | null
+  source_url: string | null
+}
+
+export interface DiffClauseSide {
+  clause_id: string
+  clause_seq: number
+  clause_no: string
+  char_start: number
+  char_end: number
+  text: string
+  source_url: string | null
+  status: string
+  status_marker: string | null
+}
+
+export interface DiffInlineSpan {
+  op: 'equal' | 'delete' | 'insert' | 'replace'
+  old: string
+  new: string
+}
+
+export interface DiffItem {
+  index: number
+  change_type: 'unchanged' | 'modified' | 'added' | 'removed'
+  old_clause: DiffClauseSide | null
+  new_clause: DiffClauseSide | null
+  inline_spans: DiffInlineSpan[]
+}
+
+export interface DiffSummary {
+  unchanged: number
+  modified: number
+  added: number
+  removed: number
+  total: number
+}
+
+export interface PolicyDiffResponse {
+  policy_id: string
+  has_diff: boolean
+  message: string | null
+  old_policy: DiffPolicyMeta | null
+  new_policy: DiffPolicyMeta | null
+  summary: DiffSummary
+  diff_items: DiffItem[]
+  disclaimer: string
+}
+
+export type CalendarObligationType = 'opportunity_window' | 'mandatory_compliance'
+export type CalendarStatus = 'pending' | 'done' | 'snoozed'
+export type CalendarRemindLevel = 'overdue' | 'T-1' | 'T-3' | 'T-7' | 'T-30' | 'upcoming' | 'no_due_date'
+
+export interface CalendarObligationItem {
+  id: number
+  policy_id: string
+  policy_title: string
+  policy_status: string
+  policy_type: string | null
+  region_name: string | null
+  document_no: string | null
+  source_url: string | null
+  effective_from: string | null
+  window_id: string | null
+  batch_no: string | null
+  title: string
+  obligation_type: CalendarObligationType
+  obligation_type_label: string
+  sub_type: string | null
+  sub_type_label: string | null
+  open_at: string | null
+  due_at: string | null
+  remind_at: string | null
+  days_left: number | null
+  remind_level: CalendarRemindLevel
+  remind_label: string
+  window_phase: 'not_open' | 'open' | 'closed' | null
+  status: CalendarStatus
+  note: string | null
+  updated_at: string | null
+}
+
+export interface CalendarCounts {
+  total: number
+  opportunity_window: number
+  mandatory_compliance: number
+  overdue: number
+  'T-1': number
+  'T-3': number
+  'T-7': number
+  'T-30': number
+  upcoming: number
+  no_due_date: number
+  pending: number
+  done: number
+  snoozed: number
+}
+
+export interface CalendarListResponse {
+  enterprise_id: number
+  enterprise_name: string
+  as_of: string
+  month: string | null
+  counts: CalendarCounts
+  items: CalendarObligationItem[]
+  total: number
+}
+
+export interface CalendarSyncResponse {
+  as_of: string
+  created: number
+  updated: number
+  unchanged: number
+  total: number
+}
+
+export interface CalendarObligationUpdatePayload {
+  status?: CalendarStatus
+  due_at?: string | null
+  note?: string | null
+  as_of?: string
+}

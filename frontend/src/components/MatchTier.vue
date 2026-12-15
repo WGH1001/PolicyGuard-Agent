@@ -1,5 +1,66 @@
-<script setup lang="ts">
+<script lang="ts">
 import { ref } from 'vue'
+import { watchlistApi } from '@/api'
+
+interface ClaimedBadge {
+  status: string
+  status_label: string
+  is_expired: boolean
+}
+
+const sharedClaimed = ref<Record<string, ClaimedBadge>>({})
+let sharedMounted = 0
+let sharedLoaded = false
+let sharedInflight: Promise<void> | null = null
+let sharedAuthKey = ''
+
+function currentAuthKey(): string {
+  try {
+    return localStorage.getItem('policyguard_auth') || ''
+  } catch {
+    return ''
+  }
+}
+
+async function ensureWatchlistLoaded(): Promise<void> {
+  const key = currentAuthKey()
+  if (key !== sharedAuthKey) {
+    sharedAuthKey = key
+    sharedLoaded = false
+    sharedClaimed.value = {}
+  }
+  if (sharedLoaded) return
+  if (sharedInflight) {
+    await sharedInflight
+    return
+  }
+  sharedInflight = (async () => {
+    try {
+      const res = await watchlistApi.list()
+      const next: Record<string, ClaimedBadge> = {}
+      for (const it of res.items || []) {
+        next[it.policy_id] = {
+          status: it.status,
+          status_label: it.status_label,
+          is_expired: it.is_expired,
+        }
+      }
+      sharedClaimed.value = next
+      sharedLoaded = true
+    } catch {
+      // 无激活企业 / 画像未确认等由雷达页统一引导，不在此处刷报错
+      sharedLoaded = true
+    } finally {
+      sharedInflight = null
+    }
+  })()
+  await sharedInflight
+}
+</script>
+
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref as localRef } from 'vue'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import type { MatchItem, MatchRelevance } from '@/api/types'
 
 defineProps<{
@@ -10,7 +71,60 @@ defineProps<{
   asOf: string
 }>()
 
-const expandedKeys = ref<Record<string, boolean>>({})
+const expandedKeys = localRef<Record<string, boolean>>({})
+const claimingId = localRef<string | null>(null)
+
+function claimedInfo(policyId: string): ClaimedBadge | null {
+  return sharedClaimed.value[policyId] || null
+}
+
+async function handleClaim(item: MatchItem): Promise<void> {
+  if (claimingId.value) return
+  claimingId.value = item.policy_id
+  try {
+    const created = await watchlistApi.claim({ policy_id: item.policy_id })
+    sharedClaimed.value = {
+      ...sharedClaimed.value,
+      [item.policy_id]: {
+        status: created.status,
+        status_label: created.status_label,
+        is_expired: created.is_expired,
+      },
+    }
+    if (created.is_expired) {
+      ElMessage.warning('该政策当前非现行状态，已以「已失效」记录加入关注台账并标红提示')
+    } else {
+      ElMessage.success('已加入关注台账，并同步生成对应申报日历节点')
+    }
+  } catch (err) {
+    const detail = (err as { response?: { data?: { detail?: { code?: string; message?: string } | string } } })?.response?.data?.detail
+    if (detail && typeof detail === 'object') {
+      if (detail.code === 'watchlist_already_exists') {
+        sharedLoaded = false
+        await ensureWatchlistLoaded()
+        ElMessage.info('该政策已在关注台账中')
+      } else {
+        ElMessage.error(detail.message || '加入关注台账失败')
+      }
+    } else {
+      ElMessage.error(typeof detail === 'string' ? detail : '加入关注台账失败')
+    }
+  } finally {
+    claimingId.value = null
+  }
+}
+
+onMounted(() => {
+  sharedMounted += 1
+  void ensureWatchlistLoaded()
+})
+
+onUnmounted(() => {
+  sharedMounted = Math.max(0, sharedMounted - 1)
+  if (sharedMounted === 0) {
+    sharedLoaded = false
+  }
+})
 
 function toggleBreakdown(key: string): void {
   expandedKeys.value[key] = !expandedKeys.value[key]
@@ -149,6 +263,26 @@ function safeExternalUrl(url: string | null): string | null {
             </a>
           </div>
           <div class="foot-right">
+            <template v-if="claimedInfo(item.policy_id)">
+              <el-tag
+                :type="claimedInfo(item.policy_id)?.is_expired ? 'danger' : 'success'"
+                size="small"
+                effect="plain"
+              >
+                已在台账 · {{ claimedInfo(item.policy_id)?.status_label }}
+              </el-tag>
+              <router-link to="/watchlist" class="watch-link">查看台账 →</router-link>
+            </template>
+            <el-button
+              v-else
+              size="small"
+              type="primary"
+              plain
+              :loading="claimingId === item.policy_id"
+              @click="handleClaim(item)"
+            >
+              加入关注台账
+            </el-button>
             <span v-if="item.content_status === 'link_only'" class="muted-hint">
               仅外链政策，不提供自动解读
             </span>
@@ -354,6 +488,24 @@ function safeExternalUrl(url: string | null): string | null {
 .muted-hint {
   font-size: 12px;
   color: #94a3b8;
+}
+
+.foot-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.watch-link {
+  font-size: 12.5px;
+  color: var(--green);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.watch-link:hover {
+  text-decoration: underline;
 }
 
 .detail-link {

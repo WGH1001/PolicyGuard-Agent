@@ -556,3 +556,234 @@ class QaRecordOut(BaseModel):
 class QaRecordListOut(BaseModel):
     items: list[QaRecordOut] = Field(default_factory=list)
     total: int = 0
+
+
+# ── C7: 关注台账、申报日历与条款变更追踪 ──────────────────────────────────────
+
+class WatchlistClaimIn(BaseModel):
+    policy_id: str
+    owner: Optional[str] = None
+    target_deadline: Optional[str] = None
+    note: Optional[str] = None
+    profile_id: Optional[int] = None
+
+
+class WatchlistUpdateIn(BaseModel):
+    owner: Optional[str] = None
+    target_deadline: Optional[str] = None
+    note: Optional[str] = None
+    status: Optional[Literal['evaluating', 'preparing', 'submitted', 'completed', 'expired']] = None
+    acknowledge_change: bool = False
+
+
+class WatchlistSignalOut(BaseModel):
+    type: str
+    label: str
+    status: Optional[str] = None
+    related_policy_id: Optional[str] = None
+
+
+class WatchlistItemOut(BaseModel):
+    id: int
+    enterprise_id: int
+    policy_id: str
+    policy_title: str
+    policy_status: str = 'active'
+    policy_type: Optional[str] = None
+    region_name: Optional[str] = None
+    document_no: Optional[str] = None
+    source_url: Optional[str] = None
+    policy_deadline: Optional[str] = None
+    target_deadline: Optional[str] = None
+    status: Literal['evaluating', 'preparing', 'submitted', 'completed', 'expired']
+    status_label: str
+    allowed_next_statuses: list[str] = Field(default_factory=list)
+    is_terminal: bool = False
+    is_expired: bool = False
+    policy_inactive: bool = False
+    has_change: bool = False
+    change_summary: Optional[str] = None
+    compare_policy_id: Optional[str] = None
+    acknowledged: bool = False
+    owner: Optional[str] = None
+    note: Optional[str] = None
+    history_count: int = 0
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class WatchlistChangeItemOut(WatchlistItemOut):
+    signals: list[WatchlistSignalOut] = Field(default_factory=list)
+    policy_version: Optional[str] = None
+
+
+class WatchlistCountsOut(BaseModel):
+    total: int = 0
+    evaluating: int = 0
+    preparing: int = 0
+    submitted: int = 0
+    completed: int = 0
+    expired: int = 0
+    expired_warning: int = 0
+    with_changes: int = 0
+
+
+class WatchlistListOut(BaseModel):
+    enterprise_id: int
+    enterprise_name: str
+    counts: WatchlistCountsOut
+    items: list[WatchlistItemOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class WatchlistChangesListOut(BaseModel):
+    enterprise_id: int
+    enterprise_name: str
+    items: list[WatchlistChangeItemOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class WatchlistHistoryOut(BaseModel):
+    item: WatchlistItemOut
+    history: list[dict[str, Any]] = Field(default_factory=list)
+    signals: list[WatchlistSignalOut] = Field(default_factory=list)
+
+
+class WatchlistDeleteOut(BaseModel):
+    ok: bool = True
+    deleted_id: int
+    removed_calendar_obligations: int = 0
+
+
+class DiffPolicyMetaOut(BaseModel):
+    policy_id: str
+    title: str
+    document_no: Optional[str] = None
+    issuer: Optional[str] = None
+    status: str = 'active'
+    status_marker: Optional[str] = None
+    published_at: Optional[str] = None
+    effective_from: Optional[str] = None
+    source_url: Optional[str] = None
+
+
+class DiffClauseSideOut(BaseModel):
+    clause_id: str
+    clause_seq: int
+    clause_no: str
+    char_start: int
+    char_end: int
+    text: str
+    source_url: Optional[str] = None
+    status: str = 'active'
+    status_marker: Optional[str] = None
+
+
+class DiffInlineSpanOut(BaseModel):
+    op: Literal['equal', 'delete', 'insert', 'replace']
+    old: str = ''
+    new: str = ''
+
+
+class DiffItemOut(BaseModel):
+    index: int
+    change_type: Literal['unchanged', 'modified', 'added', 'removed']
+    old_clause: Optional[DiffClauseSideOut] = None
+    new_clause: Optional[DiffClauseSideOut] = None
+    inline_spans: list[DiffInlineSpanOut] = Field(default_factory=list)
+
+
+class DiffSummaryOut(BaseModel):
+    unchanged: int = 0
+    modified: int = 0
+    added: int = 0
+    removed: int = 0
+    total: int = 0
+
+
+class PolicyDiffOut(BaseModel):
+    policy_id: str
+    has_diff: bool = False
+    message: Optional[str] = None
+    old_policy: Optional[DiffPolicyMetaOut] = None
+    new_policy: Optional[DiffPolicyMetaOut] = None
+    summary: DiffSummaryOut
+    diff_items: list[DiffItemOut] = Field(default_factory=list)
+    disclaimer: str = '本对照仅展示两版政策原文条款的确定性字面差异，不构成法律优先级裁决或适用资格结论。'
+
+
+class CalendarObligationOut(BaseModel):
+    id: int
+    policy_id: str
+    policy_title: str
+    policy_status: str = 'active'
+    policy_type: Optional[str] = None
+    region_name: Optional[str] = None
+    document_no: Optional[str] = None
+    source_url: Optional[str] = None
+    effective_from: Optional[str] = None
+    window_id: Optional[str] = None
+    batch_no: Optional[str] = None
+    title: str
+    obligation_type: Literal['opportunity_window', 'mandatory_compliance']
+    obligation_type_label: str
+    sub_type: Optional[str] = None
+    sub_type_label: Optional[str] = None
+    open_at: Optional[str] = None
+    due_at: Optional[str] = None
+    remind_at: Optional[str] = None
+    days_left: Optional[int] = None
+    remind_level: Literal['overdue', 'T-1', 'T-3', 'T-7', 'T-30', 'upcoming', 'no_due_date']
+    remind_label: str
+    window_phase: Optional[Literal['not_open', 'open', 'closed']] = None
+    status: Literal['pending', 'done', 'snoozed']
+    note: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class CalendarCountsOut(BaseModel):
+    total: int = 0
+    opportunity_window: int = 0
+    mandatory_compliance: int = 0
+    overdue: int = 0
+    T_1: int = Field(default=0, alias='T-1')
+    T_3: int = Field(default=0, alias='T-3')
+    T_7: int = Field(default=0, alias='T-7')
+    T_30: int = Field(default=0, alias='T-30')
+    upcoming: int = 0
+    no_due_date: int = 0
+    pending: int = 0
+    done: int = 0
+    snoozed: int = 0
+
+    model_config = {'populate_by_name': True}
+
+
+class CalendarListOut(BaseModel):
+    enterprise_id: int
+    enterprise_name: str
+    as_of: str
+    month: Optional[str] = None
+    counts: CalendarCountsOut
+    items: list[CalendarObligationOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class CalendarSyncIn(BaseModel):
+    profile_id: Optional[int] = None
+    as_of: Optional[str] = None
+
+
+class CalendarSyncOut(BaseModel):
+    as_of: str
+    created: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    total: int = 0
+
+
+class CalendarObligationUpdateIn(BaseModel):
+    status: Optional[Literal['pending', 'done', 'snoozed']] = None
+    due_at: Optional[str] = None
+    note: Optional[str] = None
+    as_of: Optional[str] = None

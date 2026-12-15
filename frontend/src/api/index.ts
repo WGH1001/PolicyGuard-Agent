@@ -7,6 +7,10 @@ import type {
   AdminUserUpdatePayload,
   AgentManifest,
   AuditLogListResponse,
+  CalendarListResponse,
+  CalendarObligationItem,
+  CalendarObligationUpdatePayload,
+  CalendarSyncResponse,
   ChangePasswordRequest,
   ChangePasswordResponse,
   EnterpriseCreatePayload,
@@ -21,6 +25,7 @@ import type {
   MatchSummaryResponse,
   MeResponse,
   PolicyDetailResponse,
+  PolicyDiffResponse,
   ProfileConfirmPayload,
   QaAskPayload,
   QaPolicyOption,
@@ -42,6 +47,13 @@ import type {
   UserModelConfigSavePayload,
   UserModelConfigTestPayload,
   UserModelConfigTestResult,
+  WatchlistChangesListResponse,
+  WatchlistClaimPayload,
+  WatchlistDeleteResponse,
+  WatchlistHistoryResponse,
+  WatchlistItem,
+  WatchlistListResponse,
+  WatchlistUpdatePayload,
 } from './types'
 
 export const authApi = {
@@ -272,5 +284,62 @@ export const qaApi = {
   },
   record(recordId: number): Promise<QaRecordItem> {
     return get<QaRecordItem>(`/qa/records/${recordId}`)
+  },
+}
+
+export const watchlistApi = {
+  list(params?: {
+    status?: string
+    keyword?: string
+    profile_id?: number
+  }): Promise<WatchlistListResponse> {
+    return get<WatchlistListResponse>('/watchlist', { params })
+  },
+  changes(profileId?: number): Promise<WatchlistChangesListResponse> {
+    return get<WatchlistChangesListResponse>('/watchlist/changes', {
+      params: profileId !== undefined ? { profile_id: profileId } : undefined,
+    })
+  },
+  claim(payload: WatchlistClaimPayload): Promise<WatchlistItem> {
+    return post<WatchlistItem>('/watchlist', payload)
+  },
+  update(itemId: number, payload: WatchlistUpdatePayload): Promise<WatchlistItem> {
+    return patch<WatchlistItem>(`/watchlist/${itemId}`, payload)
+  },
+  history(itemId: number): Promise<WatchlistHistoryResponse> {
+    return get<WatchlistHistoryResponse>(`/watchlist/${itemId}/history`)
+  },
+  remove(itemId: number): Promise<WatchlistDeleteResponse> {
+    return del<WatchlistDeleteResponse>(`/watchlist/${itemId}`)
+  },
+}
+
+export const policyDiff = {
+  get(policyId: string, compareTo?: string | null): Promise<PolicyDiffResponse> {
+    return get<PolicyDiffResponse>(`/policies/${encodeURIComponent(policyId)}/diff`, {
+      params: compareTo ? { compare_to: compareTo } : undefined,
+    })
+  },
+}
+
+export const calendarApi = {
+  list(params?: {
+    as_of?: string
+    month?: string
+    obligation_type?: string
+    remind_level?: string
+    status?: string
+    profile_id?: number
+  }): Promise<CalendarListResponse> {
+    return get<CalendarListResponse>('/calendar', { params })
+  },
+  sync(payload?: { profile_id?: number; as_of?: string }): Promise<CalendarSyncResponse> {
+    return post<CalendarSyncResponse>('/calendar/sync', payload || {})
+  },
+  updateObligation(
+    obligationId: number,
+    payload: CalendarObligationUpdatePayload,
+  ): Promise<CalendarObligationItem> {
+    return patch<CalendarObligationItem>(`/calendar/obligations/${obligationId}`, payload)
   },
 }

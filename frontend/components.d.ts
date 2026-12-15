@@ -12,11 +12,14 @@ export {}
 declare module 'vue' {
   export interface GlobalComponents {
     CitationPanel: typeof import('./src/components/CitationPanel.vue')['default']
+    ClauseDiffDrawer: typeof import('./src/components/ClauseDiffDrawer.vue')['default']
     ElAlert: typeof import('element-plus/es/components/alert/index')['ElAlert']
     ElButton: typeof import('element-plus/es/components/button/index')['ElButton']
     ElCard: typeof import('element-plus/es/components/card/index')['ElCard']
+    ElDatePicker: typeof import('element-plus/es/components/date-picker/index')['ElDatePicker']
     ElDialog: typeof import('element-plus/es/components/dialog/index')['ElDialog']
     ElDivider: typeof import('element-plus/es/components/divider/index')['ElDivider']
+    ElDrawer: typeof import('element-plus/es/components/drawer/index')['ElDrawer']
     ElDropdown: typeof import('element-plus/es/components/dropdown/index')['ElDropdown']
     ElDropdownItem: typeof import('element-plus/es/components/dropdown/index')['ElDropdownItem']
     ElDropdownMenu: typeof import('element-plus/es/components/dropdown/index')['ElDropdownMenu']
@@ -39,6 +42,8 @@ declare module 'vue' {
     ElTabPane: typeof import('element-plus/es/components/tabs/index')['ElTabPane']
     ElTabs: typeof import('element-plus/es/components/tabs/index')['ElTabs']
     ElTag: typeof import('element-plus/es/components/tag/index')['ElTag']
+    ElTimeline: typeof import('element-plus/es/components/timeline/index')['ElTimeline']
+    ElTimelineItem: typeof import('element-plus/es/components/timeline/index')['ElTimelineItem']
     MatchTier: typeof import('./src/components/MatchTier.vue')['default']
     ModelConfigForm: typeof import('./src/components/ModelConfigForm.vue')['default']
     PlaceholderPage: typeof import('./src/components/PlaceholderPage.vue')['default']
