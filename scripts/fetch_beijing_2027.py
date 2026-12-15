@@ -517,8 +517,8 @@ def build_beijing_2027_batch(
                 continue
 
             effective_title = title
-            if page_title and len(page_title) >= 6 and not any(k in page_title for k in ('404', '页面不存在', '提示信息')):
-                clean_pt = re.split(r'[-_|｜]\s*(?:首都之窗|北京市|国家|中国政府网)', page_title)[0].strip()
+            if page_title and len(page_title) >= 6 and not any(k in page_title for k in ('404', '页面不存在', '提示信息', '国家税务总局政策法规库')):
+                clean_pt = re.split(r'[-_|｜]\s*(?:首都之窗|北京市|国家|中国政府网|中华人民共和国)', page_title)[0].strip()
                 if clean_pt:
                     effective_title = clean_pt[:200]
 

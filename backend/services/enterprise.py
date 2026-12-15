@@ -1214,27 +1214,29 @@ def ensure_demo_enterprise(session: Session, tenant_id: Optional[int] = None) ->
         ent.profile_status = 'confirmed'
         ent.updated_at = now
 
-    attr_status = dict_svc.build_attribute_status(
-        region_code='110000',
-        industry_code='I65',
-        scale='中小企业',
-        policy_types=[],
-        qualifications=['高新技术企业', '科技型中小企业'],
-        keywords=['网络安全', '数据安全', '人工智能'],
-    )
+    default_policy_types = list(dict_svc._DEMO_FACTS['policy_types'])  # type: ignore[arg-type]
     prof = (
         session.query(EnterpriseProfile)
         .filter(EnterpriseProfile.tenant_id == tid, EnterpriseProfile.enterprise_id == ent.id)
         .first()
     )
     if prof is None:
+        effective_policy_types = list(default_policy_types)
+        attr_status = dict_svc.build_attribute_status(
+            region_code='110000',
+            industry_code='I65',
+            scale='中小企业',
+            policy_types=effective_policy_types,
+            qualifications=['高新技术企业', '科技型中小企业'],
+            keywords=['网络安全', '数据安全', '人工智能'],
+        )
         prof = EnterpriseProfile(
             tenant_id=tid,
             enterprise_id=ent.id,
             region_code='110000',
             industry_code='I65',
             scale='中小企业',
-            policy_types=[],
+            policy_types=effective_policy_types,
             qualifications=['高新技术企业', '科技型中小企业'],
             keywords=['网络安全', '数据安全', '人工智能'],
             attributes=attr_status,
@@ -1247,8 +1249,18 @@ def ensure_demo_enterprise(session: Session, tenant_id: Optional[int] = None) ->
         prof.region_code = '110000'
         prof.industry_code = 'I65'
         prof.scale = '中小企业'
-        if prof.policy_types is None:
-            prof.policy_types = []
+        # 仅在原有 policy_types 为空（None / []）时补写默认偏好，绝不覆盖用户手动修改
+        if not prof.policy_types:
+            prof.policy_types = list(default_policy_types)
+        effective_policy_types = list(prof.policy_types)
+        attr_status = dict_svc.build_attribute_status(
+            region_code='110000',
+            industry_code='I65',
+            scale='中小企业',
+            policy_types=effective_policy_types,
+            qualifications=['高新技术企业', '科技型中小企业'],
+            keywords=['网络安全', '数据安全', '人工智能'],
+        )
         prof.qualifications = ['高新技术企业', '科技型中小企业']
         prof.keywords = ['网络安全', '数据安全', '人工智能']
         prof.attributes = attr_status

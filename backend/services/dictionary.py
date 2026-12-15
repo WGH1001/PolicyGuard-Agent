@@ -175,7 +175,7 @@ _DEMO_FACTS: dict[str, object] = {
     'scale': '中小企业',
     'qualifications': ['高新技术企业', '科技型中小企业'],
     'keywords': ['网络安全', '数据安全', '人工智能'],
-    'policy_types': [],
+    'policy_types': ['资质认定', '财政补贴', '税收优惠', '研发创新'],
 }
 
 

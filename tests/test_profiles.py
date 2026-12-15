@@ -125,6 +125,8 @@ def test_seed_demo_enterprise_disabled_switch_and_idempotency(engine, session_fa
         prof = session.query(m.EnterpriseProfile).filter_by(enterprise_id=ent.id).first()
         assert prof is not None
         assert prof.scale == '中小企业'
+        assert prof.policy_types == ['资质认定', '财政补贴', '税收优惠', '研发创新']
+        assert prof.attributes['policy_types'] == 'KNOWN'
         assert '高新技术企业' in prof.qualifications
         assert '科技型中小企业' in prof.qualifications
         assert '网络安全' in prof.keywords
@@ -170,3 +172,41 @@ def test_seed_demo_enterprise_errors_when_tenant_missing(tmp_path, monkeypatch):
     with get_session_factory(eng)() as session:
         with pytest.raises(RuntimeError, match='init_db'):
             ensure_demo_enterprise(session)
+
+
+def test_seed_demo_enterprise_preserves_custom_policy_types_and_fills_empty(session_factory, monkeypatch):
+    _seed_dicts(session_factory)
+    monkeypatch.setenv('SEED_DEMO_DATA', '1')
+    expected_defaults = ['资质认定', '财政补贴', '税收优惠', '研发创新']
+
+    with session_factory() as session:
+        ensure_demo_enterprise(session)
+        session.commit()
+
+        # 原有 policy_types 为空列表 [] 时自动补写默认 4 类
+        prof = session.query(m.EnterpriseProfile).first()
+        prof.policy_types = []
+        session.commit()
+        ensure_demo_enterprise(session)
+        session.commit()
+        session.refresh(prof)
+        assert prof.policy_types == expected_defaults
+        assert prof.attributes['policy_types'] == 'KNOWN'
+
+        # 原有 policy_types 为 None 时同样补写默认 4 类
+        prof.policy_types = None
+        session.commit()
+        ensure_demo_enterprise(session)
+        session.commit()
+        session.refresh(prof)
+        assert prof.policy_types == expected_defaults
+        assert prof.attributes['policy_types'] == 'KNOWN'
+
+        # 用户手改过非空 policy_types 后，重跑种子绝不覆盖
+        prof.policy_types = ['合规义务', '融资支持']
+        session.commit()
+        ensure_demo_enterprise(session)
+        session.commit()
+        session.refresh(prof)
+        assert prof.policy_types == ['合规义务', '融资支持']
+        assert prof.attributes['policy_types'] == 'KNOWN'

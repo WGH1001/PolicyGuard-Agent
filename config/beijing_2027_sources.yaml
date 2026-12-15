@@ -33,15 +33,18 @@ sources:
 
   - policy_id: "POL-BJ27-002"
     source_id: "BJ27-SRC-002"
-    source_name: "北京市经济和信息化局·政策文件"
+    source_name: "科学技术部·规范性文件"
     direction: "资质认定"
-    title: "北京市高新技术企业与产业资质相关官方文件"
-    issuer: "北京市经济和信息化局"
-    region_code: "110000"
-    region_name: "北京市"
+    title: "科技部 财政部 国家税务总局关于修订印发《高新技术企业认定管理办法》的通知"
+    issuer: "科技部、财政部、国家税务总局"
+    document_no: "国科发火〔2016〕32号"
+    region_code: "000000"
+    region_name: "全国"
     policy_type: "资质认定"
-    industries: ["I65", "M73"]
-    url: "https://jxj.beijing.gov.cn/zwgk/2024zcwj/202609/W020260909672610666547.pdf"
+    industries: ["I65", "I64", "M73"]
+    url: "https://www.most.gov.cn/xxgk/xinxifenlei/fdzdgknr/fgzc/gfxwj/gfxwj2016/201602/t20160205_123998.html"
+    published_at: "2016-02-04"
+    effective_from: "2016-01-01"
     status: "active"
 
   # ── 2. 税收优惠 ──
@@ -77,15 +80,18 @@ sources:
 
   - policy_id: "POL-BJ27-005"
     source_id: "BJ27-SRC-005"
-    source_name: "国家税务总局上海市税务局·加计扣除专题"
+    source_name: "国家税务总局·政策法规库"
     direction: "税收优惠"
-    title: "研发费用税前加计扣除政策专题指南"
-    issuer: "国家税务总局税务系统"
+    title: "财政部 税务总局关于进一步完善研发费用税前加计扣除政策的公告"
+    issuer: "财政部、国家税务总局"
+    document_no: "财政部 税务总局公告2023年第7号"
     region_code: "000000"
     region_name: "全国"
     policy_type: "税收优惠"
-    industries: ["I65", "M73"]
-    url: "https://shanghai.chinatax.gov.cn/xwdt/ztzl/lszt/jjkc/"
+    industries: ["I65", "I64", "M73"]
+    url: "https://fgk.chinatax.gov.cn/zcfgk/c102416/c5201978/content.html"
+    published_at: "2023-03-26"
+    effective_from: "2023-01-01"
     status: "active"
 
   # ── 3. 人工智能 + 软件 ──
@@ -249,15 +255,18 @@ sources:
 
   - policy_id: "POL-BJ27-017"
     source_id: "BJ27-SRC-017"
-    source_name: "北京市科委·园区办公空间征求意见稿"
-    direction: "房租"
-    title: "北京市园区孵化与办公空间租金支持相关文件（征求意见稿）"
-    issuer: "北京市科委、中关村管委会"
+    source_name: "北京市科委、中关村管委会·政策文件"
+    direction: "财政补贴"
+    title: "北京市科学技术委员会、中关村科技园区管理委员会关于印发《首都科技条件平台与科技创新券实施办法（2026年修订版）》的通知"
+    issuer: "北京市科学技术委员会、中关村科技园区管理委员会"
+    document_no: "京科发〔2026〕9号"
     region_code: "110000"
     region_name: "北京市"
-    policy_type: "产业扶持"
-    industries: ["I65", "M73"]
-    url: "https://kw.beijing.gov.cn/zmhd/dczj/202601/P020260112631588195856.pdf"
+    policy_type: "财政补贴"
+    industries: ["I65", "I64", "M73"]
+    url: "https://kw.beijing.gov.cn/zwgk/zcwj/202606/t20260623_4711352.html"
+    published_at: "2026-06-23"
+    effective_from: "2026-06-22"
     status: "active"
 
   # ── 8. 融资 ──
