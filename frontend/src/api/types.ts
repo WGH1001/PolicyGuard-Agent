@@ -897,3 +897,168 @@ export interface CalendarObligationUpdatePayload {
   note?: string | null
   as_of?: string
 }
+
+// ── C3: 政策库检索筛选、来源治理与手动保底导入 ────────────────────────────────
+
+export interface PolicyIndustryTag {
+  industry_code: string
+  industry_name: string
+}
+
+export interface PolicyListItem {
+  policy_id: string
+  title: string
+  issuer: string | null
+  document_no: string | null
+  policy_type: string | null
+  source_id: string | null
+  source_name: string | null
+  source_url: string | null
+  region_code: string | null
+  region_name: string | null
+  published_at: string | null
+  effective_from: string | null
+  effective_to: string | null
+  deadline: string | null
+  status: string
+  content_status: 'full_text' | 'link_only' | string
+  body_status_label: string | null
+  auto_interpretation_enabled: boolean
+  revision_of: string | null
+  supersedes: string | null
+  industries: PolicyIndustryTag[]
+  origin: string | null
+  updated_at: string | null
+}
+
+export interface PolicyListCounts {
+  total_all: number
+  full_text_count: number
+  link_only_count: number
+  active_count: number
+  non_active_count: number
+}
+
+export interface PolicyListResponse {
+  items: PolicyListItem[]
+  total: number
+  page: number
+  page_size: number
+  counts: PolicyListCounts
+}
+
+export interface PolicyFacetsResponse {
+  regions: Array<{ code: string; name: string; level: string | null }>
+  industries: Array<{ code: string; name: string }>
+  policy_types: Array<{ value: string; count: number }>
+  allowed_policy_types: string[]
+  statuses: Array<{ value: string; count: number }>
+  content_statuses: Array<{ value: string; label: string; count: number }>
+  sources: Array<{
+    source_id: string
+    source_name: string
+    level: string | null
+    status: string
+    origin: string | null
+    policy_count: number
+  }>
+}
+
+export interface PolicyVersionsResponse {
+  policy: PolicyListItem
+  source: {
+    source_id: string
+    source_name: string
+    source_url: string | null
+    level: string | null
+    status: string
+    last_checked: string | null
+    last_check_status: string | null
+  } | null
+  files: Array<{
+    file_id: string
+    role: string | null
+    sha256: string | null
+    byte_size: number | null
+    mime_type: string | null
+    parse_status: string | null
+    origin: string | null
+    source_url: string | null
+    fetched_at: string | null
+  }>
+  related_versions: Array<{
+    relation: string
+    policy_id: string
+    title: string
+    document_no: string | null
+    status: string
+    published_at: string | null
+    source_url: string | null
+  }>
+}
+
+export interface PolicyImportResult {
+  policy: PolicyListItem
+  file_sha256: string
+  clause_count: number
+  storage_key: string
+}
+
+export interface PolicySourceItem {
+  source_id: string
+  source_name: string
+  source_type: string | null
+  publisher: string | null
+  source_url: string | null
+  access_mode: string | null
+  level: string | null
+  region_scope: string | null
+  owner: string | null
+  status: string
+  update_frequency: string | null
+  last_checked: string | null
+  last_check_status: string | null
+  last_check_error: string | null
+  last_checked_at: string | null
+  last_success_at: string | null
+  notes: string | null
+  origin: string | null
+  policy_count: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface PolicySourceListResponse {
+  items: PolicySourceItem[]
+  total: number
+  counts: {
+    total: number
+    active: number
+    disabled: number
+    check_ok: number
+    check_alert: number
+  }
+}
+
+export interface PolicySourceCreatePayload {
+  source_name: string
+  source_id?: string | null
+  source_type?: string | null
+  publisher?: string | null
+  source_url?: string | null
+  access_mode?: string | null
+  level?: string | null
+  region_scope?: string | null
+  owner?: string | null
+  status?: 'active' | 'disabled'
+  update_frequency?: string | null
+  notes?: string | null
+}
+
+export interface PolicySourceCheckResponse {
+  ok: boolean
+  check_status: string
+  http_status: number | null
+  error: string | null
+  source: PolicySourceItem
+}

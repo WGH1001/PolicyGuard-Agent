@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import UsersManageView from '@/views/UsersManageView.vue'
 import AuditLogView from '@/views/AuditLogView.vue'
 import ModelConfigForm from '@/components/ModelConfigForm.vue'
+import SourcesPanel from '@/components/SourcesPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,15 +22,6 @@ onMounted(() => {
 function handleTabChange(name: string | number): void {
   void router.replace({ path: '/admin/settings', query: { tab: String(name) } })
 }
-
-const sourceRows = [
-  { name: '政策来源台账', count: '14 条', note: '含来源名称、链接、采集日期、SHA' },
-  { name: '语料来源', count: '1 条', note: '演示语料来源，单独标记' },
-  { name: '政策', count: '167 篇', note: '131 篇有正文 · 36 篇仅外链' },
-  { name: '政策文件', count: '341 个', note: '文件 SHA 全量校验通过' },
-  { name: '条款坐标', count: '19,375 条', note: '18,739 辽宁 + 246 fixture + 390 补充' },
-  { name: '黄金条件', count: '177 条', note: '引用 SHA 全量校验通过' },
-]
 
 const dictionaryRows = [
   { name: '地区字典', count: '6 项', note: '辽宁及演示地区' },
@@ -63,21 +55,7 @@ const dictionaryRows = [
         </el-tab-pane>
 
         <el-tab-pane label="政策来源" name="sources">
-          <el-alert
-            type="info"
-            :closable="false"
-            show-icon
-            title="政策库、条款与来源台账全局共享，仅系统管理员维护与复核；企业画像、匹配、台账、问答按租户隔离。"
-            class="tab-alert"
-          />
-          <el-table :data="sourceRows" size="small" border>
-            <el-table-column prop="name" label="资产" width="160" />
-            <el-table-column prop="count" label="数量" width="120" />
-            <el-table-column prop="note" label="说明" />
-          </el-table>
-          <div class="tab-note">
-            数据包：data/migration/pi_export_20261211（VERIFY.json.ok=true，76 MB，不入 git）。
-          </div>
+          <SourcesPanel />
         </el-tab-pane>
 
         <el-tab-pane label="字典" name="dictionaries">

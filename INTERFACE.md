@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.7（2026-12-15）
-> 状态：**C0–C6（至 `c923113`）已提交/冻结；C7 关注台账、申报日历与变更追踪已实现并实测全绿（`91 passed`，待审查侧复核与 commit）。**
+> 版本：v0.8（2026-12-15）
+> 状态：**C0–C7（至 `9500568`）已提交/冻结；C3 政策库检索筛选、来源治理与手动保底导入已实现并实测全绿（`97 passed`，待审查侧复核与 commit）。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -32,7 +32,7 @@ def import_package(session: Session, package: PiPackage) -> dict: ...
 
 ---
 
-## 1. 核心算法接口（C4/C5/C6 已冻结；C7 待复核确认冻结）
+## 1. 核心算法接口（C4–C7 已冻结；C3 待复核确认冻结）
 
 ```python
 # core/matching.py
@@ -115,7 +115,34 @@ def update_calendar_obligation(session, tenant_id: int, obligation_id: int, *, s
                                due_at=None, has_due_at=False, note=None, has_note=False,
                                as_of=None, actor=None) -> dict: ...
 
-# scripts/migrate_c7_watchlist.py（C7 已实现）
+# scripts/migrate_c7_watchlist.py（C7 已冻结）
+def migrate(database_url: str | None = None) -> dict[str, object]: ...
+
+# core/source_guard.py（C3 已实现）
+def validate_source_url(url: str) -> str: ...
+def check_host_dns(hostname: str, *, resolver=None) -> tuple[str, str | None]: ...
+def probe_source_url(url: str, *, timeout: float = 8.0, max_redirects: int = 3,
+                     resolver=None, http_client_factory=None) -> dict: ...
+def split_text_into_clauses(extracted_text: str) -> list[dict]: ...
+
+# backend/services/policy.py（C3 已实现）
+def list_policies(session, *, page=1, page_size=20, keyword=None, region_code=None,
+                  industry_code=None, policy_type=None, status=None, content_status=None,
+                  source_id=None, sort='published_desc') -> dict: ...
+def get_policy_facets(session) -> dict: ...
+def get_policy_versions(session, policy_id: str) -> dict: ...
+def import_manual_policy(session, *, raw_bytes: bytes, ext: str, title: str, source_id: str,
+                         region_code: str, policy_type: str, industry_codes=None, **kwargs) -> dict: ...
+def update_policy_status(session, policy_id: str, *, raw_fields: dict, actor=None) -> dict: ...
+
+# backend/services/source.py（C3 已实现）
+def list_sources(session, *, level=None, status=None, origin=None, keyword=None) -> dict: ...
+def create_source(session, *, source_name: str, **kwargs) -> dict: ...
+def update_source(session, source_id: str, *, fields: dict, actor=None) -> dict: ...
+def check_source_connectivity(session, source_id: str, *, actor=None,
+                              resolver=None, http_client_factory=None) -> dict: ...
+
+# scripts/migrate_c3_sources.py（C3 已实现）
 def migrate(database_url: str | None = None) -> dict[str, object]: ...
 
 # core/handout.py（C8 规划）
@@ -259,5 +286,6 @@ class GateResult:
 | C4 | matching 签名、权重配置与定点序列化 | 已冻结（`491790a`） |
 | C5 | citation_gate 签名与错误码 | 已冻结（`6ddd4ca`） |
 | C6 | QA/自评接口 | 已冻结（`c923113`） |
-| C7 | 关注台账、申报日历、变更追踪与条款 diff 接口 | 待复核确认冻结 |
+| C7 | 关注台账、申报日历、变更追踪与条款 diff 接口 | 已冻结（`9500568`） |
+| C3 | 政策库检索筛选、来源治理与手动保底导入接口 | 待复核确认冻结 |
 | C8 | handout 接口 | 规划 |

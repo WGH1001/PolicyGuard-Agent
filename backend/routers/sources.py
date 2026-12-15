@@ -1,0 +1,158 @@
+# -*- coding: utf-8 -*-
+"""C3 · 官方来源台账与连通性检查路由（全局只读、写操作与检查仅 admin）。"""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+
+from backend import auth as auth_mod
+from backend.schemas import (
+    PolicySourceCheckOut,
+    PolicySourceCreateIn,
+    PolicySourceItemOut,
+    PolicySourceListOut,
+)
+from backend.services import source as src_svc
+from backend.services.enterprise import EnterpriseServiceError
+
+
+def _http_error(status_code: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=status_code, detail={'code': code, 'message': message})
+
+
+def _assert_no_query_tenant_id(request: Request) -> None:
+    for qk in request.query_params.keys():
+        if str(qk).strip().lower() == 'tenant_id':
+            raise _http_error(
+                422, 'tenant_id_not_allowed',
+                '不允许在查询参数中传入 tenant_id，来源台账为全局共享资源',
+            )
+
+
+def _assert_no_body_tenant_id(raw: dict) -> None:
+    if any(str(k).strip().lower() == 'tenant_id' for k in raw.keys()):
+        raise _http_error(
+            422, 'tenant_id_not_allowed',
+            '不允许在请求体中传入 tenant_id，来源台账为全局共享资源',
+        )
+
+
+def _require_admin_actor(user_payload: Optional[dict]) -> dict:
+    actor = auth_mod.require_user(user_payload)
+    if actor.get('role') != 'admin':
+        raise _http_error(403, 'admin_required', '该操作仅系统管理员可执行')
+    return actor
+
+
+def create_sources_router(session_factory) -> APIRouter:
+    """构建 /api/sources* 路由。"""
+    router = APIRouter(prefix='/api/sources', tags=['sources'])
+
+    @router.get('', response_model=PolicySourceListOut)
+    def list_sources(
+        request: Request,
+        level: Optional[str] = None,
+        status: Optional[str] = None,
+        origin: Optional[str] = None,
+        keyword: Optional[str] = None,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        auth_mod.require_user(user_payload)
+        _assert_no_query_tenant_id(request)
+        with session_factory() as session:
+            return src_svc.list_sources(
+                session, level=level, status=status, origin=origin, keyword=keyword,
+            )
+
+    @router.post('', response_model=PolicySourceItemOut, status_code=201)
+    async def create_source(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+        try:
+            body = PolicySourceCreateIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '来源登记参数格式不合法') from exc
+
+        with session_factory() as session:
+            try:
+                result = src_svc.create_source(
+                    session,
+                    source_name=body.source_name,
+                    source_id=body.source_id,
+                    source_type=body.source_type,
+                    publisher=body.publisher,
+                    source_url=body.source_url,
+                    access_mode=body.access_mode,
+                    level=body.level,
+                    region_scope=body.region_scope,
+                    owner=body.owner,
+                    status=body.status,
+                    update_frequency=body.update_frequency,
+                    notes=body.notes,
+                    actor=actor,
+                )
+                session.commit()
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.patch('/{source_id}', response_model=PolicySourceItemOut)
+    async def update_source(
+        source_id: str,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+
+        with session_factory() as session:
+            try:
+                result = src_svc.update_source(session, source_id, fields=raw, actor=actor)
+                session.commit()
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/{source_id}/check', response_model=PolicySourceCheckOut)
+    async def check_source(
+        source_id: str,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+
+        def _run() -> dict:
+            with session_factory() as session:
+                try:
+                    result = src_svc.check_source_connectivity(session, source_id, actor=actor)
+                    session.commit()
+                    return result
+                except EnterpriseServiceError as exc:
+                    session.rollback()
+                    raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+        return await run_in_threadpool(_run)
+
+    return router

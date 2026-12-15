@@ -158,7 +158,7 @@ def _reextract_matches_file(
         extractor = extract_text_legacy
     else:
         origin = (file_row.origin or '').strip().lower()
-        extractor = extract_text_bj27 if origin in ('online', 'offline', 'beijing_2027_batch') else extract_text_legacy
+        extractor = extract_text_bj27 if origin in ('online', 'offline', 'beijing_2027_batch', 'manual_import') else extract_text_legacy
     try:
         re_extracted = extractor(raw_bytes, ext)
     except Exception:

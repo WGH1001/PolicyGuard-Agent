@@ -787,3 +787,159 @@ class CalendarObligationUpdateIn(BaseModel):
     due_at: Optional[str] = None
     note: Optional[str] = None
     as_of: Optional[str] = None
+
+
+# ── C3: 政策库检索筛选、来源治理与手动保底导入 ────────────────────────────────
+
+class PolicyIndustryTagOut(BaseModel):
+    industry_code: str
+    industry_name: str
+
+
+class PolicyListItemOut(BaseModel):
+    policy_id: str
+    title: str
+    issuer: Optional[str] = None
+    document_no: Optional[str] = None
+    policy_type: Optional[str] = None
+    source_id: Optional[str] = None
+    source_name: Optional[str] = None
+    source_url: Optional[str] = None
+    region_code: Optional[str] = None
+    region_name: Optional[str] = None
+    published_at: Optional[str] = None
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    deadline: Optional[str] = None
+    status: str = 'active'
+    content_status: str = 'full_text'
+    body_status_label: Optional[str] = None
+    auto_interpretation_enabled: bool = False
+    revision_of: Optional[str] = None
+    supersedes: Optional[str] = None
+    industries: list[PolicyIndustryTagOut] = Field(default_factory=list)
+    origin: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class PolicyListCountsOut(BaseModel):
+    total_all: int = 0
+    full_text_count: int = 0
+    link_only_count: int = 0
+    active_count: int = 0
+    non_active_count: int = 0
+
+
+class PolicyListResponseOut(BaseModel):
+    items: list[PolicyListItemOut] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    page_size: int = 20
+    counts: PolicyListCountsOut
+
+
+class PolicyFacetsOut(BaseModel):
+    regions: list[dict[str, Any]] = Field(default_factory=list)
+    industries: list[dict[str, Any]] = Field(default_factory=list)
+    policy_types: list[dict[str, Any]] = Field(default_factory=list)
+    allowed_policy_types: list[str] = Field(default_factory=list)
+    statuses: list[dict[str, Any]] = Field(default_factory=list)
+    content_statuses: list[dict[str, Any]] = Field(default_factory=list)
+    sources: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class PolicyVersionFileOut(BaseModel):
+    file_id: str
+    role: Optional[str] = None
+    sha256: Optional[str] = None
+    byte_size: Optional[int] = None
+    mime_type: Optional[str] = None
+    parse_status: Optional[str] = None
+    origin: Optional[str] = None
+    source_url: Optional[str] = None
+    fetched_at: Optional[str] = None
+
+
+class PolicyVersionRelationOut(BaseModel):
+    relation: str
+    policy_id: str
+    title: str
+    document_no: Optional[str] = None
+    status: str = 'active'
+    published_at: Optional[str] = None
+    source_url: Optional[str] = None
+
+
+class PolicyVersionsOut(BaseModel):
+    policy: PolicyListItemOut
+    source: Optional[dict[str, Any]] = None
+    files: list[PolicyVersionFileOut] = Field(default_factory=list)
+    related_versions: list[PolicyVersionRelationOut] = Field(default_factory=list)
+
+
+class PolicyImportResultOut(BaseModel):
+    policy: PolicyListItemOut
+    file_sha256: str
+    clause_count: int
+    storage_key: str
+
+
+class PolicySourceItemOut(BaseModel):
+    source_id: str
+    source_name: str
+    source_type: Optional[str] = None
+    publisher: Optional[str] = None
+    source_url: Optional[str] = None
+    access_mode: Optional[str] = None
+    level: Optional[str] = None
+    region_scope: Optional[str] = None
+    owner: Optional[str] = None
+    status: str = 'active'
+    update_frequency: Optional[str] = None
+    last_checked: Optional[str] = None
+    last_check_status: Optional[str] = None
+    last_check_error: Optional[str] = None
+    last_checked_at: Optional[str] = None
+    last_success_at: Optional[str] = None
+    notes: Optional[str] = None
+    origin: Optional[str] = None
+    policy_count: int = 0
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class PolicySourceCountsOut(BaseModel):
+    total: int = 0
+    active: int = 0
+    disabled: int = 0
+    check_ok: int = 0
+    check_alert: int = 0
+
+
+class PolicySourceListOut(BaseModel):
+    items: list[PolicySourceItemOut] = Field(default_factory=list)
+    total: int = 0
+    counts: PolicySourceCountsOut
+
+
+class PolicySourceCreateIn(BaseModel):
+    source_name: str
+    source_id: Optional[str] = None
+    source_type: Optional[str] = None
+    publisher: Optional[str] = None
+    source_url: Optional[str] = None
+    access_mode: Optional[str] = None
+    level: Optional[str] = None
+    region_scope: Optional[str] = None
+    owner: Optional[str] = None
+    status: str = 'active'
+    update_frequency: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class PolicySourceCheckOut(BaseModel):
+    ok: bool
+    check_status: str
+    http_status: Optional[int] = None
+    error: Optional[str] = None
+    source: PolicySourceItemOut

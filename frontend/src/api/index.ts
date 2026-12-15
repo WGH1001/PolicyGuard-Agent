@@ -26,6 +26,15 @@ import type {
   MeResponse,
   PolicyDetailResponse,
   PolicyDiffResponse,
+  PolicyFacetsResponse,
+  PolicyImportResult,
+  PolicyListItem,
+  PolicyListResponse,
+  PolicySourceCheckResponse,
+  PolicySourceCreatePayload,
+  PolicySourceItem,
+  PolicySourceListResponse,
+  PolicyVersionsResponse,
   ProfileConfirmPayload,
   QaAskPayload,
   QaPolicyOption,
@@ -341,5 +350,83 @@ export const calendarApi = {
     payload: CalendarObligationUpdatePayload,
   ): Promise<CalendarObligationItem> {
     return patch<CalendarObligationItem>(`/calendar/obligations/${obligationId}`, payload)
+  },
+}
+
+export const policyLibraryApi = {
+  list(params?: {
+    page?: number
+    page_size?: number
+    keyword?: string
+    region_code?: string
+    industry_code?: string
+    policy_type?: string
+    status?: string
+    content_status?: string
+    source_id?: string
+    sort?: 'published_desc' | 'deadline_asc' | 'updated_desc'
+  }): Promise<PolicyListResponse> {
+    return get<PolicyListResponse>('/policies', { params })
+  },
+  facets(): Promise<PolicyFacetsResponse> {
+    return get<PolicyFacetsResponse>('/policies/facets')
+  },
+  versions(policyId: string): Promise<PolicyVersionsResponse> {
+    return get<PolicyVersionsResponse>(`/policies/${encodeURIComponent(policyId)}/versions`)
+  },
+  importFile(formData: FormData): Promise<PolicyImportResult> {
+    return post<PolicyImportResult>('/policies/import', formData, { timeout: 60000 })
+  },
+  importText(payload: {
+    title: string
+    source_id: string
+    region_code: string
+    policy_type: string
+    raw_text: string
+    industry_codes?: string[]
+    issuer?: string | null
+    document_no?: string | null
+    published_at?: string | null
+    effective_from?: string | null
+    effective_to?: string | null
+    deadline?: string | null
+    status?: string
+    source_url?: string | null
+    revision_of?: string | null
+    supersedes?: string | null
+  }): Promise<PolicyImportResult> {
+    return post<PolicyImportResult>('/policies/import', payload, { timeout: 60000 })
+  },
+  updateStatus(
+    policyId: string,
+    payload: {
+      status?: string
+      revision_of?: string | null
+      supersedes?: string | null
+      effective_to?: string | null
+      deadline?: string | null
+    },
+  ): Promise<PolicyListItem> {
+    return patch<PolicyListItem>(`/policies/${encodeURIComponent(policyId)}/status`, payload)
+  },
+}
+
+export const sourceApi = {
+  list(params?: {
+    level?: string
+    status?: string
+    origin?: string
+    keyword?: string
+  }): Promise<PolicySourceListResponse> {
+    return get<PolicySourceListResponse>('/sources', { params })
+  },
+  create(payload: PolicySourceCreatePayload): Promise<PolicySourceItem> {
+    return post<PolicySourceItem>('/sources', payload)
+  },
+  update(sourceId: string, payload: Partial<PolicySourceCreatePayload>): Promise<PolicySourceItem> {
+    return patch<PolicySourceItem>(`/sources/${encodeURIComponent(sourceId)}`, payload)
+  },
+  check(sourceId: string): Promise<PolicySourceCheckResponse> {
+    return post<PolicySourceCheckResponse>(`/sources/${encodeURIComponent(sourceId)}/check`, {}, { timeout: 25000 })
   },
 }

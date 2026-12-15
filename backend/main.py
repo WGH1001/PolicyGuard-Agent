@@ -69,10 +69,12 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     from backend.routers.interpretations import create_interpretations_router
     from backend.routers.matches import create_matches_router
     from backend.routers.model_config import create_model_config_router
+    from backend.routers.policies import create_policies_router
     from backend.routers.profiles import create_profiles_router
     from backend.routers.qa import create_qa_router
     from backend.routers.reviews import create_reviews_router
     from backend.routers.self_checks import create_self_checks_router
+    from backend.routers.sources import create_sources_router
     from backend.routers.watchlist import create_watchlist_router
 
     app.include_router(create_auth_router(session_factory))
@@ -81,7 +83,10 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     app.include_router(create_enterprises_router(session_factory))
     app.include_router(create_profiles_router(session_factory))
     app.include_router(create_matches_router(session_factory))
+    # 关键顺序：policies 静态/维护路由必须注册在 interpretations (/{policy_id}) 之前
+    app.include_router(create_policies_router(session_factory))
     app.include_router(create_interpretations_router(session_factory))
+    app.include_router(create_sources_router(session_factory))
     app.include_router(create_reviews_router(session_factory))
     app.include_router(create_self_checks_router(session_factory))
     app.include_router(create_qa_router(session_factory))

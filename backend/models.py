@@ -132,6 +132,10 @@ class PolicySource(Base):
     status = Column(String(32), nullable=True)
     update_frequency = Column(String(64), nullable=True)
     last_checked = Column(Date, nullable=True)
+    last_check_status = Column(String(32), nullable=True)  # ok | fake_ip | unreachable | http_error | ssrf_blocked
+    last_check_error = Column(Text, nullable=True)
+    last_checked_at = Column(DateTime, nullable=True)
+    last_success_at = Column(DateTime, nullable=True)
     notes = Column(Text, nullable=True)
     origin = Column(String(32), nullable=True)  # ledger | corpus
     created_at = Column(DateTime, nullable=False, default=datetime.now)

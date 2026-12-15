@@ -1,17 +1,1040 @@
 <script setup lang="ts">
-import PlaceholderPage from '@/components/PlaceholderPage.vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus/es/components/message/index'
+import { policyLibraryApi, watchlistApi } from '@/api'
+import type {
+  PolicyFacetsResponse,
+  PolicyListItem,
+  PolicyListResponse,
+  PolicyVersionsResponse,
+} from '@/api/types'
+import { useAuthStore } from '@/stores/auth'
+import ClauseDiffDrawer from '@/components/ClauseDiffDrawer.vue'
+
+const router = useRouter()
+const authStore = useAuthStore()
+
+const loading = ref(false)
+const listData = ref<PolicyListResponse | null>(null)
+const facets = ref<PolicyFacetsResponse | null>(null)
+
+const page = ref(1)
+const pageSize = ref(20)
+const keyword = ref('')
+const regionCode = ref('')
+const industryCode = ref('')
+const policyType = ref('')
+const statusFilter = ref('')
+const contentStatus = ref('')
+const sourceId = ref('')
+const sortBy = ref<'published_desc' | 'deadline_asc' | 'updated_desc'>('published_desc')
+
+const claimingId = ref<string | null>(null)
+
+// 版本 / 附件抽屉
+const versionDrawerOpen = ref(false)
+const loadingVersions = ref(false)
+const versionsData = ref<PolicyVersionsResponse | null>(null)
+
+// 条款对比抽屉
+const diffOpen = ref(false)
+const diffPolicyId = ref('')
+const diffCompareTo = ref<string | null>(null)
+const diffPolicyTitle = ref('')
+
+// 手动导入弹窗（仅 admin）
+const importOpen = ref(false)
+const importing = ref(false)
+const importMode = ref<'file' | 'text'>('file')
+const importFile = ref<File | null>(null)
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const impTitle = ref('')
+const impSourceId = ref('')
+const impRegionCode = ref('110000')
+const impPolicyType = ref('财政补贴')
+const impIndustries = ref<string[]>([])
+const impIssuer = ref('')
+const impDocumentNo = ref('')
+const impPublishedAt = ref<string | null>(null)
+const impDeadline = ref<string | null>(null)
+const impSourceUrl = ref('')
+const impRawText = ref('')
+const impStatus = ref('active')
+
+// 状态/版本维护弹窗（仅 admin）
+const statusDialogOpen = ref(false)
+const savingStatus = ref(false)
+const statusTarget = ref<PolicyListItem | null>(null)
+const editStatus = ref('active')
+const editRevisionOf = ref<string | null>(null)
+const editSupersedes = ref<string | null>(null)
+const editEffectiveTo = ref<string | null>(null)
+const editDeadline = ref<string | null>(null)
+const linkCandidates = ref<PolicyListItem[]>([])
+
+const STATUS_LABELS: Record<string, string> = {
+  active: '现行有效',
+  closed: '已关闭',
+  expired: '已过期',
+  superseded: '已被替代',
+  revoked: '已废止',
+}
+
+const RELATION_LABELS: Record<string, string> = {
+  revision_of: '修订自',
+  supersedes: '替代',
+  revised_by: '被修订为',
+  superseded_by: '被替代为',
+}
+
+const activeSources = computed(() =>
+  (facets.value?.sources || []).filter((s) => s.status !== 'disabled'),
+)
+
+function statusTagType(status: string): 'success' | 'danger' | 'warning' | 'info' {
+  if (status === 'active') return 'success'
+  if (status === 'superseded' || status === 'revoked') return 'danger'
+  if (status === 'expired') return 'warning'
+  return 'info'
+}
+
+function safeExternalUrl(url: string | null | undefined): string | null {
+  if (!url) return null
+  const trimmed = url.trim()
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null
+}
+
+function formatBytes(size: number | null): string {
+  if (!size) return '—'
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function extractError(err: unknown, fallback: string): string {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  if (detail && typeof detail === 'object') {
+    return String((detail as { message?: string }).message || fallback)
+  }
+  if (typeof detail === 'string' && detail.trim()) return detail
+  return fallback
+}
+
+async function fetchFacets(): Promise<void> {
+  try {
+    facets.value = await policyLibraryApi.facets()
+  } catch {
+    // 筛选字典失败不阻断列表读取
+  }
+}
+
+async function fetchList(resetPage = false): Promise<void> {
+  if (resetPage) page.value = 1
+  loading.value = true
+  try {
+    listData.value = await policyLibraryApi.list({
+      page: page.value,
+      page_size: pageSize.value,
+      keyword: keyword.value.trim() || undefined,
+      region_code: regionCode.value || undefined,
+      industry_code: industryCode.value || undefined,
+      policy_type: policyType.value || undefined,
+      status: statusFilter.value || undefined,
+      content_status: contentStatus.value || undefined,
+      source_id: sourceId.value || undefined,
+      sort: sortBy.value,
+    })
+  } catch (err) {
+    ElMessage.error(extractError(err, '加载政策库失败'))
+  } finally {
+    loading.value = false
+  }
+}
+
+function clickPill(mode: 'all' | 'full_text' | 'link_only' | 'active'): void {
+  if (mode === 'all') {
+    contentStatus.value = ''
+    statusFilter.value = ''
+  } else if (mode === 'full_text' || mode === 'link_only') {
+    contentStatus.value = contentStatus.value === mode ? '' : mode
+    statusFilter.value = ''
+  } else {
+    statusFilter.value = statusFilter.value === 'active' ? '' : 'active'
+    contentStatus.value = ''
+  }
+  void fetchList(true)
+}
+
+function resetFilters(): void {
+  keyword.value = ''
+  regionCode.value = ''
+  industryCode.value = ''
+  policyType.value = ''
+  statusFilter.value = ''
+  contentStatus.value = ''
+  sourceId.value = ''
+  sortBy.value = 'published_desc'
+  void fetchList(true)
+}
+
+async function openVersions(item: PolicyListItem): Promise<void> {
+  versionDrawerOpen.value = true
+  loadingVersions.value = true
+  versionsData.value = null
+  try {
+    versionsData.value = await policyLibraryApi.versions(item.policy_id)
+  } catch (err) {
+    ElMessage.error(extractError(err, '加载版本与附件信息失败'))
+  } finally {
+    loadingVersions.value = false
+  }
+}
+
+function openDiff(basePolicyId: string, compareTo: string, title: string): void {
+  diffPolicyId.value = basePolicyId
+  diffCompareTo.value = compareTo
+  diffPolicyTitle.value = title
+  diffOpen.value = true
+}
+
+async function handleClaim(item: PolicyListItem): Promise<void> {
+  claimingId.value = item.policy_id
+  try {
+    const res = await watchlistApi.claim({ policy_id: item.policy_id })
+    if (res.is_expired) {
+      ElMessage.warning('该政策非现行状态，已以「已失效」加入关注台账')
+    } else {
+      ElMessage.success('已加入关注台账并同步申报日历节点')
+    }
+  } catch (err) {
+    ElMessage.warning(extractError(err, '加入台账失败'))
+  } finally {
+    claimingId.value = null
+  }
+}
+
+function openImport(): void {
+  importMode.value = 'file'
+  importFile.value = null
+  if (fileInputRef.value) fileInputRef.value.value = ''
+  impTitle.value = ''
+  impSourceId.value = activeSources.value[0]?.source_id || ''
+  impRegionCode.value = '110000'
+  impPolicyType.value = facets.value?.allowed_policy_types[0] || '财政补贴'
+  impIndustries.value = []
+  impIssuer.value = ''
+  impDocumentNo.value = ''
+  impPublishedAt.value = null
+  impDeadline.value = null
+  impSourceUrl.value = ''
+  impRawText.value = ''
+  impStatus.value = 'active'
+  importOpen.value = true
+}
+
+function handleFileChange(ev: Event): void {
+  const input = ev.target as HTMLInputElement
+  const f = input.files?.[0] || null
+  if (!f) {
+    importFile.value = null
+    return
+  }
+  const lower = f.name.toLowerCase()
+  if (!/\.(html|htm|txt|docx)$/.test(lower)) {
+    ElMessage.error('仅支持 .html / .htm / .txt / .docx 格式文件（不支持 PDF 与扫描件 OCR）')
+    input.value = ''
+    importFile.value = null
+    return
+  }
+  if (f.size > 10 * 1024 * 1024) {
+    ElMessage.error('单个文件不能超过 10 MB')
+    input.value = ''
+    importFile.value = null
+    return
+  }
+  importFile.value = f
+}
+
+async function submitImport(): Promise<void> {
+  if (!impTitle.value.trim() || !impSourceId.value || !impRegionCode.value || !impPolicyType.value) {
+    ElMessage.warning('请填写政策标题、官方来源、地区与政策类型')
+    return
+  }
+  importing.value = true
+  try {
+    let res
+    if (importMode.value === 'file') {
+      if (!importFile.value) {
+        ElMessage.warning('请选择待导入的官方文件')
+        importing.value = false
+        return
+      }
+      const fd = new FormData()
+      fd.append('file', importFile.value)
+      fd.append('title', impTitle.value.trim())
+      fd.append('source_id', impSourceId.value)
+      fd.append('region_code', impRegionCode.value)
+      fd.append('policy_type', impPolicyType.value)
+      fd.append('status', impStatus.value)
+      for (const ind of impIndustries.value) fd.append('industry_codes', ind)
+      if (impIssuer.value.trim()) fd.append('issuer', impIssuer.value.trim())
+      if (impDocumentNo.value.trim()) fd.append('document_no', impDocumentNo.value.trim())
+      if (impPublishedAt.value) fd.append('published_at', impPublishedAt.value)
+      if (impDeadline.value) fd.append('deadline', impDeadline.value)
+      if (impSourceUrl.value.trim()) fd.append('source_url', impSourceUrl.value.trim())
+      res = await policyLibraryApi.importFile(fd)
+    } else {
+      if (!impRawText.value.trim()) {
+        ElMessage.warning('请粘贴官方政策正文文本')
+        importing.value = false
+        return
+      }
+      res = await policyLibraryApi.importText({
+        title: impTitle.value.trim(),
+        source_id: impSourceId.value,
+        region_code: impRegionCode.value,
+        policy_type: impPolicyType.value,
+        raw_text: impRawText.value,
+        industry_codes: impIndustries.value,
+        issuer: impIssuer.value.trim() || null,
+        document_no: impDocumentNo.value.trim() || null,
+        published_at: impPublishedAt.value || null,
+        deadline: impDeadline.value || null,
+        status: impStatus.value,
+        source_url: impSourceUrl.value.trim() || null,
+      })
+    }
+    importOpen.value = false
+    ElMessage.success(`导入成功，已切分 ${res.clause_count} 段原文条款`)
+    await fetchFacets()
+    await fetchList(true)
+  } catch (err) {
+    ElMessage.error(extractError(err, '手动导入失败'))
+  } finally {
+    importing.value = false
+  }
+}
+
+async function openStatusDialog(item: PolicyListItem): Promise<void> {
+  statusTarget.value = item
+  editStatus.value = item.status
+  editRevisionOf.value = item.revision_of
+  editSupersedes.value = item.supersedes
+  editEffectiveTo.value = item.effective_to
+  editDeadline.value = item.deadline
+  statusDialogOpen.value = true
+  try {
+    const res = await policyLibraryApi.list({ page: 1, page_size: 100 })
+    linkCandidates.value = (res.items || []).filter((p) => p.policy_id !== item.policy_id)
+  } catch {
+    linkCandidates.value = []
+  }
+}
+
+async function saveStatus(): Promise<void> {
+  if (!statusTarget.value) return
+  savingStatus.value = true
+  try {
+    await policyLibraryApi.updateStatus(statusTarget.value.policy_id, {
+      status: editStatus.value,
+      revision_of: editRevisionOf.value || null,
+      supersedes: editSupersedes.value || null,
+      effective_to: editEffectiveTo.value || null,
+      deadline: editDeadline.value || null,
+    })
+    statusDialogOpen.value = false
+    ElMessage.success('政策状态与版本链已更新（原文正文未修改）')
+    await fetchList()
+  } catch (err) {
+    ElMessage.error(extractError(err, '更新状态失败'))
+  } finally {
+    savingStatus.value = false
+  }
+}
+
+onMounted(() => {
+  void fetchFacets()
+  void fetchList()
+})
 </script>
 
 <template>
-  <PlaceholderPage
-    title="政策库"
-    subtitle="全局共享的政策、条款与来源台账；仅系统管理员可维护与复核。"
-    stage="C1 起接入"
-    :bullets="[
-      '167 篇政策：131 篇有正文，36 篇标注「正文待补充（仅外链）」',
-      '19,375 条条款坐标：每条引用可回溯到原文 char_start / char_end',
-      '来源台账：14 条来源 + 1 条语料来源，SHA 校验全量通过',
-      '后续采集：优先补充 20–30 条真实北京/国家 2027 或常年受理政策',
-    ]"
-  />
+  <div class="policies-page">
+    <div class="page-head">
+      <div>
+        <h2>政策库与来源治理</h2>
+        <p>全局共享政策目录：支持多维组合检索、版本与附件溯源；仅外链政策显式标注，管理员可手动保底导入并维护状态。</p>
+      </div>
+      <div class="head-actions">
+        <el-button v-if="authStore.isAdmin" @click="router.push({ path: '/admin/settings', query: { tab: 'sources' } })">
+          来源台账治理
+        </el-button>
+        <el-button v-if="authStore.isAdmin" type="primary" @click="openImport">
+          手动导入政策
+        </el-button>
+      </div>
+    </div>
+
+    <div v-if="listData" class="pills-grid">
+      <button
+        type="button"
+        class="pill-card"
+        :class="{ active: !contentStatus && !statusFilter }"
+        @click="clickPill('all')"
+      >
+        <span class="pill-label">全部政策</span>
+        <span class="pill-num">{{ listData.counts.total_all }}</span>
+      </button>
+      <button
+        type="button"
+        class="pill-card ok"
+        :class="{ active: contentStatus === 'full_text' }"
+        @click="clickPill('full_text')"
+      >
+        <span class="pill-label">含原文正文</span>
+        <span class="pill-num">{{ listData.counts.full_text_count }}</span>
+      </button>
+      <button
+        type="button"
+        class="pill-card warn"
+        :class="{ active: contentStatus === 'link_only' }"
+        @click="clickPill('link_only')"
+      >
+        <span class="pill-label">正文待补充（仅外链）</span>
+        <span class="pill-num">{{ listData.counts.link_only_count }}</span>
+      </button>
+      <button
+        type="button"
+        class="pill-card ok"
+        :class="{ active: statusFilter === 'active' }"
+        @click="clickPill('active')"
+      >
+        <span class="pill-label">现行有效</span>
+        <span class="pill-num">{{ listData.counts.active_count }}</span>
+      </button>
+    </div>
+
+    <el-card shadow="never" class="filter-card">
+      <div class="filter-grid">
+        <el-input
+          v-model="keyword"
+          size="small"
+          clearable
+          placeholder="搜标题 / 文号 / 发文机关"
+          @keyup.enter="fetchList(true)"
+          @clear="fetchList(true)"
+        />
+        <el-select v-model="regionCode" size="small" clearable placeholder="全部地区" @change="fetchList(true)">
+          <el-option v-for="r in facets?.regions || []" :key="r.code" :label="r.name" :value="r.code" />
+        </el-select>
+        <el-select v-model="industryCode" size="small" clearable placeholder="全部行业" @change="fetchList(true)">
+          <el-option v-for="i in facets?.industries || []" :key="i.code" :label="i.name" :value="i.code" />
+        </el-select>
+        <el-select v-model="policyType" size="small" clearable placeholder="全部类型" @change="fetchList(true)">
+          <el-option
+            v-for="t in facets?.policy_types || []"
+            :key="t.value"
+            :label="`${t.value} (${t.count})`"
+            :value="t.value"
+          />
+        </el-select>
+        <el-select v-model="statusFilter" size="small" clearable placeholder="全部状态" @change="fetchList(true)">
+          <el-option
+            v-for="s in facets?.statuses || []"
+            :key="s.value"
+            :label="`${STATUS_LABELS[s.value] || s.value} (${s.count})`"
+            :value="s.value"
+          />
+        </el-select>
+        <el-select v-model="contentStatus" size="small" clearable placeholder="正文状态" @change="fetchList(true)">
+          <el-option label="含原文正文" value="full_text" />
+          <el-option label="正文待补充（仅外链）" value="link_only" />
+        </el-select>
+        <el-select v-model="sourceId" size="small" clearable filterable placeholder="全部来源" @change="fetchList(true)">
+          <el-option
+            v-for="s in facets?.sources || []"
+            :key="s.source_id"
+            :label="`${s.source_name} (${s.policy_count})`"
+            :value="s.source_id"
+          />
+        </el-select>
+        <el-select v-model="sortBy" size="small" @change="fetchList(true)">
+          <el-option label="发布时间降序" value="published_desc" />
+          <el-option label="截止日期升序" value="deadline_asc" />
+          <el-option label="最近更新降序" value="updated_desc" />
+        </el-select>
+      </div>
+      <div class="filter-actions">
+        <span class="match-total">共筛选出 <strong>{{ listData?.total ?? 0 }}</strong> 篇政策</span>
+        <div>
+          <el-button size="small" @click="resetFilters">重置</el-button>
+          <el-button size="small" type="primary" :loading="loading" @click="fetchList(true)">筛选</el-button>
+        </div>
+      </div>
+    </el-card>
+
+    <div v-loading="loading" class="list-wrap">
+      <el-empty v-if="!loading && listData && listData.items.length === 0" description="暂无符合筛选条件的政策" />
+
+      <el-card
+        v-for="item in listData?.items || []"
+        :key="item.policy_id"
+        shadow="never"
+        class="policy-card"
+        :class="{ 'is-link-only': item.content_status === 'link_only' }"
+      >
+        <div class="card-top">
+          <div class="card-main">
+            <div class="title-line">
+              <router-link
+                v-if="item.content_status !== 'link_only'"
+                :to="`/policies/${encodeURIComponent(item.policy_id)}`"
+                class="policy-title"
+              >
+                {{ item.title }}
+              </router-link>
+              <span v-else class="policy-title is-static">{{ item.title }}</span>
+
+              <el-tag :type="statusTagType(item.status)" size="small" effect="dark">
+                {{ STATUS_LABELS[item.status] || item.status }}
+              </el-tag>
+              <el-tag v-if="item.content_status === 'link_only'" type="warning" size="small" effect="plain">
+                {{ item.body_status_label || '正文待补充（仅外链）' }}
+              </el-tag>
+              <el-tag v-else type="success" size="small" effect="plain">有原文正文</el-tag>
+            </div>
+
+            <div class="meta-line">
+              <span v-if="item.issuer">发文机关：{{ item.issuer }}</span>
+              <span v-if="item.document_no">文号：{{ item.document_no }}</span>
+              <span v-if="item.region_name">地区：{{ item.region_name }}</span>
+              <span v-if="item.policy_type">类型：{{ item.policy_type }}</span>
+              <span v-if="item.source_name">来源：{{ item.source_name }}</span>
+              <span v-if="item.published_at">发布：{{ item.published_at }}</span>
+              <span v-if="item.deadline">截止：{{ item.deadline }}</span>
+            </div>
+
+            <div v-if="item.industries.length" class="tag-row">
+              <el-tag v-for="ind in item.industries" :key="ind.industry_code" size="small" effect="plain" type="info">
+                {{ ind.industry_name }}
+              </el-tag>
+            </div>
+          </div>
+
+          <div class="card-actions">
+            <el-button size="small" plain @click="openVersions(item)">版本与附件</el-button>
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :loading="claimingId === item.policy_id"
+              @click="handleClaim(item)"
+            >
+              加入台账
+            </el-button>
+            <el-button
+              v-if="authStore.isAdmin"
+              size="small"
+              @click="openStatusDialog(item)"
+            >
+              维护状态/版本
+            </el-button>
+          </div>
+        </div>
+
+        <div class="card-foot">
+          <span v-if="item.content_status === 'link_only'" class="link-only-hint">
+            仅收录官方元数据与外链，不生成自动解读或进入引用校验。
+          </span>
+          <router-link
+            v-else
+            :to="`/policies/${encodeURIComponent(item.policy_id)}`"
+            class="detail-link"
+          >
+            查看详情与解读 →
+          </router-link>
+
+          <a
+            v-if="safeExternalUrl(item.source_url)"
+            :href="safeExternalUrl(item.source_url)!"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="ext-link"
+          >
+            打开官方原文 ↗
+          </a>
+        </div>
+      </el-card>
+    </div>
+
+    <div v-if="listData && listData.total > 0" class="pager-wrap">
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="listData.total"
+        :page-sizes="[10, 20, 50]"
+        layout="total, sizes, prev, pager, next"
+        background
+        @current-change="fetchList()"
+        @size-change="fetchList(true)"
+      />
+    </div>
+
+    <!-- 版本与附件溯源抽屉 -->
+    <el-drawer
+      v-model="versionDrawerOpen"
+      :title="versionsData ? `版本与附件 · ${versionsData.policy.title}` : '版本与附件'"
+      size="540px"
+    >
+      <div v-loading="loadingVersions" class="drawer-body">
+        <template v-if="versionsData">
+          <div class="drawer-section">
+            <h4>官方来源摘要</h4>
+            <div v-if="versionsData.source" class="kv-box">
+              <div>来源名称：<strong>{{ versionsData.source.source_name }}</strong></div>
+              <div>上次检查成功：{{ versionsData.source.last_checked || '未记录' }}</div>
+              <a
+                v-if="safeExternalUrl(versionsData.source.source_url)"
+                :href="safeExternalUrl(versionsData.source.source_url)!"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="ext-link"
+              >
+                访问官方来源门户 ↗
+              </a>
+            </div>
+            <div v-else class="muted-txt">暂无来源关联记录</div>
+          </div>
+
+          <div class="drawer-section">
+            <h4>原始文件与附件（{{ versionsData.files.length }}）</h4>
+            <el-empty v-if="versionsData.files.length === 0" description="暂无落盘文件（仅外链政策）" />
+            <div v-for="(f, idx) in versionsData.files" :key="idx" class="file-card">
+              <div class="file-top">
+                <el-tag size="small" effect="plain">{{ f.role === 'body' ? '正文文件' : '附件材料' }}</el-tag>
+                <el-tag size="small" :type="f.parse_status === 'parsed' ? 'success' : 'warning'" effect="light">
+                  {{ f.parse_status === 'parsed' ? '已解析' : f.parse_status || '待处理' }}
+                </el-tag>
+                <span class="muted-txt">{{ formatBytes(f.byte_size) }}</span>
+              </div>
+              <div v-if="f.sha256" class="sha-txt">校验摘要：{{ f.sha256.slice(0, 16) }}…</div>
+            </div>
+          </div>
+
+          <div class="drawer-section">
+            <h4>关联版本关系</h4>
+            <el-empty v-if="versionsData.related_versions.length === 0" description="库内暂无关联的新旧修订或替代版本" />
+            <div v-for="rel in versionsData.related_versions" :key="rel.policy_id" class="rel-card">
+              <div class="rel-head">
+                <el-tag size="small" type="info" effect="plain">{{ RELATION_LABELS[rel.relation] || rel.relation }}</el-tag>
+                <el-tag size="small" :type="statusTagType(rel.status)" effect="light">
+                  {{ STATUS_LABELS[rel.status] || rel.status }}
+                </el-tag>
+              </div>
+              <div class="rel-title">{{ rel.title }}</div>
+              <el-button
+                size="small"
+                link
+                type="primary"
+                @click="openDiff(versionsData.policy.policy_id, rel.policy_id, versionsData.policy.title)"
+              >
+                对比条款差异 →
+              </el-button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </el-drawer>
+
+    <!-- 手动保底导入弹窗（仅 admin） -->
+    <el-dialog v-model="importOpen" title="手动保底导入官方政策" width="600px" destroy-on-close>
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        class="dialog-alert"
+        title="仅支持 .html / .htm / .txt / .docx 上传（≤10 MB）或直接粘贴正文；不支持 PDF 与扫描件 OCR，按字节 SHA256 严格去重。"
+      />
+      <el-form label-width="100px">
+        <el-form-item label="导入方式">
+          <el-radio-group v-model="importMode" size="small">
+            <el-radio-button value="file">上传文件</el-radio-button>
+            <el-radio-button value="text">粘贴正文</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+
+        <el-form-item v-if="importMode === 'file'" label="官方文件" required>
+          <input
+            ref="fileInputRef"
+            type="file"
+            accept=".html,.htm,.txt,.docx"
+            @change="handleFileChange"
+          />
+          <div v-if="importFile" class="muted-txt" style="margin-left: 8px">
+            已选：{{ importFile.name }}（{{ formatBytes(importFile.size) }}）
+          </div>
+        </el-form-item>
+
+        <el-form-item v-else label="政策正文" required>
+          <el-input
+            v-model="impRawText"
+            type="textarea"
+            :rows="5"
+            placeholder="粘贴来自官方门户的完整正文（至少 20 字）"
+          />
+        </el-form-item>
+
+        <el-form-item label="政策标题" required>
+          <el-input v-model="impTitle" placeholder="填写官方完整标题" />
+        </el-form-item>
+        <el-form-item label="官方来源" required>
+          <el-select v-model="impSourceId" filterable style="width: 100%" placeholder="选择已登记的启用来源">
+            <el-option v-for="s in activeSources" :key="s.source_id" :label="s.source_name" :value="s.source_id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="地区" required>
+          <el-select v-model="impRegionCode" filterable style="width: 100%">
+            <el-option v-for="r in facets?.regions || []" :key="r.code" :label="r.name" :value="r.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="政策类型" required>
+          <el-select v-model="impPolicyType" style="width: 100%">
+            <el-option v-for="pt in facets?.allowed_policy_types || []" :key="pt" :label="pt" :value="pt" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="关联行业">
+          <el-select v-model="impIndustries" multiple filterable clearable style="width: 100%" placeholder="可选">
+            <el-option v-for="i in facets?.industries || []" :key="i.code" :label="i.name" :value="i.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="发文机关">
+          <el-input v-model="impIssuer" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="文号">
+          <el-input v-model="impDocumentNo" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="官方网址">
+          <el-input v-model="impSourceUrl" placeholder="可选，须为 .gov.cn 等官方域名" />
+        </el-form-item>
+        <el-form-item label="发布/截止日">
+          <div class="date-pair">
+            <el-date-picker v-model="impPublishedAt" type="date" value-format="YYYY-MM-DD" placeholder="发布日期" />
+            <el-date-picker v-model="impDeadline" type="date" value-format="YYYY-MM-DD" placeholder="截止日期" />
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="importOpen = false">取消</el-button>
+        <el-button type="primary" :loading="importing" @click="submitImport">确认导入</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 维护状态与版本链弹窗（仅 admin） -->
+    <el-dialog v-model="statusDialogOpen" title="维护政策状态与版本链" width="520px" destroy-on-close>
+      <el-alert
+        type="warning"
+        :closable="false"
+        show-icon
+        class="dialog-alert"
+        title="仅允许维护四态、截止日与版本关联；严禁修改正文内容或切换仅外链限制。"
+      />
+      <el-form label-width="100px">
+        <el-form-item label="政策状态">
+          <el-select v-model="editStatus" style="width: 100%">
+            <el-option v-for="(label, val) in STATUS_LABELS" :key="val" :label="label" :value="val" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="修订自">
+          <el-select v-model="editRevisionOf" clearable filterable style="width: 100%" placeholder="可选：关联旧版政策">
+            <el-option v-for="p in linkCandidates" :key="p.policy_id" :label="p.title" :value="p.policy_id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="替代政策">
+          <el-select v-model="editSupersedes" clearable filterable style="width: 100%" placeholder="可选：关联被替代政策">
+            <el-option v-for="p in linkCandidates" :key="p.policy_id" :label="p.title" :value="p.policy_id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="失效日期">
+          <el-date-picker v-model="editEffectiveTo" type="date" value-format="YYYY-MM-DD" clearable style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="截止日期">
+          <el-date-picker v-model="editDeadline" type="date" value-format="YYYY-MM-DD" clearable style="width: 100%" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="statusDialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="savingStatus" @click="saveStatus">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <ClauseDiffDrawer
+      v-model="diffOpen"
+      :policy-id="diffPolicyId"
+      :compare-to="diffCompareTo"
+      :policy-title="diffPolicyTitle"
+    />
+  </div>
 </template>
+
+<style scoped>
+.policies-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.page-head h2 {
+  margin: 0;
+  font-size: 20px;
+  color: var(--navy);
+}
+
+.page-head p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--mut);
+}
+
+.head-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pills-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pill-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.pill-card.active {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.pill-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--txt-sec);
+}
+
+.pill-num {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--navy);
+}
+
+.pill-card.ok .pill-num {
+  color: var(--green);
+}
+
+.pill-card.warn .pill-num {
+  color: #d97706;
+}
+
+.filter-card {
+  border-radius: 12px;
+}
+
+.filter-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.filter-actions {
+  margin-top: 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.match-total {
+  font-size: 12.5px;
+  color: var(--mut);
+}
+
+.list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 120px;
+}
+
+.policy-card {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+
+.policy-card.is-link-only {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.card-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.card-main {
+  flex: 1;
+  min-width: 260px;
+}
+
+.title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.policy-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--navy);
+  text-decoration: none;
+}
+
+.policy-title:hover:not(.is-static) {
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+.meta-line {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--mut);
+}
+
+.tag-row {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.card-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.card-foot {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.detail-link,
+.ext-link {
+  font-size: 12.5px;
+  color: var(--blue);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.detail-link:hover,
+.ext-link:hover {
+  text-decoration: underline;
+}
+
+.link-only-hint,
+.muted-txt,
+.sha-txt {
+  font-size: 12px;
+  color: var(--mut);
+}
+
+.pager-wrap {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.drawer-section h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--navy);
+}
+
+.kv-box,
+.file-card,
+.rel-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  margin-bottom: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.file-top,
+.rel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.rel-title {
+  font-weight: 600;
+  color: var(--navy);
+  margin-bottom: 4px;
+}
+
+.dialog-alert {
+  margin-bottom: 12px;
+  border-radius: 8px;
+}
+
+.date-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+@media (max-width: 1000px) {
+  .pills-grid,
+  .filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>
