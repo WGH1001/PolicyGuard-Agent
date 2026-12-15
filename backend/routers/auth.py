@@ -19,6 +19,12 @@ from sqlalchemy import func
 from backend import auth as auth_mod
 from backend import throttle as throttle_mod
 from backend.models import PlatformSetting, Tenant, User
+from backend.services.dictionaries import (
+    load_dictionary_label_map,
+    validate_user_group_codes,
+)
+from backend.services.enterprise import EnterpriseServiceError
+from backend.services.notifications import create_notification_bg
 from core.platform_security import (
     check_and_record_captcha_rate,
     extract_client_ip,
@@ -102,7 +108,14 @@ def _tenant_to_out(t: Tenant, user_count: int = 0) -> TenantOut:
     )
 
 
-def _user_to_admin_out(u: User, tenant_names: dict[int, str]) -> AdminUserOut:
+def _user_to_admin_out(
+    u: User,
+    tenant_names: dict[int, str],
+    dict_labels: Optional[dict[tuple[int, str, str], str]] = None,
+) -> AdminUserOut:
+    dept_code = getattr(u, 'department_code', None) or None
+    pos_code = getattr(u, 'position_code', None) or None
+    lbl_map = dict_labels or {}
     return AdminUserOut(
         id=u.id,
         username=u.username,
@@ -110,6 +123,10 @@ def _user_to_admin_out(u: User, tenant_names: dict[int, str]) -> AdminUserOut:
         role=u.role,
         tenant_id=u.tenant_id,
         tenant_name=tenant_names.get(u.tenant_id, ''),
+        department_code=dept_code,
+        department_label=(lbl_map.get((int(u.tenant_id), 'department', dept_code)) if dept_code else None),
+        position_code=pos_code,
+        position_label=(lbl_map.get((int(u.tenant_id), 'position', pos_code)) if pos_code else None),
         is_active=bool(getattr(u, 'is_active', True)),
         last_login_at=u.last_login_at.isoformat() if getattr(u, 'last_login_at', None) else None,
         created_at=u.created_at.isoformat() if getattr(u, 'created_at', None) else None,
@@ -546,6 +563,16 @@ def create_auth_router(session_factory) -> APIRouter:
             action='change_password',
             target=f'user:{u_name}',
         )
+        create_notification_bg(
+            session_factory,
+            tenant_id=int(u_tenant_id),
+            recipient_user_id=int(u_id),
+            category='permission',
+            title='登录密码已修改',
+            content='您的账号登录密码已成功更新，如非本人操作请立即联系系统管理员处理。',
+            related_type='security',
+            link_path='/change-password',
+        )
         return {
             'status': 'ok',
             'username': u_name,
@@ -753,20 +780,27 @@ def create_auth_router(session_factory) -> APIRouter:
     def list_users(
         tenant_id: Optional[int] = None,
         role: Optional[str] = None,
+        department_code: Optional[str] = None,
+        position_code: Optional[str] = None,
         include_inactive: bool = True,
         keyword: Optional[str] = None,
         user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
     ):
-        """[Admin] 查询平台员工账号列表（支持按部门/角色/状态/关键字过滤）。"""
+        """[Admin] 查询平台员工账号列表（支持按部门/角色/分组字典/状态/关键字过滤）。"""
         auth_mod.require_admin(user_payload)
         session = session_factory()
         try:
             tenant_names = {t.id: t.name for t in session.query(Tenant).all()}
+            dict_labels = load_dictionary_label_map(session, set(tenant_names.keys()))
             query = session.query(User)
             if tenant_id is not None:
                 query = query.filter(User.tenant_id == tenant_id)
             if role is not None and role.strip():
                 query = query.filter(User.role == role.strip())
+            if department_code is not None and department_code.strip():
+                query = query.filter(User.department_code == department_code.strip())
+            if position_code is not None and position_code.strip():
+                query = query.filter(User.position_code == position_code.strip())
             if not include_inactive:
                 query = query.filter(User.is_active.is_(True))
             users = query.order_by(User.id.asc()).all()
@@ -778,7 +812,7 @@ def create_auth_router(session_factory) -> APIRouter:
                     hay = f"{u.username} {u.display_name or ''} {tname}".lower()
                     if kw not in hay:
                         continue
-                out_list.append(_user_to_admin_out(u, tenant_names))
+                out_list.append(_user_to_admin_out(u, tenant_names, dict_labels))
             return out_list
         finally:
             session.close()
@@ -808,6 +842,18 @@ def create_auth_router(session_factory) -> APIRouter:
                 raise HTTPException(status_code=409, detail=f'用户名「{username}」已存在')
 
             password = _validate_password(body.password, policy)
+            try:
+                dept_code, pos_code = validate_user_group_codes(
+                    session,
+                    int(tenant.id),
+                    department_code=body.department_code,
+                    position_code=body.position_code,
+                )
+            except EnterpriseServiceError as exc:
+                raise HTTPException(
+                    status_code=exc.status_code,
+                    detail={'code': exc.code, 'message': exc.message},
+                ) from exc
 
             now = datetime.now()
             user = User(
@@ -815,6 +861,8 @@ def create_auth_router(session_factory) -> APIRouter:
                 display_name=display_name,
                 role=role,
                 tenant_id=tenant.id,
+                department_code=dept_code,
+                position_code=pos_code,
                 password_hash=auth_mod.hash_password(password),
                 is_active=True,
                 token_version=1,
@@ -824,7 +872,8 @@ def create_auth_router(session_factory) -> APIRouter:
             session.add(user)
             session.commit()
             session.refresh(user)
-            out = _user_to_admin_out(user, {tenant.id: tenant.name})
+            dict_labels = load_dictionary_label_map(session, {int(tenant.id)})
+            out = _user_to_admin_out(user, {tenant.id: tenant.name}, dict_labels)
         except HTTPException:
             session.rollback()
             raise
@@ -907,6 +956,30 @@ def create_auth_router(session_factory) -> APIRouter:
                     detail='不能禁用自己或降级/更改自己的管理员角色',
                 )
 
+            dept_in_set = 'department_code' in body.model_fields_set
+            pos_in_set = 'position_code' in body.model_fields_set
+            if dept_in_set or pos_in_set or (new_tenant_id != old_tenant_id):
+                cand_dept = body.department_code if dept_in_set else (
+                    None if new_tenant_id != old_tenant_id else getattr(target_user, 'department_code', None)
+                )
+                cand_pos = body.position_code if pos_in_set else (
+                    None if new_tenant_id != old_tenant_id else getattr(target_user, 'position_code', None)
+                )
+                try:
+                    new_dept_code, new_pos_code = validate_user_group_codes(
+                        session,
+                        int(new_tenant_id),
+                        department_code=cand_dept,
+                        position_code=cand_pos,
+                    )
+                except EnterpriseServiceError as exc:
+                    raise HTTPException(
+                        status_code=exc.status_code,
+                        detail={'code': exc.code, 'message': exc.message},
+                    ) from exc
+                target_user.department_code = new_dept_code
+                target_user.position_code = new_pos_code
+
             if body.display_name is not None:
                 cleaned = body.display_name.strip()
                 target_user.display_name = cleaned or target_user.username
@@ -915,13 +988,15 @@ def create_auth_router(session_factory) -> APIRouter:
             target_user.is_active = new_active
             target_user.updated_at = datetime.now()
 
-            if (new_active != old_active) or (new_role != old_role) or (new_tenant_id != old_tenant_id):
+            perm_changed = (new_active != old_active) or (new_role != old_role) or (new_tenant_id != old_tenant_id)
+            if perm_changed:
                 target_user.token_version = int(getattr(target_user, 'token_version', 1) or 1) + 1
 
             session.commit()
             session.refresh(target_user)
             tenant_names = {t.id: t.name for t in session.query(Tenant).all()}
-            out = _user_to_admin_out(target_user, tenant_names)
+            dict_labels = load_dictionary_label_map(session, set(tenant_names.keys()))
+            out = _user_to_admin_out(target_user, tenant_names, dict_labels)
         except HTTPException:
             session.rollback()
             raise
@@ -940,6 +1015,24 @@ def create_auth_router(session_factory) -> APIRouter:
             target=f'user:{out.username}',
             detail=f'role={out.role}, tenant_id={out.tenant_id}, is_active={out.is_active}',
         )
+        if perm_changed:
+            change_parts = []
+            if new_role != old_role:
+                change_parts.append(f'角色变更为 {new_role}')
+            if new_tenant_id != old_tenant_id:
+                change_parts.append('所属租户已调整')
+            if new_active != old_active:
+                change_parts.append('账号已启用' if new_active else '账号已停用')
+            create_notification_bg(
+                session_factory,
+                tenant_id=int(out.tenant_id),
+                recipient_user_id=int(out.id),
+                category='permission',
+                title='账号权限或状态已变更',
+                content=f'系统管理员已更新您的账号：{"；".join(change_parts)}。如非预期请及时联系管理员。',
+                related_type='user',
+                link_path='/overview',
+            )
         return out
 
     @router.post('/users/{user_id}/reset-password')
@@ -962,6 +1055,8 @@ def create_auth_router(session_factory) -> APIRouter:
             target_user.token_version = int(getattr(target_user, 'token_version', 1) or 1) + 1
             target_user.updated_at = datetime.now()
             target_uname = target_user.username
+            target_uid = int(target_user.id)
+            target_tid = int(target_user.tenant_id)
             session.commit()
         except HTTPException:
             session.rollback()
@@ -980,6 +1075,16 @@ def create_auth_router(session_factory) -> APIRouter:
             tenant_id=admin.get('tenant_id'),
             action='admin_reset_password',
             target=f'user:{target_uname}',
+        )
+        create_notification_bg(
+            session_factory,
+            tenant_id=target_tid,
+            recipient_user_id=target_uid,
+            category='permission',
+            title='登录密码已被管理员重置',
+            content='系统管理员已重置您的账号登录密码，请使用新密码重新登录并及时修改。',
+            related_type='security',
+            link_path='/change-password',
         )
         return {'ok': True, 'message': f'已重置账号「{target_uname}」的登录密码'}
 

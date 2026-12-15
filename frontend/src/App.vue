@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Aim,
+  Bell,
   Calendar,
   ChatDotRound,
   Collection,
@@ -18,8 +19,10 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useBrandingStore } from '@/stores/branding'
+import { useNotificationStore } from '@/stores/notifications'
 import { useProfileStore } from '@/stores/profile'
 import ModelConfigForm from '@/components/ModelConfigForm.vue'
+import NotificationDrawer from '@/components/NotificationDrawer.vue'
 import type { BrandTheme } from '@/api/types'
 
 const route = useRoute()
@@ -27,7 +30,15 @@ const router = useRouter()
 const authStore = useAuthStore()
 const appStore = useAppStore()
 const brandingStore = useBrandingStore()
+const notificationStore = useNotificationStore()
 const profileStore = useProfileStore()
+const globalSearchText = ref<string>('')
+
+function handleGlobalSearch(): void {
+  const q = globalSearchText.value.trim()
+  if (!q) return
+  void router.push({ path: '/search', query: { q } })
+}
 
 const isStandalonePage = computed(
   () => route.path === '/login' || Boolean(route.meta.public),
@@ -110,6 +121,7 @@ watch(
       void authStore.refreshMe()
       void authStore.fetchTenants()
       void profileStore.fetchActive()
+      void notificationStore.refreshUnreadCount()
     }
   },
 )
@@ -121,6 +133,7 @@ onMounted(() => {
     void authStore.refreshMe()
     void authStore.fetchTenants()
     void profileStore.fetchActive()
+    void notificationStore.refreshUnreadCount()
   }
 })
 </script>
@@ -180,7 +193,30 @@ onMounted(() => {
         <span class="env-badge">{{ appStore.envBadge }}</span>
       </div>
 
+      <div class="header-search" v-if="!isEmbedMode">
+        <el-input
+          v-model="globalSearchText"
+          size="small"
+          placeholder="搜索政策 / 台账 / 问答 / 企业…"
+          clearable
+          :prefix-icon="Search"
+          @keyup.enter="handleGlobalSearch"
+        />
+      </div>
+
       <div class="header-spacer"></div>
+
+      <button
+        type="button"
+        class="notif-bell-btn"
+        title="消息通知中心"
+        @click="notificationStore.openDrawer()"
+      >
+        <el-icon><Bell /></el-icon>
+        <span v-if="notificationStore.unreadCount > 0" class="notif-badge">
+          {{ notificationStore.unreadCount > 99 ? '99+' : notificationStore.unreadCount }}
+        </span>
+      </button>
 
       <button
         type="button"
@@ -321,6 +357,8 @@ onMounted(() => {
     >
       <ModelConfigForm @saved="modelConfigDialogVisible = false" />
     </el-dialog>
+
+    <NotificationDrawer />
   </div>
 </template>
 
@@ -398,6 +436,55 @@ onMounted(() => {
 
 .header-spacer {
   flex: 1;
+}
+
+.header-search {
+  width: 240px;
+  max-width: 26vw;
+  margin-left: 8px;
+}
+
+.notif-bell-btn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--txt-sec);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.notif-bell-btn:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.notif-badge {
+  position: absolute;
+  top: -5px;
+  right: -6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--red);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+@media (max-width: 1120px) {
+  .header-search {
+    width: 160px;
+  }
 }
 
 .active-profile-pill {

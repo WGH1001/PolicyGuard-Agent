@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { authApi } from '@/api'
 import type { LoginExtraPayload, TenantOption, UserInfo, UserRole } from '@/api/types'
+import { useNotificationStore } from '@/stores/notifications'
 
 export type { TenantOption }
 
@@ -271,6 +272,7 @@ export const useAuthStore = defineStore('auth', () => {
     tenantName.value = '策衡演示租户'
     tenantsList.value = [...TENANT_OPTIONS]
     localStorage.removeItem(STORAGE_KEY)
+    useNotificationStore().reset()
   }
 
   return {

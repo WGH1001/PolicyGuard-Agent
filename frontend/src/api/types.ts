@@ -76,6 +76,10 @@ export interface AdminUserOut {
   role: UserRole
   tenant_id: number
   tenant_name: string
+  department_code?: string | null
+  department_label?: string | null
+  position_code?: string | null
+  position_label?: string | null
   is_active: boolean
   last_login_at?: string | null
   created_at?: string | null
@@ -87,12 +91,16 @@ export interface AdminUserCreatePayload {
   password: string
   role: UserRole
   tenant_id: number
+  department_code?: string | null
+  position_code?: string | null
 }
 
 export interface AdminUserUpdatePayload {
   display_name?: string
   role?: UserRole
   tenant_id?: number
+  department_code?: string | null
+  position_code?: string | null
   is_active?: boolean
 }
 
@@ -1263,4 +1271,94 @@ export interface SecurityPolicyUpdatePayload {
   password_require_special: boolean
   login_captcha_required: boolean | null
   login_agreement_required: boolean | null
+}
+
+// ── C8.5b: 多类型通知中心、字典管理与全站联合检索 ────────────────────────────
+
+export type NotificationCategory = 'task_progress' | 'permission' | 'review' | 'other'
+
+export interface NotificationItem {
+  notification_id: string
+  category: NotificationCategory
+  title: string
+  content: string
+  related_type: string | null
+  link_path: string | null
+  is_read: boolean
+  read_at: string | null
+  created_at: string | null
+}
+
+export interface NotificationListResponse {
+  unread_count: number
+  category_counts: Record<string, number>
+  total: number
+  items: NotificationItem[]
+}
+
+export type DictionaryType = 'feature_category' | 'department' | 'position'
+
+export interface DictionarySummary {
+  regions: number
+  industries: number
+  policy_types: number
+  application_windows: number
+}
+
+export interface DictionaryItem {
+  dict_id: string
+  dict_type: DictionaryType
+  dict_type_label: string
+  code: string
+  label: string
+  description: string | null
+  sort_order: number
+  enabled: boolean
+  created_by: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface DictionaryCreatePayload {
+  dict_type: DictionaryType
+  code: string
+  label: string
+  description?: string | null
+  sort_order?: number
+}
+
+export interface DictionaryUpdatePayload {
+  label?: string
+  description?: string | null
+  sort_order?: number
+  enabled?: boolean
+}
+
+export type SearchCategory = 'all' | 'policy' | 'watchlist' | 'qa' | 'enterprise'
+export type SearchSortBy = 'relevance' | 'time_desc' | 'time_asc'
+
+export interface SearchItem {
+  category: 'policy' | 'watchlist' | 'qa' | 'enterprise'
+  category_label: string
+  title: string
+  snippet: string
+  matched_field: string
+  status: string
+  status_label: string
+  body_status_label: string | null
+  region_name: string | null
+  date_label: string | null
+  link_path: string
+  relevance_score: number
+  tags: string[]
+}
+
+export interface SearchResponse {
+  query: string
+  category: SearchCategory
+  sort_by: SearchSortBy
+  counts: Record<SearchCategory, number>
+  total: number
+  items: SearchItem[]
+  empty_hint: string | null
 }

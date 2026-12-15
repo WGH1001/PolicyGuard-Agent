@@ -2,8 +2,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, Refresh, Search, UserFilled } from '@element-plus/icons-vue'
-import { authApi } from '@/api'
-import type { AdminUserOut, TenantOut, UserRole } from '@/api/types'
+import { authApi, dictionaryApi } from '@/api'
+import type { AdminUserOut, DictionaryItem, TenantOut, UserRole } from '@/api/types'
 import { getRoleLabel, useAuthStore } from '@/stores/auth'
 import { useBrandingStore, validatePasswordLocal } from '@/stores/branding'
 
@@ -83,8 +83,12 @@ const usersLoading = ref(false)
 const users = ref<AdminUserOut[]>([])
 const filterTenantId = ref<number | undefined>(undefined)
 const filterRole = ref<string>('')
+const filterDeptCode = ref<string>('')
+const filterPosCode = ref<string>('')
 const includeInactive = ref(true)
 const searchKeyword = ref('')
+const deptDictOptions = ref<DictionaryItem[]>([])
+const posDictOptions = ref<DictionaryItem[]>([])
 
 const createUserVisible = ref(false)
 const creatingUser = ref(false)
@@ -94,12 +98,16 @@ const createUserForm = reactive<{
   password: string
   role: UserRole
   tenant_id: number | undefined
+  department_code: string
+  position_code: string
 }>({
   username: '',
   display_name: '',
   password: '',
   role: 'reader',
   tenant_id: undefined,
+  department_code: '',
+  position_code: '',
 })
 
 const editUserVisible = ref(false)
@@ -110,11 +118,15 @@ const editUserForm = reactive<{
   display_name: string
   role: UserRole
   tenant_id: number | undefined
+  department_code: string
+  position_code: string
 }>({
   username: '',
   display_name: '',
   role: 'reader',
   tenant_id: undefined,
+  department_code: '',
+  position_code: '',
 })
 
 const resetPwdVisible = ref(false)
@@ -151,6 +163,8 @@ async function loadUsers(): Promise<void> {
     users.value = await authApi.listUsers({
       tenant_id: filterTenantId.value,
       role: filterRole.value || undefined,
+      department_code: filterDeptCode.value || undefined,
+      position_code: filterPosCode.value || undefined,
       include_inactive: includeInactive.value,
       keyword: searchKeyword.value.trim() || undefined,
     })
@@ -163,8 +177,22 @@ async function loadUsers(): Promise<void> {
   }
 }
 
+async function loadGroupDicts(): Promise<void> {
+  try {
+    const [depts, positions] = await Promise.all([
+      dictionaryApi.list({ dict_type: 'department', include_disabled: false }),
+      dictionaryApi.list({ dict_type: 'position', include_disabled: false }),
+    ])
+    deptDictOptions.value = depts || []
+    posDictOptions.value = positions || []
+  } catch {
+    deptDictOptions.value = []
+    posDictOptions.value = []
+  }
+}
+
 async function loadAll(): Promise<void> {
-  await Promise.all([loadTenants(), loadUsers()])
+  await Promise.all([loadTenants(), loadUsers(), loadGroupDicts()])
 }
 
 // ── 部门 CRUD 操作 ──────────────────────────────────────────────────────
@@ -270,6 +298,9 @@ function openCreateUserDialog(): void {
   createUserForm.password = ''
   createUserForm.role = 'reader'
   createUserForm.tenant_id = activeTenants.value[0]?.id ?? authStore.tenantId
+  createUserForm.department_code = ''
+  createUserForm.position_code = ''
+  void loadGroupDicts()
   createUserVisible.value = true
 }
 
@@ -296,6 +327,8 @@ async function submitCreateUser(): Promise<void> {
       password: createUserForm.password,
       role: createUserForm.role,
       tenant_id: createUserForm.tenant_id,
+      department_code: createUserForm.department_code || null,
+      position_code: createUserForm.position_code || null,
     })
     ElMessage.success(`已创建账号「${created.username}」（所属：${created.tenant_name}）`)
     createUserVisible.value = false
@@ -315,6 +348,9 @@ function openEditUserDialog(row: AdminUserOut): void {
   editUserForm.display_name = row.display_name || row.username
   editUserForm.role = row.role
   editUserForm.tenant_id = row.tenant_id
+  editUserForm.department_code = row.department_code || ''
+  editUserForm.position_code = row.position_code || ''
+  void loadGroupDicts()
   editUserVisible.value = true
 }
 
@@ -335,6 +371,8 @@ async function submitEditUser(): Promise<void> {
       display_name: editUserForm.display_name.trim() || target.username,
       role: editUserForm.role,
       tenant_id: editUserForm.tenant_id,
+      department_code: editUserForm.department_code || null,
+      position_code: editUserForm.position_code || null,
     })
     editUserVisible.value = false
     if (editingSelf && (roleChanged || tenantChanged)) {
@@ -567,6 +605,28 @@ onMounted(() => {
           <el-option label="系统管理员" value="admin" />
         </el-select>
 
+        <el-select
+          v-if="deptDictOptions.length > 0"
+          v-model="filterDeptCode"
+          clearable
+          placeholder="全部部门分组"
+          style="width: 150px"
+          @change="loadUsers"
+        >
+          <el-option v-for="d in deptDictOptions" :key="d.code" :label="d.label" :value="d.code" />
+        </el-select>
+
+        <el-select
+          v-if="posDictOptions.length > 0"
+          v-model="filterPosCode"
+          clearable
+          placeholder="全部职位分组"
+          style="width: 150px"
+          @change="loadUsers"
+        >
+          <el-option v-for="p in posDictOptions" :key="p.code" :label="p.label" :value="p.code" />
+        </el-select>
+
         <el-input
           v-model="searchKeyword"
           clearable
@@ -612,6 +672,14 @@ onMounted(() => {
         <el-table-column label="所属部门 / 业务线" min-width="135" show-overflow-tooltip>
           <template #default="{ row }">
             {{ row.tenant_name || authStore.getTenantName(row.tenant_id) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="部门分组 / 职位" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.department_label || row.position_label">
+              {{ row.department_label || '—' }} / {{ row.position_label || '—' }}
+            </span>
+            <span v-else style="color: var(--mut)">未绑定</span>
           </template>
         </el-table-column>
         <el-table-column label="角色权限" width="145" align="center">
@@ -734,6 +802,16 @@ onMounted(() => {
             <el-option label="系统管理员（全局政策库/账号/审计统筹）" value="admin" />
           </el-select>
         </el-form-item>
+        <el-form-item label="部门分组">
+          <el-select v-model="createUserForm.department_code" clearable placeholder="选填" style="width: 100%">
+            <el-option v-for="d in deptDictOptions" :key="d.code" :label="d.label" :value="d.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="职位分组">
+          <el-select v-model="createUserForm.position_code" clearable placeholder="选填" style="width: 100%">
+            <el-option v-for="p in posDictOptions" :key="p.code" :label="p.label" :value="p.code" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="初始密码" required>
           <el-input
             v-model="createUserForm.password"
@@ -777,6 +855,16 @@ onMounted(() => {
             <el-option label="普通用户（查看与申报辅助）" value="reader" />
             <el-option label="审核用户（维护政策库与复核）" value="reviewer" />
             <el-option label="系统管理员（全局统筹管理）" value="admin" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="部门分组">
+          <el-select v-model="editUserForm.department_code" clearable placeholder="选填" style="width: 100%">
+            <el-option v-for="d in deptDictOptions" :key="d.code" :label="d.label" :value="d.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="职位分组">
+          <el-select v-model="editUserForm.position_code" clearable placeholder="选填" style="width: 100%">
+            <el-option v-for="p in posDictOptions" :key="p.code" :label="p.label" :value="p.code" />
           </el-select>
         </el-form-item>
       </el-form>

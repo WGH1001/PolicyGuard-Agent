@@ -6,6 +6,7 @@ import AuditLogView from '@/views/AuditLogView.vue'
 import ModelConfigForm from '@/components/ModelConfigForm.vue'
 import SourcesPanel from '@/components/SourcesPanel.vue'
 import BrandingThemePanel from '@/components/BrandingThemePanel.vue'
+import DictionaryPanel from '@/components/DictionaryPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -23,12 +24,6 @@ onMounted(() => {
 function handleTabChange(name: string | number): void {
   void router.replace({ path: '/admin/settings', query: { tab: String(name) } })
 }
-
-const dictionaryRows = [
-  { name: '地区字典', count: '6 项', note: '辽宁及演示地区' },
-  { name: '行业字典', count: '8 项', note: '与政策行业映射 32 条' },
-  { name: '申报窗口', count: '7 项', note: '常年 / 分批 / 截止日期' },
-]
 </script>
 
 <template>
@@ -64,12 +59,7 @@ const dictionaryRows = [
         </el-tab-pane>
 
         <el-tab-pane label="字典" name="dictionaries">
-          <el-table :data="dictionaryRows" size="small" border>
-            <el-table-column prop="name" label="字典" width="160" />
-            <el-table-column prop="count" label="数量" width="120" />
-            <el-table-column prop="note" label="说明" />
-          </el-table>
-          <div class="tab-note">功能/用户分组字典与全站搜索筛选排序在 C8.5 统一补齐。</div>
+          <DictionaryPanel />
         </el-tab-pane>
       </el-tabs>
     </el-card>

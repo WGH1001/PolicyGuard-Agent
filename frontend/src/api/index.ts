@@ -15,6 +15,10 @@ import type {
   CaptchaResponse,
   ChangePasswordRequest,
   ChangePasswordResponse,
+  DictionaryCreatePayload,
+  DictionaryItem,
+  DictionarySummary,
+  DictionaryUpdatePayload,
   EnterpriseCreatePayload,
   EnterpriseFacets,
   EnterpriseItem,
@@ -29,6 +33,8 @@ import type {
   MatchResponse,
   MatchSummaryResponse,
   MeResponse,
+  NotificationItem,
+  NotificationListResponse,
   PlatformBranding,
   PlatformBrandingUpdatePayload,
   PolicyDetailResponse,
@@ -51,6 +57,7 @@ import type {
   ReviewDecisionResponse,
   ReviewListResponse,
   ReviewTaskDetail,
+  SearchResponse,
   SecurityPolicy,
   SecurityPolicyUpdatePayload,
   SelfCheckResponse,
@@ -110,6 +117,8 @@ export const authApi = {
   listUsers(params?: {
     tenant_id?: number
     role?: string
+    department_code?: string
+    position_code?: string
     include_inactive?: boolean
     keyword?: string
   }): Promise<AdminUserOut[]> {
@@ -215,6 +224,57 @@ export const platformApi = {
   },
   updateSecurityPolicy(payload: SecurityPolicyUpdatePayload): Promise<SecurityPolicy> {
     return put<SecurityPolicy>('/platform/security-policy', payload)
+  },
+}
+
+export const notificationApi = {
+  list(params?: {
+    category?: string
+    unread_only?: boolean
+    page?: number
+    page_size?: number
+  }): Promise<NotificationListResponse> {
+    return get<NotificationListResponse>('/notifications', { params })
+  },
+  markRead(notificationId: string): Promise<NotificationItem> {
+    return post<NotificationItem>(`/notifications/${encodeURIComponent(notificationId)}/read`)
+  },
+  markAllRead(category?: string): Promise<{ updated: number; unread_count: number }> {
+    return post<{ updated: number; unread_count: number }>(
+      '/notifications/read-all',
+      category ? { category } : {},
+    )
+  },
+}
+
+export const dictionaryApi = {
+  summary(): Promise<DictionarySummary> {
+    return get<DictionarySummary>('/dictionaries/summary')
+  },
+  list(params?: { dict_type?: string; include_disabled?: boolean }): Promise<DictionaryItem[]> {
+    return get<DictionaryItem[]>('/dictionaries', { params })
+  },
+  create(payload: DictionaryCreatePayload): Promise<DictionaryItem> {
+    return post<DictionaryItem>('/dictionaries', payload)
+  },
+  update(dictId: string, payload: DictionaryUpdatePayload): Promise<DictionaryItem> {
+    return put<DictionaryItem>(`/dictionaries/${encodeURIComponent(dictId)}`, payload)
+  },
+  toggle(dictId: string): Promise<DictionaryItem> {
+    return post<DictionaryItem>(`/dictionaries/${encodeURIComponent(dictId)}/toggle`)
+  },
+}
+
+export const searchApi = {
+  search(params: {
+    q: string
+    category?: string
+    policy_status?: string
+    sort_by?: string
+    page?: number
+    page_size?: number
+  }): Promise<SearchResponse> {
+    return get<SearchResponse>('/search', { params })
   },
 }
 

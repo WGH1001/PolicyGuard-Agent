@@ -45,6 +45,8 @@ class User(Base):
     display_name = Column(String(128), nullable=False)
     role = Column(String(16), nullable=False)  # admin | reviewer | reader
     tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False)
+    department_code = Column(String(64), nullable=True)
+    position_code = Column(String(64), nullable=True)
     password_hash = Column(String(128), nullable=True)
     is_active = Column(Boolean, nullable=False, default=True)
     token_version = Column(Integer, nullable=False, default=1)
@@ -121,6 +123,55 @@ class HttpTrafficLog(Base):
         Index('ix_http_traffic_logs_status_code', 'status_code'),
         Index('ix_http_traffic_logs_created_at', 'created_at'),
         Index('ix_http_traffic_logs_tenant_id', 'tenant_id'),
+    )
+
+
+class UserNotification(Base):
+    """C8.5b 多类型用户通知：严格按 (tenant_id, recipient_user_id) 隔离。"""
+    __tablename__ = 'user_notifications'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    notification_id = Column(String(64), nullable=False, unique=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id', ondelete='CASCADE'), nullable=False, index=True)
+    recipient_user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    category = Column(String(32), nullable=False)  # task_progress | permission | review | other
+    title = Column(String(160), nullable=False)
+    content = Column(Text, nullable=False)
+    related_type = Column(String(32), nullable=True)  # policy | review | watchlist | calendar | user | security
+    related_id = Column(String(64), nullable=True)
+    link_path = Column(String(256), nullable=True)
+    dedupe_key = Column(String(128), nullable=True)
+    is_read = Column(Boolean, nullable=False, default=False)
+    read_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        Index('ix_user_notif_tenant_user_read_created', 'tenant_id', 'recipient_user_id', 'is_read', 'created_at'),
+        Index('ix_user_notif_dedupe_key', 'dedupe_key'),
+    )
+
+
+class TenantDictionary(Base):
+    """C8.5b 租户字典管理：功能分类与用户分组（部门/职位）。"""
+    __tablename__ = 'tenant_dictionaries'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    dict_id = Column(String(64), nullable=False, unique=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id', ondelete='CASCADE'), nullable=False, index=True)
+    dict_type = Column(String(32), nullable=False)  # feature_category | department | position
+    code = Column(String(64), nullable=False)
+    label = Column(String(64), nullable=False)
+    description = Column(String(256), nullable=True)
+    sort_order = Column(Integer, nullable=False, default=0)
+    enabled = Column(Boolean, nullable=False, default=True)
+    created_by = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('tenant_id', 'dict_type', 'code', name='uq_tenant_dict_type_code'),
+        Index('ix_tenant_dict_tenant_type', 'tenant_id', 'dict_type'),
     )
 
 

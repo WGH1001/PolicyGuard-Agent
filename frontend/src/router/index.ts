@@ -14,6 +14,7 @@ import HandoutView from '@/views/HandoutView.vue'
 import AdminReviewView from '@/views/AdminReviewView.vue'
 import AdminSettingsView from '@/views/AdminSettingsView.vue'
 import ChangePasswordView from '@/views/ChangePasswordView.vue'
+import SearchView from '@/views/SearchView.vue'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -79,6 +80,12 @@ const routes: RouteRecordRaw[] = [
     name: 'handout',
     component: HandoutView,
     meta: { title: '材料清点' },
+  },
+  {
+    path: '/search',
+    name: 'search',
+    component: SearchView,
+    meta: { title: '全站检索' },
   },
   {
     path: '/admin/review',

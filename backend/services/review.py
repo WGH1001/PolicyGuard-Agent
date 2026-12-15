@@ -17,6 +17,7 @@ from backend.models import (
     PolicyReviewTask,
 )
 from backend.services.enterprise import EnterpriseServiceError
+from backend.services.notifications import notify_review_resolved_safe
 from core.citation_gate import has_hard_errors, validate_citations
 
 VALID_TRANSITIONS: dict[str, frozenset[str]] = {
@@ -269,6 +270,23 @@ def _publish_linked_interpretation(
     interp.updated_at = now
 
 
+def _emit_resolved_notification(session: Session, task: PolicyReviewTask, action: str) -> None:
+    policy = session.get(Policy, task.policy_id)
+    interp = session.get(PolicyInterpretation, task.interpretation_id) if task.interpretation_id is not None else None
+    target_tid = interp.tenant_id if interp is not None else task.tenant_id
+    if target_tid is None:
+        return
+    notify_review_resolved_safe(
+        session,
+        target_tenant_id=int(target_tid),
+        creator_username=(interp.created_by if interp is not None else None),
+        policy_title=(policy.title if policy is not None else '相关政策'),
+        action=action,
+        review_code=task.review_code,
+        policy_id=task.policy_id,
+    )
+
+
 def decide_review(
     session: Session,
     review_id_or_code: str,
@@ -324,6 +342,7 @@ def decide_review(
             {'policy_id': task.policy_id, 'from': current_status, 'note': note},
         )
         session.flush()
+        _emit_resolved_notification(session, task, 'approve')
         return {
             'ok': True,
             'review': _serialize_detail(session, task),
@@ -359,6 +378,7 @@ def decide_review(
             {'policy_id': task.policy_id, 'from': current_status, 'note': note},
         )
         session.flush()
+        _emit_resolved_notification(session, task, 'reject')
         return {
             'ok': True,
             'review': _serialize_detail(session, task),
@@ -386,6 +406,7 @@ def decide_review(
             {'policy_id': task.policy_id, 'from': current_status, 'note': note},
         )
         session.flush()
+        _emit_resolved_notification(session, task, 'request_revision')
         return {
             'ok': True,
             'review': _serialize_detail(session, task),
@@ -453,6 +474,7 @@ def decide_review(
             {'policy_id': task.policy_id, 'from': current_status, 'publishable': True},
         )
         session.flush()
+        _emit_resolved_notification(session, task, 'approve')
         return {
             'ok': True,
             'review': _serialize_detail(session, task),

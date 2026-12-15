@@ -29,6 +29,7 @@ from backend.models import (
 from backend.services.calendar import sync_watchlist_item_obligations
 from backend.services.enterprise import EnterpriseServiceError
 from backend.services.interpretation import _policy_version_for, _resolve_target_profile
+from backend.services.notifications import notify_watchlist_inactive_safe
 
 WATCHLIST_STATUSES = ('evaluating', 'preparing', 'submitted', 'completed', 'expired')
 WATCHLIST_TERMINAL = frozenset({'completed', 'expired'})
@@ -311,6 +312,16 @@ def claim_watchlist_item(
     ))
     session.flush()
 
+    if pol_st != 'active':
+        notify_watchlist_inactive_safe(
+            session,
+            tenant_id=tid,
+            policy_id=pol.policy_id,
+            policy_title=pol.title,
+            policy_status=pol_st,
+            actor_username=(str((actor or {}).get('sub') or '').strip() or None),
+        )
+
     change_map = _detect_changes_batch(session, [pol])
     return _serialize_item(item, pol, change_map[pol.policy_id])
 
@@ -488,6 +499,16 @@ def update_watchlist_item(
             created_at=datetime.now(),
         ))
         session.flush()
+
+    if pol_st != 'active':
+        notify_watchlist_inactive_safe(
+            session,
+            tenant_id=tid,
+            policy_id=pol.policy_id,
+            policy_title=pol.title,
+            policy_status=pol_st,
+            actor_username=(str((actor or {}).get('sub') or '').strip() or None),
+        )
 
     change_map = _detect_changes_batch(session, [pol])
     c_info = change_map[pol.policy_id]

@@ -32,6 +32,10 @@ from backend.models import (
     PolicyReviewTask,
 )
 from backend.services.enterprise import EnterpriseServiceError
+from backend.services.notifications import (
+    notify_by_username_safe,
+    notify_review_enqueued_safe,
+)
 from backend.services.policy_guard import (
     LINK_ONLY_LABEL,
     PolicyNotInterpretableError,
@@ -532,6 +536,32 @@ def generate_interpretation(
         created_at=now,
     ))
     session.flush()
+
+    actor_name = str((actor or {}).get('sub') or '').strip()
+    if actor_name:
+        notify_by_username_safe(
+            session,
+            tenant_id=int(tenant_id),
+            username=actor_name,
+            category='task_progress',
+            title='政策解读已生成并发布' if is_pub else '政策解读已转入人工复核',
+            content=(
+                f'政策《{policy.title}》的五段式解读已通过引用核验并发布，可前往详情页查阅。'
+                if is_pub
+                else f'政策《{policy.title}》的自动解读未通过引用核验，已转入人工复核队列，完成后将通知您。'
+            ),
+            related_type='policy',
+            related_id=policy.policy_id,
+            link_path=f'/policies/{policy.policy_id}',
+        )
+    if not is_pub:
+        # 隐私红线：入队通知严禁传递企业名称或发起方私有信息
+        notify_review_enqueued_safe(
+            session,
+            source_tenant_id=int(tenant_id),
+            policy_title=policy.title,
+            review_code=gate['review_code'],
+        )
 
     resp = _base_interp_response(policy, version, int(round((time.perf_counter() - t0) * 1000)))
     resp['status'] = 'published' if is_pub else 'pending_review'

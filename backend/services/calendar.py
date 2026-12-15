@@ -26,6 +26,11 @@ from backend.models import (
 )
 from backend.services.enterprise import EnterpriseServiceError
 from backend.services.interpretation import _resolve_target_profile
+from backend.services.notifications import (
+    notify_by_username_safe,
+    notify_calendar_urgent_safe,
+    notify_watchlist_inactive_safe,
+)
 
 VALID_OBLIGATION_TYPES = ('opportunity_window', 'mandatory_compliance')
 VALID_CALENDAR_STATUSES = ('pending', 'done', 'snoozed')
@@ -514,6 +519,57 @@ def sync_calendar_obligations(
         created_at=datetime.now(),
     ))
     session.flush()
+
+    actor_name = str((actor or {}).get('sub') or '').strip() or None
+    if agg['created'] + agg['updated'] > 0 and actor_name:
+        notify_by_username_safe(
+            session,
+            tenant_id=tid,
+            username=actor_name,
+            category='task_progress',
+            title='申报日历已同步',
+            content=f'已完成申报日历同步：新增 {agg["created"]} 项、更新 {agg["updated"]} 项（当前共 {total} 项）。',
+            related_type='calendar',
+            link_path='/calendar',
+        )
+
+    # 检测非现行关注政策与 T-1 / T-3 / overdue 紧急待办（严格按 dedupe_key 去重）
+    for it in items:
+        pol = pol_map.get(it.policy_id)
+        if pol is None:
+            continue
+        pol_st = (pol.status or 'active').strip() or 'active'
+        if pol_st != 'active':
+            notify_watchlist_inactive_safe(
+                session,
+                tenant_id=tid,
+                policy_id=pol.policy_id,
+                policy_title=pol.title,
+                policy_status=pol_st,
+                actor_username=actor_name,
+            )
+
+    urgent_rows = (
+        session.query(CalendarObligation)
+        .filter(
+            CalendarObligation.tenant_id == tid,
+            CalendarObligation.enterprise_id == ent.id,
+            CalendarObligation.status != 'done',
+        )
+        .all()
+    )
+    for ob in urgent_rows:
+        _, r_level, _ = compute_remind_level(ob.due_at, ref_date)
+        if r_level in ('T-1', 'T-3', 'overdue'):
+            pol = pol_map.get(ob.policy_id)
+            notify_calendar_urgent_safe(
+                session,
+                tenant_id=tid,
+                obligation_id=int(ob.id),
+                policy_title=(pol.title if pol is not None else (ob.title or '申报事项')),
+                remind_level=r_level,
+                actor_username=actor_name,
+            )
 
     return {
         'as_of': ref_date.isoformat(),

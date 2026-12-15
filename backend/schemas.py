@@ -62,6 +62,10 @@ class AdminUserOut(BaseModel):
     role: str
     tenant_id: int
     tenant_name: str = ''
+    department_code: Optional[str] = None
+    department_label: Optional[str] = None
+    position_code: Optional[str] = None
+    position_label: Optional[str] = None
     is_active: bool = True
     last_login_at: Optional[str] = None
     created_at: Optional[str] = None
@@ -74,6 +78,8 @@ class AdminUserCreateRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
     role: str = 'reader'
     tenant_id: int
+    department_code: Optional[str] = Field(default=None, max_length=64)
+    position_code: Optional[str] = Field(default=None, max_length=64)
 
 
 class AdminUserUpdateRequest(BaseModel):
@@ -81,6 +87,8 @@ class AdminUserUpdateRequest(BaseModel):
     display_name: Optional[str] = Field(default=None, max_length=128)
     role: Optional[str] = None
     tenant_id: Optional[int] = None
+    department_code: Optional[str] = Field(default=None, max_length=64)
+    position_code: Optional[str] = Field(default=None, max_length=64)
     is_active: Optional[bool] = None
 
 
@@ -1098,6 +1106,98 @@ class SecurityPolicyOut(BaseModel):
     password_require_special: bool = False
     login_captcha_required: Optional[bool] = None
     login_agreement_required: Optional[bool] = None
+
+
+# ── C8.5b: 多类型通知中心、字典管理与全站联合检索 ────────────────────────────
+
+class NotificationOut(BaseModel):
+    notification_id: str
+    category: Literal['task_progress', 'permission', 'review', 'other']
+    title: str
+    content: str
+    related_type: Optional[str] = None
+    link_path: Optional[str] = None
+    is_read: bool = False
+    read_at: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class NotificationListOut(BaseModel):
+    unread_count: int = 0
+    category_counts: dict[str, int] = Field(default_factory=dict)
+    total: int = 0
+    items: list[NotificationOut] = Field(default_factory=list)
+
+
+class NotificationReadAllIn(BaseModel):
+    category: Optional[Literal['task_progress', 'permission', 'review', 'other']] = None
+
+
+class NotificationReadAllOut(BaseModel):
+    updated: int = 0
+    unread_count: int = 0
+
+
+class DictionarySummaryOut(BaseModel):
+    regions: int = 0
+    industries: int = 0
+    policy_types: int = 0
+    application_windows: int = 0
+
+
+class DictionaryItemOut(BaseModel):
+    dict_id: str
+    dict_type: Literal['feature_category', 'department', 'position']
+    dict_type_label: str
+    code: str
+    label: str
+    description: Optional[str] = None
+    sort_order: int = 0
+    enabled: bool = True
+    created_by: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class DictionaryCreateIn(BaseModel):
+    dict_type: Literal['feature_category', 'department', 'position']
+    code: str = Field(min_length=1, max_length=32)
+    label: str = Field(min_length=1, max_length=64)
+    description: Optional[str] = Field(default=None, max_length=256)
+    sort_order: int = 0
+
+
+class DictionaryUpdateIn(BaseModel):
+    label: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    description: Optional[str] = Field(default=None, max_length=256)
+    sort_order: Optional[int] = None
+    enabled: Optional[bool] = None
+
+
+class SearchItemOut(BaseModel):
+    category: Literal['policy', 'watchlist', 'qa', 'enterprise']
+    category_label: str
+    title: str
+    snippet: str = ''
+    matched_field: str = ''
+    status: str = ''
+    status_label: str = ''
+    body_status_label: Optional[str] = None
+    region_name: Optional[str] = None
+    date_label: Optional[str] = None
+    link_path: str
+    relevance_score: int = 0
+    tags: list[str] = Field(default_factory=list)
+
+
+class SearchResponseOut(BaseModel):
+    query: str = ''
+    category: Literal['all', 'policy', 'watchlist', 'qa', 'enterprise'] = 'all'
+    sort_by: Literal['relevance', 'time_desc', 'time_asc'] = 'relevance'
+    counts: dict[str, int] = Field(default_factory=dict)
+    total: int = 0
+    items: list[SearchItemOut] = Field(default_factory=list)
+    empty_hint: Optional[str] = None
     effective_captcha_required: bool = False
     effective_agreement_required: bool = False
     password_policy_hint: str = ''
@@ -1113,3 +1213,95 @@ class SecurityPolicyUpdateIn(BaseModel):
     password_require_special: bool = False
     login_captcha_required: Optional[bool] = None
     login_agreement_required: Optional[bool] = None
+
+
+# ── C8.5b: 多类型通知中心、字典管理与全站联合检索 ────────────────────────────
+
+class NotificationOut(BaseModel):
+    notification_id: str
+    category: Literal['task_progress', 'permission', 'review', 'other']
+    title: str
+    content: str
+    related_type: Optional[str] = None
+    link_path: Optional[str] = None
+    is_read: bool = False
+    read_at: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class NotificationListOut(BaseModel):
+    unread_count: int = 0
+    category_counts: dict[str, int] = Field(default_factory=dict)
+    total: int = 0
+    items: list[NotificationOut] = Field(default_factory=list)
+
+
+class NotificationReadAllIn(BaseModel):
+    category: Optional[Literal['task_progress', 'permission', 'review', 'other']] = None
+
+
+class NotificationReadAllOut(BaseModel):
+    updated: int = 0
+    unread_count: int = 0
+
+
+class DictionarySummaryOut(BaseModel):
+    regions: int = 0
+    industries: int = 0
+    policy_types: int = 0
+    application_windows: int = 0
+
+
+class DictionaryItemOut(BaseModel):
+    dict_id: str
+    dict_type: Literal['feature_category', 'department', 'position']
+    dict_type_label: str
+    code: str
+    label: str
+    description: Optional[str] = None
+    sort_order: int = 0
+    enabled: bool = True
+    created_by: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class DictionaryCreateIn(BaseModel):
+    dict_type: Literal['feature_category', 'department', 'position']
+    code: str = Field(min_length=1, max_length=32)
+    label: str = Field(min_length=1, max_length=64)
+    description: Optional[str] = Field(default=None, max_length=256)
+    sort_order: int = 0
+
+
+class DictionaryUpdateIn(BaseModel):
+    label: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    description: Optional[str] = Field(default=None, max_length=256)
+    sort_order: Optional[int] = None
+    enabled: Optional[bool] = None
+
+
+class SearchItemOut(BaseModel):
+    category: Literal['policy', 'watchlist', 'qa', 'enterprise']
+    category_label: str
+    title: str
+    snippet: str = ''
+    matched_field: str = ''
+    status: str = ''
+    status_label: str = ''
+    body_status_label: Optional[str] = None
+    region_name: Optional[str] = None
+    date_label: Optional[str] = None
+    link_path: str
+    relevance_score: int = 0
+    tags: list[str] = Field(default_factory=list)
+
+
+class SearchResponseOut(BaseModel):
+    query: str = ''
+    category: Literal['all', 'policy', 'watchlist', 'qa', 'enterprise'] = 'all'
+    sort_by: Literal['relevance', 'time_desc', 'time_asc'] = 'relevance'
+    counts: dict[str, int] = Field(default_factory=dict)
+    total: int = 0
+    items: list[SearchItemOut] = Field(default_factory=list)
+    empty_hint: Optional[str] = None

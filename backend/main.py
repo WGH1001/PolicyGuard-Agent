@@ -66,16 +66,19 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     from backend.routers.audit import create_audit_router
     from backend.routers.auth import create_auth_router
     from backend.routers.calendar import create_calendar_router
+    from backend.routers.dictionaries import create_dictionaries_router
     from backend.routers.enterprises import create_enterprises_router
     from backend.routers.handouts import create_handouts_router
     from backend.routers.interpretations import create_interpretations_router
     from backend.routers.matches import create_matches_router
     from backend.routers.model_config import create_model_config_router
+    from backend.routers.notifications import create_notifications_router
     from backend.routers.platform import create_platform_router
     from backend.routers.policies import create_policies_router
     from backend.routers.profiles import create_profiles_router
     from backend.routers.qa import create_qa_router
     from backend.routers.reviews import create_reviews_router
+    from backend.routers.search import create_search_router
     from backend.routers.self_checks import create_self_checks_router
     from backend.routers.sources import create_sources_router
     from backend.routers.watchlist import create_watchlist_router
@@ -84,6 +87,9 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     app.include_router(create_audit_router(session_factory))
     app.include_router(create_model_config_router(session_factory))
     app.include_router(create_platform_router(session_factory))
+    app.include_router(create_notifications_router(session_factory))
+    app.include_router(create_dictionaries_router(session_factory))
+    app.include_router(create_search_router(session_factory))
     app.include_router(create_enterprises_router(session_factory))
     app.include_router(create_profiles_router(session_factory))
     app.include_router(create_matches_router(session_factory))
