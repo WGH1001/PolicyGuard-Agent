@@ -22,10 +22,16 @@ import type {
   MeResponse,
   PolicyDetailResponse,
   ProfileConfirmPayload,
+  QaAskPayload,
+  QaPolicyOption,
+  QaRecordItem,
+  QaRecordListResponse,
   ReviewDecisionPayload,
   ReviewDecisionResponse,
   ReviewListResponse,
   ReviewTaskDetail,
+  SelfCheckResponse,
+  SelfCheckSubmitPayload,
   SmartIntakePayload,
   SmartIntakeResponse,
   TenantCreatePayload,
@@ -235,5 +241,36 @@ export const reviewApi = {
       `/reviews/${encodeURIComponent(String(reviewIdOrCode))}/decision`,
       payload,
     )
+  },
+}
+
+export const selfCheckApi = {
+  get(policyId: string, profileId?: number): Promise<SelfCheckResponse> {
+    return get<SelfCheckResponse>(`/policies/${encodeURIComponent(policyId)}/self-check`, {
+      params: profileId !== undefined ? { profile_id: profileId } : undefined,
+    })
+  },
+  submit(policyId: string, payload: SelfCheckSubmitPayload): Promise<SelfCheckResponse> {
+    return post<SelfCheckResponse>(`/policies/${encodeURIComponent(policyId)}/self-check`, payload)
+  },
+}
+
+export const qaApi = {
+  policies(): Promise<QaPolicyOption[]> {
+    return get<QaPolicyOption[]>('/qa/policies')
+  },
+  ask(payload: QaAskPayload): Promise<QaRecordItem> {
+    return post<QaRecordItem>('/qa/ask', payload, { timeout: 120000 })
+  },
+  records(params?: {
+    policy_id?: string
+    profile_id?: number
+    question_type?: string
+    refused?: boolean
+  }): Promise<QaRecordListResponse> {
+    return get<QaRecordListResponse>('/qa/records', { params })
+  },
+  record(recordId: number): Promise<QaRecordItem> {
+    return get<QaRecordItem>(`/qa/records/${recordId}`)
   },
 }

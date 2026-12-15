@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.5（2026-12-15）
-> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换 `27c82e9`、维护收口 `f971b4c`、C4 `491790a`、`976ee01`、`92dbb74` 已提交；C5 五段解读、18 项引用闸门与人工复核已实现并实测全绿（待审查侧复核与 commit）。**
+> 版本：v0.6（2026-12-15）
+> 状态：**C0–C5（至 `6ddd4ca`）已提交/冻结；C6 适用条件自评清单与政策问答已实现并实测全绿（待审查侧复核与 commit）。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -32,7 +32,7 @@ def import_package(session: Session, package: PiPackage) -> dict: ...
 
 ---
 
-## 1. 核心算法接口（C4 已冻结；C5 已实现待确认冻结）
+## 1. 核心算法接口（C4/C5 已冻结；C6 待复核确认冻结）
 
 ```python
 # core/matching.py
@@ -64,6 +64,29 @@ def read_verified(storage_key: str, expected_sha256: str, *, roots=None) -> tupl
 def has_hard_errors(errors: list[dict] | None) -> bool: ...
 def validate_citations(session, tenant_id: int, payload, *, enqueue_review: bool = True,
                        interpretation_id: int | None = None, enterprise_id: int | None = None) -> dict: ...
+def validate_qa_citations(session, tenant_id: int, payload) -> dict: ...  # C6 共用检查 7–18
+
+# core/policy_retriever.py（C6 已实现）
+def retrieve_policy_clauses(question: str, candidates, *, top_k: int = 8,
+                            min_score: float = 1.6, embedding_client=None) -> list: ...
+
+# backend/services/self_check.py（C6 已实现）
+def get_self_check(session, tenant_id: int, policy_id: str, *, profile_id: int | None = None) -> dict: ...
+def submit_self_check(session, tenant_id: int, policy_id: str, answers: dict[str, str], *,
+                      profile_id: int | None = None, note: str | None = None, actor: dict | None = None) -> dict: ...
+
+# backend/services/qa.py（C6 已实现）
+def classify_question(question: str) -> str: ...
+def list_qa_policies(session) -> list[dict]: ...
+def ask_policy_qa(session, tenant_id: int, question: str, *, policy_id: str | None = None,
+                  profile_id: int | None = None, actor: dict | None = None,
+                  llm_client=None, embedding_client=None) -> dict: ...
+def list_qa_records(session, tenant_id: int, *, policy_id=None, profile_id=None,
+                    question_type=None, refused=None) -> dict: ...
+def get_qa_record(session, tenant_id: int, record_id: int) -> dict: ...
+
+# scripts/migrate_c6_qa.py（C6 已实现）
+def migrate(database_url: str | None = None) -> dict[str, list[str]]: ...
 
 # core/handout.py（C8 规划）
 def build_handout(session, tenant_id, policy_id, profile_id) -> dict: ...
@@ -204,6 +227,6 @@ class GateResult:
 | C1 | 建表/种子、PI 导入、仅外链政策守卫 | 已冻结（`966adad`） |
 | C2 | 企业画像、激活、双轨建档、双湃种子、迁移脚本 | 已冻结（`fbe0237` / `f971b4c`；2026-12-14 解除 20 户上限） |
 | C4 | matching 签名、权重配置与定点序列化 | 已冻结（`491790a`） |
-| C5 | citation_gate 签名与错误码 | 规划 |
-| C6 | QA/自评接口 | 规划 |
+| C5 | citation_gate 签名与错误码 | 已冻结（`6ddd4ca`） |
+| C6 | QA/自评接口 | 待复核确认冻结 |
 | C8 | handout 接口 | 规划 |

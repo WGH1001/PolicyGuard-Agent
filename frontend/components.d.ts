@@ -29,6 +29,8 @@ declare module 'vue' {
     ElMenuItem: typeof import('element-plus/es/components/menu/index')['ElMenuItem']
     ElOption: typeof import('element-plus/es/components/select/index')['ElOption']
     ElPagination: typeof import('element-plus/es/components/pagination/index')['ElPagination']
+    ElRadioButton: typeof import('element-plus/es/components/radio/index')['ElRadioButton']
+    ElRadioGroup: typeof import('element-plus/es/components/radio/index')['ElRadioGroup']
     ElResult: typeof import('element-plus/es/components/result/index')['ElResult']
     ElSelect: typeof import('element-plus/es/components/select/index')['ElSelect']
     ElSwitch: typeof import('element-plus/es/components/switch/index')['ElSwitch']
@@ -43,5 +45,6 @@ declare module 'vue' {
     ProfileCard: typeof import('./src/components/ProfileCard.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    SelfCheckPanel: typeof import('./src/components/SelfCheckPanel.vue')['default']
   }
 }

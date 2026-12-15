@@ -10,6 +10,7 @@ import type {
   PolicyDetailResponse,
 } from '@/api/types'
 import CitationPanel from '@/components/CitationPanel.vue'
+import SelfCheckPanel from '@/components/SelfCheckPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,7 +22,7 @@ const detailError = ref<string | null>(null)
 const interpNotice = ref<{ kind: 'no_active' | 'unconfirmed' | 'error'; text: string } | null>(null)
 const policy = ref<PolicyDetailResponse | null>(null)
 const interpretation = ref<InterpretationResponse | null>(null)
-const activeTab = ref<'interpretation' | 'clauses'>('interpretation')
+const activeTab = ref<'interpretation' | 'self-check' | 'clauses'>('interpretation')
 const highlighted = ref<{ clauseKey: string; start: number; end: number; quote: string } | null>(null)
 
 const FIXED_SECTIONS = ['一句话结论', '谁可能受影响', '关键条件与时间', '下一步建议', '原文出处'] as const
@@ -118,6 +119,34 @@ async function locateCitation(item: CitationItem): Promise<void> {
   const el = document.getElementById(`clause-seq-${item.clause_seq || ''}`)
   if (el) {
     el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+}
+
+async function locateSelfCheck(payload: {
+  clause_seq: number | null
+  char_start: number | null
+  char_end: number | null
+  quote: string
+}): Promise<void> {
+  const matched = policy.value?.clauses.find((c) =>
+    payload.clause_seq !== null ? c.seq === payload.clause_seq : c.text.includes(payload.quote),
+  )
+  if (matched) {
+    highlighted.value = {
+      clauseKey: matched.clause_id,
+      start: payload.char_start ?? matched.char_start,
+      end: payload.char_end ?? matched.char_end,
+      quote: payload.quote,
+    }
+  }
+  activeTab.value = 'clauses'
+  await nextTick()
+  const targetSeq = matched?.seq ?? payload.clause_seq
+  if (targetSeq) {
+    const el = document.getElementById(`clause-seq-${targetSeq}`)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
   }
 }
 
@@ -381,13 +410,18 @@ watch(currentPolicyId, () => {
                     政策信息已更新，建议重新生成
                   </el-tag>
                 </div>
-                <el-button
-                  size="small"
-                  :loading="generating"
-                  @click="handleGenerate"
-                >
-                  重新生成解读
-                </el-button>
+                <div class="toolbar-actions">
+                  <el-button size="small" link type="primary" @click="activeTab = 'self-check'">
+                    适用条件自评 →
+                  </el-button>
+                  <el-button
+                    size="small"
+                    :loading="generating"
+                    @click="handleGenerate"
+                  >
+                    重新生成解读
+                  </el-button>
+                </div>
               </div>
 
               <div class="section-list">
@@ -433,6 +467,13 @@ watch(currentPolicyId, () => {
                 </el-button>
               </el-empty>
             </div>
+          </el-tab-pane>
+
+          <el-tab-pane label="适用条件自评" name="self-check">
+            <SelfCheckPanel
+              :policy-id="policy.policy_id"
+              @locate="locateSelfCheck"
+            />
           </el-tab-pane>
 
           <el-tab-pane :label="`原文条款（${policy.clauses.length}）`" name="clauses">
@@ -597,8 +638,10 @@ watch(currentPolicyId, () => {
   margin-bottom: 12px;
 }
 
-.toolbar-left {
+.toolbar-left,
+.toolbar-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }

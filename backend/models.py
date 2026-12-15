@@ -393,7 +393,7 @@ class PolicyMatch(Base):
 
 
 class PolicySelfCheck(Base):
-    """企业自评：按租户隔离，只汇总“否/不确定”项。"""
+    """企业自评：按租户隔离，只汇总“否/不确定”项，每次提交只追加保留历史版本。"""
     __tablename__ = 'policy_self_checks'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -401,9 +401,17 @@ class PolicySelfCheck(Base):
     enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='CASCADE'),
                            nullable=False, index=True)
     policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=False, index=True)
+    version_no = Column(Integer, nullable=False, default=1)
     answers = Column(JSON, nullable=True)
     missing = Column(JSON, nullable=True)
+    uncertain_items = Column(JSON, nullable=True)
+    note = Column(Text, nullable=True)
+    created_by = Column(String(64), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        Index('ix_self_check_tenant_ent_pol', 'tenant_id', 'enterprise_id', 'policy_id', 'id'),
+    )
 
 
 class WatchlistItem(Base):
@@ -451,7 +459,7 @@ class CalendarObligation(Base):
 
 
 class QaRecord(Base):
-    """政策问答记录：按租户隔离，引用列表存 JSON。"""
+    """政策问答记录：按租户隔离，只追加不覆盖，引用列表存 JSON。"""
     __tablename__ = 'qa_records'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -460,9 +468,23 @@ class QaRecord(Base):
                            nullable=True, index=True)
     policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=True, index=True)
     question = Column(Text, nullable=False)
+    question_type = Column(String(32), nullable=True)
     answer = Column(Text, nullable=True)
+    refused = Column(Boolean, nullable=False, default=False)
+    refusal_reason = Column(String(64), nullable=True)
+    policy_version = Column(String(64), nullable=True)
     citations = Column(JSON, nullable=True)
+    facts = Column(JSON, nullable=True)
+    model_env = Column(String(64), nullable=True)
+    model_name = Column(String(128), nullable=True)
+    created_by = Column(String(64), nullable=True)
+    latency_ms = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        Index('ix_qa_tenant_ent_created', 'tenant_id', 'enterprise_id', 'created_at'),
+        Index('ix_qa_tenant_policy', 'tenant_id', 'policy_id', 'id'),
+    )
 
 
 class PolicyInterpretation(Base):

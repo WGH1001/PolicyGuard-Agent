@@ -451,3 +451,108 @@ class ReviewDecisionOut(BaseModel):
     publishable: Optional[bool] = None
     errors: list[InterpretationErrorOut] = Field(default_factory=list)
     facts: list[FactCheckItemOut] = Field(default_factory=list)
+
+
+# ── C6: 适用条件自评清单与政策问答 ────────────────────────────────────────────
+
+class SelfCheckConditionItemOut(BaseModel):
+    gold_id: str
+    condition_kind: Optional[str] = None
+    subject: Optional[str] = None
+    article_locator: Optional[str] = None
+    authority_title: Optional[str] = None
+    quote: str
+    char_start: Optional[int] = None
+    char_end: Optional[int] = None
+    clause_seq: Optional[int] = None
+    clause_no: Optional[str] = None
+    threshold_raw: Optional[str] = None
+    threshold_unit: Optional[str] = None
+    label_note: Optional[str] = None
+    source_url: Optional[str] = None
+    answer: Optional[Literal['yes', 'no', 'uncertain']] = None
+
+
+class SelfCheckSummaryItemOut(BaseModel):
+    gold_id: str
+    status: Literal['no', 'uncertain']
+    article_locator: Optional[str] = None
+    quote: str
+    char_start: Optional[int] = None
+    char_end: Optional[int] = None
+    clause_seq: Optional[int] = None
+    clause_no: Optional[str] = None
+    threshold_raw: Optional[str] = None
+    threshold_unit: Optional[str] = None
+    source_url: Optional[str] = None
+
+
+class SelfCheckVersionOut(BaseModel):
+    id: int
+    version_no: int
+    no_count: int = 0
+    uncertain_count: int = 0
+    note: Optional[str] = None
+    created_by: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class SelfCheckResponseOut(BaseModel):
+    policy_id: str
+    policy_title: str
+    policy_status: str = 'active'
+    content_status: str = 'full_text'
+    body_status_label: Optional[str] = None
+    has_conditions: bool = False
+    empty_message: Optional[str] = None
+    items: list[SelfCheckConditionItemOut] = Field(default_factory=list)
+    answers: dict[str, str] = Field(default_factory=dict)
+    no_items: list[SelfCheckSummaryItemOut] = Field(default_factory=list)
+    uncertain_items: list[SelfCheckSummaryItemOut] = Field(default_factory=list)
+    version_no: Optional[int] = None
+    history_count: int = 0
+    versions: list[SelfCheckVersionOut] = Field(default_factory=list)
+    disclaimer: str = '本自评清单仅用于对照政策原文逐条核对自身条件，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
+
+
+class SelfCheckSubmitIn(BaseModel):
+    answers: dict[str, Literal['yes', 'no', 'uncertain']] = Field(default_factory=dict)
+    profile_id: Optional[int] = None
+    note: Optional[str] = None
+
+
+class QaPolicyOptionOut(BaseModel):
+    policy_id: str
+    title: str
+    status: str = 'active'
+    region_name: Optional[str] = None
+
+
+class QaAskIn(BaseModel):
+    question: str
+    policy_id: Optional[str] = None
+    profile_id: Optional[int] = None
+
+
+class QaRecordOut(BaseModel):
+    id: int
+    policy_id: Optional[str] = None
+    policy_title: Optional[str] = None
+    enterprise_id: Optional[int] = None
+    question: str
+    question_type: Optional[str] = None
+    answer: Optional[str] = None
+    refused: bool = False
+    refusal_reason: Optional[str] = None
+    has_uncertain_semantics: bool = False
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+    facts: list[FactCheckItemOut] = Field(default_factory=list)
+    policy_version: Optional[str] = None
+    latency_ms: Optional[int] = None
+    created_at: Optional[str] = None
+    disclaimer: str = '本回答仅基于政策库原文片段生成，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
+
+
+class QaRecordListOut(BaseModel):
+    items: list[QaRecordOut] = Field(default_factory=list)
+    total: int = 0

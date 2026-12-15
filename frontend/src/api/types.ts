@@ -422,6 +422,7 @@ export interface PolicyDetailResponse {
 export interface CitationItem {
   section: string
   citation_index: number
+  policy_id?: string
   clause_id: string
   clause_seq: number | null
   title: string | null
@@ -546,4 +547,111 @@ export interface ReviewDecisionResponse {
   publishable: boolean | null
   errors: InterpretationErrorItem[]
   facts: FactCheckItem[]
+}
+
+// ── C6: 适用条件自评清单与政策问答 ────────────────────────────────────────────
+
+export type SelfCheckAnswer = 'yes' | 'no' | 'uncertain'
+
+export interface SelfCheckConditionItem {
+  gold_id: string
+  condition_kind: string | null
+  subject: string | null
+  article_locator: string | null
+  authority_title: string | null
+  quote: string
+  char_start: number | null
+  char_end: number | null
+  clause_seq: number | null
+  clause_no: string | null
+  threshold_raw: string | null
+  threshold_unit: string | null
+  label_note: string | null
+  source_url: string | null
+  answer: SelfCheckAnswer | null
+}
+
+export interface SelfCheckSummaryItem {
+  gold_id: string
+  status: 'no' | 'uncertain'
+  article_locator: string | null
+  quote: string
+  char_start: number | null
+  char_end: number | null
+  clause_seq: number | null
+  clause_no: string | null
+  threshold_raw: string | null
+  threshold_unit: string | null
+  source_url: string | null
+}
+
+export interface SelfCheckVersionItem {
+  id: number
+  version_no: number
+  no_count: number
+  uncertain_count: number
+  note: string | null
+  created_by: string | null
+  created_at: string | null
+}
+
+export interface SelfCheckResponse {
+  policy_id: string
+  policy_title: string
+  policy_status: string
+  content_status: string
+  body_status_label: string | null
+  has_conditions: boolean
+  empty_message: string | null
+  items: SelfCheckConditionItem[]
+  answers: Record<string, SelfCheckAnswer>
+  no_items: SelfCheckSummaryItem[]
+  uncertain_items: SelfCheckSummaryItem[]
+  version_no: number | null
+  history_count: number
+  versions: SelfCheckVersionItem[]
+  disclaimer: string
+}
+
+export interface SelfCheckSubmitPayload {
+  answers: Record<string, SelfCheckAnswer>
+  profile_id?: number
+  note?: string | null
+}
+
+export interface QaPolicyOption {
+  policy_id: string
+  title: string
+  status: string
+  region_name: string | null
+}
+
+export interface QaAskPayload {
+  question: string
+  policy_id?: string | null
+  profile_id?: number
+}
+
+export interface QaRecordItem {
+  id: number
+  policy_id: string | null
+  policy_title: string | null
+  enterprise_id: number | null
+  question: string
+  question_type: string | null
+  answer: string | null
+  refused: boolean
+  refusal_reason: string | null
+  has_uncertain_semantics: boolean
+  citations: CitationItem[]
+  facts: FactCheckItem[]
+  policy_version: string | null
+  latency_ms: number | null
+  created_at: string | null
+  disclaimer: string
+}
+
+export interface QaRecordListResponse {
+  items: QaRecordItem[]
+  total: number
 }
