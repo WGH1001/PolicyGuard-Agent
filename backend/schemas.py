@@ -168,10 +168,10 @@ class EnterpriseOut(BaseModel):
 
 
 class EnterpriseListOut(BaseModel):
-    """GET /api/enterprises 列表响应。"""
+    """GET /api/enterprises 列表响应（limit 为 None 表示不设硬上限）。"""
     items: list[EnterpriseOut]
     used: int
-    limit: int = 20
+    limit: Optional[int] = None
     archived_count: int = 0
 
 

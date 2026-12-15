@@ -21,7 +21,6 @@ const loadError = ref('')
 const includeArchived = ref(false)
 const items = ref<EnterpriseItem[]>([])
 const usedCount = ref(0)
-const limitCount = ref(20)
 const archivedCount = ref(0)
 
 const facets = ref<EnterpriseFacets>({
@@ -33,10 +32,6 @@ const facets = ref<EnterpriseFacets>({
   keywords: [],
 })
 
-const quotaFull = computed(() => usedCount.value >= limitCount.value)
-const quotaPercent = computed(() =>
-  limitCount.value > 0 ? Math.min(100, Math.round((usedCount.value / limitCount.value) * 100)) : 0,
-)
 const activeItem = computed(
   () => items.value.find((it) => it.is_active && !it.archived_at) || profileStore.activeProfile,
 )
@@ -106,7 +101,6 @@ async function fetchList(): Promise<void> {
     const res = await enterpriseApi.list(includeArchived.value)
     items.value = res.items
     usedCount.value = res.used
-    limitCount.value = res.limit
     archivedCount.value = res.archived_count
     const foundActive = res.items.find((it) => it.is_active && !it.archived_at) || null
     if (!includeArchived.value || foundActive) {
@@ -144,10 +138,6 @@ const draftEdit = reactive({
 })
 
 function openSmartIntake(): void {
-  if (quotaFull.value) {
-    ElMessage.warning(`当前租户已用 ${usedCount.value}/${limitCount.value} 个企业档案，请先归档旧档案后再建档`)
-    return
-  }
   intakeForm.name = ''
   intakeForm.intro = ''
   intakeResult.value = null
@@ -183,10 +173,6 @@ async function runSmartIntake(): Promise<void> {
 }
 
 async function saveFromIntake(confirmNow: boolean): Promise<void> {
-  if (quotaFull.value) {
-    ElMessage.warning('已达单租户 20 个未归档企业上限，请先归档后再保存')
-    return
-  }
   const cleanName = draftEdit.name.trim()
   if (!cleanName) {
     ElMessage.warning('企业名称不能为空')
@@ -249,10 +235,6 @@ const editorForm = reactive({
 })
 
 function openCreateDialog(): void {
-  if (quotaFull.value) {
-    ElMessage.warning(`当前租户已用 ${usedCount.value}/${limitCount.value} 个企业档案，请先归档旧档案后再新建`)
-    return
-  }
   editingId.value = null
   editorForm.name = ''
   editorForm.region_code = ''
@@ -388,7 +370,7 @@ watch(includeArchived, () => {
 watch(
   () => route.query.action,
   (action) => {
-    if (action === 'smart-intake' && !quotaFull.value) {
+    if (action === 'smart-intake') {
       openSmartIntake()
       void router.replace({ path: '/enterprises' })
     }
@@ -397,7 +379,7 @@ watch(
 
 onMounted(async () => {
   await Promise.all([fetchFacets(), fetchList()])
-  if (route.query.action === 'smart-intake' && !quotaFull.value) {
+  if (route.query.action === 'smart-intake') {
     openSmartIntake()
     void router.replace({ path: '/enterprises' })
   }
@@ -409,42 +391,26 @@ onMounted(async () => {
     <div class="page-head">
       <div>
         <h2>企业画像</h2>
-        <p>一次建档、长期跟踪。同一租户最多保存 20 个未归档企业档案，同时仅激活 1 个用于后续政策匹配。</p>
+        <p>一次建档、长期跟踪。同一租户按需维护多份企业档案，同时仅激活 1 个用于后续政策匹配。</p>
       </div>
 
       <div class="head-actions">
-        <el-tooltip
-          :disabled="!quotaFull"
-          content="已达 20 个未归档企业上限，请先归档旧档案"
-          placement="bottom"
-        >
-          <span>
-            <el-button type="primary" :disabled="quotaFull" @click="openSmartIntake">
-              智能建档
-            </el-button>
-          </span>
-        </el-tooltip>
-        <el-tooltip
-          :disabled="!quotaFull"
-          content="已达 20 个未归档企业上限，请先归档旧档案"
-          placement="bottom"
-        >
-          <span>
-            <el-button :disabled="quotaFull" @click="openCreateDialog">
-              新建企业
-            </el-button>
-          </span>
-        </el-tooltip>
+        <el-button type="primary" @click="openSmartIntake">
+          智能建档
+        </el-button>
+        <el-button @click="openCreateDialog">
+          新建企业
+        </el-button>
       </div>
     </div>
 
-    <!-- 配额条与上限提示 -->
+    <!-- 档案计数栏 -->
     <el-card shadow="never" class="quota-card">
-      <div class="quota-row">
+      <div class="quota-row" style="margin-bottom: 0">
         <div class="quota-info">
-          <span class="quota-label">档案名额使用</span>
-          <span class="quota-num" :class="{ full: quotaFull }">已用 {{ usedCount }}/{{ limitCount }}</span>
-          <span class="quota-sub">（另有已归档 {{ archivedCount }} 个，不占名额）</span>
+          <span class="quota-label">当前租户档案</span>
+          <span class="quota-num">有效 {{ usedCount }} 个</span>
+          <span class="quota-sub">（另有已归档 {{ archivedCount }} 个，不计入有效列表）</span>
         </div>
         <div class="quota-controls">
           <el-switch
@@ -456,22 +422,7 @@ onMounted(async () => {
           <el-button size="small" plain :loading="loading" @click="fetchList">刷新</el-button>
         </div>
       </div>
-      <el-progress
-        :percentage="quotaPercent"
-        :status="quotaFull ? 'warning' : undefined"
-        :stroke-width="8"
-        :show-text="false"
-        class="quota-bar"
-      />
     </el-card>
-
-    <el-alert
-      v-if="quotaFull"
-      type="warning"
-      show-icon
-      :closable="false"
-      title="已达到单租户 20 个未归档企业上限，新建与智能建档按钮已禁用，请先归档不再使用的企业档案。"
-    />
 
     <el-alert
       v-if="loadError"
@@ -508,7 +459,7 @@ onMounted(async () => {
           v-if="!loading && !loadError && items.length === 0"
           description="当前租户尚未建立任何企业档案，可点击「智能建档」快速录入。"
         >
-          <el-button type="primary" :disabled="quotaFull" @click="openSmartIntake">立即智能建档</el-button>
+          <el-button type="primary" @click="openSmartIntake">立即智能建档</el-button>
         </el-empty>
 
         <el-table v-else :data="items" stripe style="width: 100%">
@@ -724,10 +675,10 @@ onMounted(async () => {
       <template #footer>
         <el-button @click="intakeVisible = false">取消</el-button>
         <template v-if="intakeResult">
-          <el-button :loading="intakeSaving" :disabled="quotaFull" @click="saveFromIntake(false)">
+          <el-button :loading="intakeSaving" @click="saveFromIntake(false)">
             仅存为草稿
           </el-button>
-          <el-button type="primary" :loading="intakeSaving" :disabled="quotaFull" @click="saveFromIntake(true)">
+          <el-button type="primary" :loading="intakeSaving" @click="saveFromIntake(true)">
             保存并确认画像
           </el-button>
         </template>

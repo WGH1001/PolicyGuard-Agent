@@ -6,11 +6,12 @@ from datetime import date, datetime
 import time
 from typing import Any, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.models import (ApplicationWindow, AuditLog, Enterprise,
-                            EnterpriseProfile, Policy, PolicyIndustry,
-                            PolicyMatch)
+                            EnterpriseProfile, ImportBatch, Policy,
+                            PolicyIndustry, PolicyMatch)
 from backend.services import dictionary as dict_svc
 from backend.services.enterprise import EnterpriseServiceError
 from core.matching import load_matching_weights, rank_matches, score_pair
@@ -221,6 +222,22 @@ def query_matches(
     }
 
 
+def _policy_corpus_state(session: Session) -> tuple[int, Optional[datetime]]:
+    """返回全局政策库 (政策总数, 最新变更时间)，用于校验匹配快照新鲜度。"""
+    pol_count, max_created, max_updated, max_verified = session.query(
+        func.count(Policy.policy_id),
+        func.max(Policy.created_at),
+        func.max(Policy.updated_at),
+        func.max(Policy.last_verified_at),
+    ).one()
+    max_batch_ts = session.query(func.max(ImportBatch.imported_at)).scalar()
+    candidates = [
+        ts for ts in (max_created, max_updated, max_verified, max_batch_ts)
+        if ts is not None
+    ]
+    return int(pol_count or 0), (max(candidates) if candidates else None)
+
+
 def refresh_matches(
     session: Session,
     tenant_id: int,
@@ -235,6 +252,8 @@ def refresh_matches(
     tid = _require_tenant_id(tenant_id)
     ref_date = as_of or date.today()
     ent, prof = _resolve_target_profile(session, tid, profile_id)
+    corpus_count, corpus_latest_at = _policy_corpus_state(session)
+    corpus_latest_iso = corpus_latest_at.isoformat() if corpus_latest_at is not None else None
     ranked, closed_excluded, total_scanned = _compute_all_for_profile(
         session, ent, prof, as_of=ref_date, include_closed=include_closed,
     )
@@ -263,6 +282,8 @@ def refresh_matches(
                 'window_reason': item['window_reason'],
                 'content_status': item['content_status'],
                 'snapshot_closed_excluded': closed_excluded,
+                'snapshot_policy_count': corpus_count,
+                'snapshot_policy_latest_at': corpus_latest_iso,
             },
             computed_at=now,
         ))
@@ -299,13 +320,17 @@ def _snapshot_is_fresh(
     ent: Enterprise,
     prof: EnterpriseProfile,
     ref_date: date,
+    *,
+    policy_count: int,
+    policy_latest_at: Optional[datetime],
 ) -> bool:
-    """快照仅在 computed_at >= 画像/企业更新时间 且 属于同一 as_of 自然日（且默认未混入关闭项）时复用。"""
+    """快照仅在画像/全局政策库均未变更、同 as_of 自然日且未混入关闭项时复用。"""
     if not rows:
         return False
     latest_profile_ts = max(
         ts for ts in (ent.updated_at, prof.updated_at, prof.confirmed_at) if ts is not None
     ) if any(ts is not None for ts in (ent.updated_at, prof.updated_at, prof.confirmed_at)) else None
+    policy_latest_iso = policy_latest_at.isoformat() if policy_latest_at is not None else None
 
     for row in rows:
         if row.computed_at is None:
@@ -314,10 +339,16 @@ def _snapshot_is_fresh(
             return False
         if latest_profile_ts is not None and row.computed_at < latest_profile_ts:
             return False
+        if policy_latest_at is not None and row.computed_at < policy_latest_at:
+            return False
         meta = row.matched_conditions if isinstance(row.matched_conditions, dict) else {}
         if meta.get('as_of') != ref_date.isoformat():
             return False
         if bool(meta.get('include_closed', False)):
+            return False
+        if meta.get('snapshot_policy_count') != policy_count:
+            return False
+        if meta.get('snapshot_policy_latest_at') != policy_latest_iso:
             return False
     return True
 
@@ -376,7 +407,8 @@ def get_match_summary(
             'elapsed_ms': int(round((time.perf_counter() - t0) * 1000)),
         }
 
-    # 先查快照并严格校新鲜度
+    # 先查快照并严格校验画像与全局政策库新鲜度
+    corpus_count, corpus_latest_at = _policy_corpus_state(session)
     snap_rows = (
         session.query(PolicyMatch)
         .filter(
@@ -385,7 +417,14 @@ def get_match_summary(
         )
         .all()
     )
-    if _snapshot_is_fresh(snap_rows, ent, prof, ref_date):
+    if _snapshot_is_fresh(
+        snap_rows,
+        ent,
+        prof,
+        ref_date,
+        policy_count=corpus_count,
+        policy_latest_at=corpus_latest_at,
+    ):
         strong = sum(1 for r in snap_rows if r.band == 'strong')
         possible = sum(1 for r in snap_rows if r.band == 'possible')
         low = sum(1 for r in snap_rows if r.band == 'low')

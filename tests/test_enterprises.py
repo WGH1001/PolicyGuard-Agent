@@ -157,24 +157,25 @@ def test_tenant_id_injection_rejected(client, two_tenants):
     assert r4.json()['detail']['code'] == 'tenant_id_not_allowed'
 
 
-def test_twenty_enterprise_limit_per_tenant_and_archive_frees_quota(client, two_tenants):
+def test_unlimited_enterprises_per_tenant_and_archive_behavior(client, two_tenants):
     ha, hb = two_tenants['headers_a'], two_tenants['headers_b']
     created_a = []
-    for idx in range(20):
-        resp = client.post('/api/enterprises', json={'name': f'配额A-{idx:02d}'}, headers=ha)
+    for idx in range(25):
+        resp = client.post('/api/enterprises', json={'name': f'档案A-{idx:02d}'}, headers=ha)
         assert resp.status_code == 201, resp.text
         created_a.append(resp.json()['id'])
 
-    # 第 21 个 -> 409 enterprise_limit_reached
-    over = client.post('/api/enterprises', json={'name': '配额A-20'}, headers=ha)
-    assert over.status_code == 409
-    assert over.json()['detail']['code'] == 'enterprise_limit_reached'
-
-    # 租户 B 不受影响，仍可新建第 1 家
-    b_ok = client.post('/api/enterprises', json={'name': '配额B-00'}, headers=hb)
+    # 租户 B 仍独立隔离
+    b_ok = client.post('/api/enterprises', json={'name': '档案B-00'}, headers=hb)
     assert b_ok.status_code == 201
 
-    # 归档 1 家后释放名额，可再建 1 家；已归档企业不可激活或编辑
+    listing_before = client.get('/api/enterprises', headers=ha).json()
+    assert listing_before['used'] == 25
+    assert listing_before['limit'] is None
+    assert listing_before['archived_count'] == 0
+    assert len(listing_before['items']) == 25
+
+    # 归档 1 家后，不计入有效列表，且已归档企业不可激活或编辑
     arch = client.post(f'/api/enterprises/{created_a[0]}/archive', headers=ha)
     assert arch.status_code == 200
     assert arch.json()['archived_at'] is not None
@@ -183,13 +184,10 @@ def test_twenty_enterprise_limit_per_tenant_and_archive_frees_quota(client, two_
     assert client.post(f'/api/enterprises/{created_a[0]}/activate', headers=ha).status_code == 409
     assert client.patch(f'/api/enterprises/{created_a[0]}', json={'name': '改归档'}, headers=ha).status_code == 409
 
-    recreated = client.post('/api/enterprises', json={'name': '配额A-补位'}, headers=ha)
-    assert recreated.status_code == 201
-
     listing = client.get('/api/enterprises', headers=ha).json()
-    assert listing['used'] == 20 and listing['archived_count'] == 1
+    assert listing['used'] == 24 and listing['limit'] is None and listing['archived_count'] == 1
     with_arch = client.get('/api/enterprises?include_archived=true', headers=ha).json()
-    assert len(with_arch['items']) == 21
+    assert len(with_arch['items']) == 25
 
 
 def test_single_active_per_tenant_and_partial_unique_index(client, session_factory, two_tenants):

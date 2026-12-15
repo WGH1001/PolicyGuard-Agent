@@ -215,7 +215,7 @@ export interface EnterpriseItem {
 export interface EnterpriseListResponse {
   items: EnterpriseItem[]
   used: number
-  limit: number
+  limit: number | null
   archived_count: number
 }
 

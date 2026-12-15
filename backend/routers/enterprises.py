@@ -116,7 +116,7 @@ def create_enterprises_router(session_factory) -> APIRouter:
             return {
                 'items': items,
                 'used': used,
-                'limit': ent_svc.MAX_UNARCHIVED_ENTERPRISES,
+                'limit': None,
                 'archived_count': archived_count,
             }
 

@@ -4,7 +4,7 @@
 铁律：
 1. 所有函数首参 tenant_id 必须来自已鉴权 token，严禁使用默认租户或硬编码租户；
 2. 跨租户一律返回 None 或抛 404 enterprise_not_found，不得泄露存在性；
-3. 同一租户未归档企业 ≤20（事务内加租户行锁），同时 ≤1 个激活企业；
+3. 同一租户同时 ≤1 个激活企业（不设未归档企业数量硬上限）；
 4. 严禁采集财务报表、人员明细、社保、审计报告、证件原件等敏感字段；
 5. smart_intake 双轨：无 Key → mode='dictionary'；有 Key 但失败 → mode='dictionary_fallback'；
    成功 → mode='llm' 且结果经字典与白名单校验；不自动落库、不自动确认。
@@ -27,7 +27,6 @@ from backend.services import dictionary as dict_svc
 from core import llm_gateway
 from core.privacy_sanitizer import sanitize_text
 
-MAX_UNARCHIVED_ENTERPRISES = 20
 LLM_INTAKE_TIMEOUT_SECONDS = 15.0
 MAX_INTRO_CHARS = 2000
 MAX_NAME_CHARS = 256
@@ -345,7 +344,7 @@ def _count_unarchived(session: Session, tenant_id: int) -> int:
 
 
 def count_enterprise_quota(session: Session, tenant_id: int) -> tuple[int, int]:
-    """返回 (未归档数, 已归档数)。"""
+    """返回 (未归档数, 已归档数)；当前不设单租户企业数量硬上限。"""
     tid = _require_tenant_id(tenant_id)
     used = _count_unarchived(session, tid)
     archived = int(
@@ -423,12 +422,6 @@ def create_enterprise(
     attr_hints = _validate_attr_hints(clean_payload.get('attributes'))
 
     _lock_tenant(session, tid)
-    used = _count_unarchived(session, tid)
-    if used >= MAX_UNARCHIVED_ENTERPRISES:
-        raise EnterpriseServiceError(
-            409, 'enterprise_limit_reached',
-            f'单租户最多保存 {MAX_UNARCHIVED_ENTERPRISES} 个未归档企业档案，请先归档后再新增',
-        )
 
     dup = (
         session.query(Enterprise)

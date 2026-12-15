@@ -298,6 +298,50 @@ def test_api_isolation_decimal_serialization_and_snapshot_freshness(client, sess
     s_stale = client.get('/api/matches/summary', headers=ah).json()
     assert s_stale['source'] == 'live'
 
+    # 刷回新鲜快照后，模拟全局政策库增量导入（新增政策 + 更新批次时间戳）-> 不复用旧快照，自动走 live
+    with session_factory() as session:
+        prof = session.query(m.EnterpriseProfile).filter_by(enterprise_id=ent['id']).first()
+        prof.updated_at = datetime.now() - timedelta(minutes=5)
+        session.commit()
+    assert client.post('/api/matches/refresh', json={}, headers=ah).status_code == 200
+    assert client.get('/api/matches/summary', headers=ah).json()['source'] == 'snapshot'
+
+    with session_factory() as session:
+        session.merge(m.Policy(
+            policy_id='POL-API-2',
+            title='新增全国软件补贴通知',
+            issuer='工信部',
+            region_code='000000',
+            region_name='全国',
+            policy_type='资质认定',
+            status='active',
+            deadline=date.today() + timedelta(days=10),
+            raw_text='支持软件和网络安全企业研发。',
+            raw_text_available=True,
+            content_status='full_text',
+            auto_interpretation_enabled=True,
+        ))
+        session.merge(m.PolicyIndustry(policy_id='POL-API-2', industry_code='I65', industry_name='软件和信息技术服务业'))
+        session.commit()
+    s_after_import = client.get('/api/matches/summary', headers=ah).json()
+    assert s_after_import['source'] == 'live'
+    assert s_after_import['counts']['strong'] == 2
+    assert s_after_import['due_soon_count'] == 2
+
+    # 刷快照后恢复命中 snapshot，再模拟单条政策变更（总数不变但 updated_at 更新）-> 自动走 live
+    assert client.post('/api/matches/refresh', json={}, headers=ah).status_code == 200
+    assert client.get('/api/matches/summary', headers=ah).json()['source'] == 'snapshot'
+    with session_factory() as session:
+        pol2 = session.get(m.Policy, 'POL-API-2')
+        pol2.status = 'closed'
+        pol2.updated_at = datetime.now() + timedelta(minutes=1)
+        session.commit()
+    s_after_update = client.get('/api/matches/summary', headers=ah).json()
+    assert s_after_update['source'] == 'live'
+    assert s_after_update['counts']['strong'] == 1
+    assert s_after_update['due_soon_count'] == 1
+    assert s_after_update['counts']['closed_excluded'] == 1
+
     # 跨租户 profile_id -> 404
     t_b = client.post('/api/auth/tenants', json={'name': '租户B', 'code': 'tenant_m_b'}, headers=ah).json()['id']
     client.post(
