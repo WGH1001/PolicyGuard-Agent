@@ -2,22 +2,74 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
+import { authApi } from '@/api'
+import type { AgreementResponse } from '@/api/types'
 import { useAppStore, type DemoAccountOption } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
 
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const brandingStore = useBrandingStore()
 
 const username = ref<string>('')
 const password = ref<string>('')
+const captchaId = ref<string>('')
+const captchaCode = ref<string>('')
+const captchaImage = ref<string>('')
+const captchaLoading = ref<boolean>(false)
+const agreementAccepted = ref<boolean>(false)
+const agreementDialogVisible = ref<boolean>(false)
+const agreementData = ref<AgreementResponse | null>(null)
 const loading = ref<boolean>(false)
 const showFirstUseAlert = ref<boolean>(false)
+
+const captchaRequired = computed(() => brandingStore.branding.captcha_required)
+const agreementRequired = computed(() => brandingStore.branding.agreement_required)
 
 const showDemoQuickLogin = computed(
   () => appStore.uiFlags.show_demo_login && appStore.uiFlags.demo_accounts.length > 0,
 )
+
+function extractLoginError(err: unknown): string {
+  const axiosErr = err as { response?: { data?: { detail?: unknown } }; message?: string }
+  const detail = axiosErr?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim()
+  }
+  if (detail && typeof detail === 'object' && 'message' in detail) {
+    const msg = (detail as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg.trim()
+  }
+  return axiosErr?.message || '登录失败，请确认后端服务已启动'
+}
+
+async function refreshCaptcha(): Promise<void> {
+  if (!captchaRequired.value || captchaLoading.value) return
+  captchaLoading.value = true
+  try {
+    const res = await authApi.getCaptcha()
+    captchaId.value = res.captcha_id
+    captchaImage.value = res.image_data_url
+    captchaCode.value = ''
+  } catch (err: unknown) {
+    ElMessage.error(extractLoginError(err))
+  } finally {
+    captchaLoading.value = false
+  }
+}
+
+async function openAgreementDialog(): Promise<void> {
+  agreementDialogVisible.value = true
+  if (agreementData.value) return
+  try {
+    agreementData.value = await authApi.getAgreement()
+  } catch {
+    ElMessage.error('加载用户协议与隐私条例失败，请稍后重试')
+  }
+}
 
 const HIGHLIGHTS = [
   {
@@ -57,9 +109,21 @@ async function handleLogin(): Promise<void> {
     ElMessage.warning('请输入密码')
     return
   }
+  if (captchaRequired.value && !captchaCode.value.trim()) {
+    ElMessage.warning('请输入图形验证码')
+    return
+  }
+  if (agreementRequired.value && !agreementAccepted.value) {
+    ElMessage.warning('请先阅读并勾选同意《用户协议》与《隐私条例》')
+    return
+  }
   loading.value = true
   try {
-    const userInfo = await authStore.login(username.value.trim(), password.value)
+    const userInfo = await authStore.login(username.value.trim(), password.value, {
+      captcha_id: captchaRequired.value ? captchaId.value : undefined,
+      captcha_code: captchaRequired.value ? captchaCode.value.trim() : undefined,
+      agreement_accepted: agreementRequired.value ? agreementAccepted.value : undefined,
+    })
     const mustChange = Boolean(userInfo.must_change_password ?? authStore.mustChangePassword)
     if (mustChange) {
       showFirstUseAlert.value = true
@@ -74,19 +138,21 @@ async function handleLogin(): Promise<void> {
       await router.push(redirectPath)
     }
   } catch (err: unknown) {
-    const axiosErr = err as { response?: { data?: { detail?: string } }; message?: string }
-    const detail =
-      axiosErr?.response?.data?.detail ||
-      axiosErr?.message ||
-      '登录失败，请确认后端服务已启动'
-    ElMessage.error(detail)
+    ElMessage.error(extractLoginError(err))
+    if (captchaRequired.value) {
+      void refreshCaptcha()
+    }
   } finally {
     loading.value = false
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   void appStore.fetchUiConfig()
+  await brandingStore.fetchBranding('登录')
+  if (captchaRequired.value) {
+    void refreshCaptcha()
+  }
 })
 </script>
 
@@ -94,10 +160,18 @@ onMounted(() => {
   <div class="login-shell">
     <section class="brand-panel">
       <div class="brand-top">
-        <div class="brand-mark">策</div>
+        <div class="brand-mark">
+          <img
+            v-if="brandingStore.branding.brand_logo_preset === 'custom' && brandingStore.branding.brand_logo_data_url"
+            :src="brandingStore.branding.brand_logo_data_url"
+            :alt="brandingStore.branding.brand_title"
+            class="brand-mark-img"
+          />
+          <span v-else>{{ brandingStore.branding.brand_title.slice(0, 1) || '策' }}</span>
+        </div>
         <div>
-          <div class="brand-title">策衡 · PolicyGuard</div>
-          <div class="brand-sub">企业政策资质预审智能体</div>
+          <div class="brand-title">{{ brandingStore.branding.brand_title }} · PolicyGuard</div>
+          <div class="brand-sub">{{ brandingStore.branding.brand_subtitle || '企业政策资质预审智能体' }}</div>
         </div>
       </div>
 
@@ -165,9 +239,42 @@ onMounted(() => {
           @keyup.enter="handleLogin"
         />
 
+        <template v-if="captchaRequired">
+          <label class="field-label">图形验证码</label>
+          <div class="captcha-row">
+            <el-input
+              v-model="captchaCode"
+              class="captcha-input"
+              size="large"
+              placeholder="请输入 4 位验证码"
+              maxlength="6"
+              clearable
+              @keyup.enter="handleLogin"
+            />
+            <button
+              type="button"
+              class="captcha-img-btn"
+              title="点击刷新验证码"
+              @click="refreshCaptcha"
+            >
+              <img v-if="captchaImage" :src="captchaImage" alt="图形验证码" class="captcha-img" />
+              <span v-else class="captcha-loading">加载中…</span>
+            </button>
+          </div>
+        </template>
+
+        <div v-if="agreementRequired" class="agreement-row">
+          <el-checkbox v-model="agreementAccepted">
+            我已阅读并同意
+          </el-checkbox>
+          <button type="button" class="agreement-link" @click="openAgreementDialog">
+            《用户协议》与《隐私条例》
+          </button>
+        </div>
+
         <button
           class="enter-btn"
-          :disabled="loading || !username || !password"
+          :disabled="loading || !username || !password || (captchaRequired && !captchaCode.trim()) || (agreementRequired && !agreementAccepted)"
           @click="handleLogin"
         >
           {{ loading ? '正在进入系统…' : '登 录 工 作 台' }}
@@ -193,6 +300,31 @@ onMounted(() => {
         </div>
       </div>
     </section>
+
+    <el-dialog
+      v-model="agreementDialogVisible"
+      :title="agreementData?.title || '用户服务协议与内网隐私保护条例'"
+      width="560px"
+    >
+      <div v-if="agreementData" class="agreement-content">
+        <div class="agreement-version">版本：{{ agreementData.version }}</div>
+        <div v-for="sec in agreementData.sections" :key="sec.heading" class="agreement-sec">
+          <h4>{{ sec.heading }}</h4>
+          <p>{{ sec.body }}</p>
+        </div>
+      </div>
+      <div v-else class="agreement-loading">正在加载协议全文…</div>
+      <template #footer>
+        <el-button @click="agreementDialogVisible = false">关闭</el-button>
+        <el-button
+          v-if="agreementRequired"
+          type="primary"
+          @click="agreementAccepted = true; agreementDialogVisible = false"
+        >
+          同意并关闭
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -234,6 +366,14 @@ onMounted(() => {
   justify-content: center;
   font-size: 21px;
   font-weight: 800;
+  overflow: hidden;
+}
+
+.brand-mark-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #ffffff;
 }
 
 .brand-title {
@@ -347,6 +487,91 @@ onMounted(() => {
 
 .form-input {
   margin-bottom: 14px;
+}
+
+.captcha-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.captcha-input {
+  flex: 1;
+}
+
+.captcha-img-btn {
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f1f5f9;
+  height: 40px;
+  width: 128px;
+  overflow: hidden;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.captcha-img {
+  width: 128px;
+  height: 40px;
+  display: block;
+}
+
+.captcha-loading {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.agreement-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  color: #475569;
+  flex-wrap: wrap;
+}
+
+.agreement-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #2563eb;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.agreement-content {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.agreement-version {
+  font-size: 12px;
+  color: #64748b;
+  margin-bottom: 10px;
+}
+
+.agreement-sec h4 {
+  margin: 12px 0 4px;
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.agreement-sec p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #334155;
+}
+
+.agreement-loading {
+  font-size: 13px;
+  color: #64748b;
+  padding: 16px 0;
 }
 
 .enter-btn {

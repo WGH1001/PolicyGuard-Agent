@@ -22,6 +22,9 @@ services:
       - SSO_SECRET=${SSO_SECRET:-}
       - ENABLE_API_DOCS=${ENABLE_API_DOCS:-}
       - ENABLE_DEMO_QUICK_LOGIN=${ENABLE_DEMO_QUICK_LOGIN:-0}
+      - LOGIN_CAPTCHA_REQUIRED=${LOGIN_CAPTCHA_REQUIRED:-1}
+      - LOGIN_AGREEMENT_REQUIRED=${LOGIN_AGREEMENT_REQUIRED:-1}
+      - TRAFFIC_LOG_MAX_ROWS=${TRAFFIC_LOG_MAX_ROWS:-50000}
       - FRAME_ANCESTORS=${FRAME_ANCESTORS:-}
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://policyguard:policyguard-dev-password@postgres:5432/policyguard}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}

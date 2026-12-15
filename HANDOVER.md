@@ -1,7 +1,7 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.1（2026-12-15）
-> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换 `27c82e9`、维护收口 `f971b4c`、C4 `491790a`、去上限+D1+新鲜度 `976ee01`、双湃偏好+D1满额 `92dbb74`、C5 `6ddd4ca`、C6 `c923113`、C7 `9500568`、C3 `2cf63a6` 已提交，C8 一页纸速递、工作台全流程动线与登录页焕新已完成实测验收并随本轮提交（C0–C8 核心业务闭环全数收口）。**
+> 版本：v1.2（2026-12-15）
+> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换 `27c82e9`、维护收口 `f971b4c`、C4 `491790a`、去上限+D1+新鲜度 `976ee01`、双湃偏好+D1满额 `92dbb74`、C5 `6ddd4ca`、C6 `c923113`、C7 `9500568`、C3 `2cf63a6`、C8 `cdd35d9` 已提交；C8.5a（账户安全增强 + 纯 ASGI 流量日志 + 品牌主题样式）已完成复核并随本轮提交。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
@@ -15,7 +15,7 @@
 |---|---|
 | 仓库 | `E:\agent\PolicyGuard-Agent` |
 | 分支 | `main` |
-| 最新 commit | 本轮提交 C8（前序 `2cf63a6` / `9500568` / `c923113` / `6ddd4ca` / `491790a`） |
+| 最新 commit | 本轮提交 C8.5a（前序 `cdd35d9` / `2cf63a6` / `9500568` / `c923113` / `6ddd4ca`） |
 | C1 状态 | **已提交 `966adad`**（13 个文件） |
 | C2 状态 | **已提交 `fbe0237`** + **`f971b4c`** + **`976ee01`**（解除单租户 20 户上限）+ **`92dbb74`**（双湃默认 4 类偏好幂等种子） |
 | C3 状态 | **已提交 `2cf63a6`**；`core/source_guard.py` + `backend/services/{policy,source}.py` + `backend/routers/{policies,sources}.py` + `SourcesPanel.vue` + `PoliciesView.vue` + `AdminSettingsView.vue` + `migrate_c3_sources.py` + `citation_gate.py` 单行兼容 |
@@ -23,21 +23,22 @@
 | C5 状态 | **已提交 `6ddd4ca`**；`core/text_normalize.py` + `core/citation_gate.py` + `backend/services/{interpretation,review}.py` + `backend/routers/{interpretations,reviews}.py` + `PolicyDetailView.vue` + `AdminReviewView.vue` + `CitationPanel.vue` + `migrate_c5_interpretation.py` |
 | C6 状态 | **已提交 `c923113`**；`core/policy_retriever.py` + 共享 `validate_qa_citations` + `backend/services/{self_check,qa}.py` + `backend/routers/{self_checks,qa}.py` + `SelfCheckPanel.vue` + `QaView.vue` + `migrate_c6_qa.py` + 50 题评测集 |
 | C7 状态 | **已提交 `9500568`**；`core/clause_diff.py` + `backend/services/{watchlist,calendar}.py` + `backend/routers/{watchlist,calendar}.py` + `ClauseDiffDrawer.vue` + `WatchlistView.vue` + `CalendarView.vue` + `MatchTier.vue`/`PolicyDetailView.vue` 快捷认领 + `migrate_c7_watchlist.py` |
-| C8 状态 | **已验收并随本轮提交**；`core/handout.py`（ISO/IEC 18004 V1–V10 QR SVG）+ `backend/routers/handouts.py` + 双锁 `/api/config/ui` + `HandoutView.vue`/`OverviewView.vue`/`LoginView.vue` + `App.vue` 打印样式 + 各页直达联动 |
+| C8 状态 | **已提交 `cdd35d9`**；`core/handout.py`（ISO/IEC 18004 V1–V10 QR SVG）+ `backend/routers/handouts.py` + 双锁 `/api/config/ui` + `HandoutView.vue`/`OverviewView.vue`/`LoginView.vue` + `App.vue` 打印样式 + `selectedAvailableId` 修复 |
+| C8.5a 状态 | **已验收并随本轮提交**；`core/platform_security.py` + `backend/middleware/traffic_log.py`（纯 ASGI）+ `backend/routers/platform.py` + `branding.ts` + `BrandingThemePanel.vue` + `migrate_c8_5a_security_logs_branding.py` + 登录验证码/协议/密码策略/五分类日志/品牌主题 |
 | 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，`PRIVATE_API_KEY` 已配置）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
-| C4 / C5 / C6 / C7 / C3 / C8 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`docs/cards/C8-一页纸速递与全流程动线卡.md`（随 C8 本轮一并提交） |
+| C4 / C5 / C6 / C7 / C3 / C8 / C8.5a 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`docs/cards/C8.5a-账户安全增强_日志与品牌主题卡.md`（随本轮一并提交）；`C8.5b` 卡待推进 |
 | PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
-| 下一 AI 首条纪律 | **进入 C8.5（通用平台规范对齐）前先列卡面与文件白名单，未确认前不得 commit/amend。** |
+| 下一 AI 首条纪律 | **接下来推进 C8.5b（多类型通知中心、字典管理、全站搜索筛选排序）；未确认前不得 commit/amend。** |
 
 ### 0.2 实测快照（2026-12-15）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | 容器化 `pytest tests/ -q`（挂 `data/migration:ro`）→ **101 passed in 106.22s**（0 warnings；C0 15 + C1 10 + C2 17 + C4 15 + D1 3 + C5 8 + C6 7 + C7 16 + C3 6 + C8 4） |
-| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 7.16s`（`vendor-element-plus` `425.80 kB`） |
+| Python 测试 | 容器化 `pytest tests/ -q`（挂 `data/migration:ro`）→ **109 passed in 131.54s**（0 warnings；C0–C8 共 101 + C8.5a 8） |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 6.25s`（`vendor-element-plus` `432.90 kB`） |
 | 四容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
 | Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（线上 JS 包已确认 `policyguard_auth=True`、`cra_auth=False`） |
-| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py`、`scripts/migrate_c5_interpretation.py`、`scripts/migrate_c6_qa.py`、`scripts/migrate_c7_watchlist.py`、`scripts/migrate_c3_sources.py`（均二次执行幂等无新增） |
+| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py`、`scripts/migrate_c5_interpretation.py`、`scripts/migrate_c6_qa.py`、`scripts/migrate_c7_watchlist.py`、`scripts/migrate_c3_sources.py`、`scripts/migrate_c8_5a_security_logs_branding.py`（均二次执行幂等无新增） |
 | 本地裸跑后端 | 约定端口 `8020`；当前未启动。需要时：`uvicorn backend.main:app --host 127.0.0.1 --port 8020` |
 | 健康检查 | `http://127.0.0.1:8084/api/health/ready` → `{"status":"ready","checks":{"database":"ok","redis":"ok"},"version":"0.1.0"}` |
 | 容器数据 | 全局政策库：**188 政策**（基线 `pi_export_20261211` 167 篇未动，含 36 `link_only`；增量 `beijing_2027_batch` **21/21 篇** / 21 文件 / 1,424 条款 / 57 `policy_industries` / 6 `application_windows`，`sha_bad=0`/`slice_bad=0`/`cl_sha_bad=0`）；演示企业：`北京双湃智安`（`110000` / `I65` / `confirmed` / `is_active=true` / 默认 4 类 `policy_types=['资质认定','财政补贴','税收优惠','研发创新']`，`strong=9`/`possible=10`/`closed_excluded=9`） |
@@ -45,7 +46,8 @@
 | C6 实测 | 已提交 `c923113`；6 篇含条件政策扩展名均为 `.html`（0 `.pdf`）；`8084` 实测 31 条条件 / 152 条可追问 / 0-Token 拒答；50 题评测 **50/50** |
 | C7 实测 | 已提交 `9500568`；`migrate_c7_watchlist.py` PG16/SQLite 双跑幂等；`8084` 实库冒烟全通；离线双版本 `clause_diff` 全绿 |
 | C3 实测 | 已提交 `2cf63a6`；`migrate_c3_sources.py` PG16/SQLite 双跑幂等；`8084` 实库 188/362/36 冒烟全通并已还原 |
-| C8 实测 | 独立 QR 解码器往返校验 V1/V6/V7/V8/V9/V10 全绿（含标准 BCH 向量、RS 伴随式为 0、V10 混合块交织与 100+ 字节 `.gov.cn` 长链）；`/api/config/ui` 双锁测试全绿；`8084` 实库核验：`ui_config` 默认关闭、`POL-BJ27-001` 诚实返回 `absent (pending_review, has_qr=True)`（未擅自批准 C5 复核单）、`POL-BJ-HITECH-2026` 返回 `absent (not_generated)`、`link_only` 返回 `absent (link_only)`；工作台全真实统计（188 篇 / 152 正文 / 36 外链 / `9/10` 匹配 / 1 待复核 / 36 来源） |
+| C8 实测 | 已提交 `cdd35d9`；独立 QR 解码器往返校验 V1/V6/V7/V8/V9/V10 全绿；`/api/config/ui` 双锁测试全绿；`8084` 实库核验通过 |
+| C8.5a 实测 | `migrate_c8_5a_security_logs_branding.py` PG16 双跑幂等（首跑写入默认 `platform_settings` 行、新增 `audit_logs.category` 与索引、回填 `76` 条历史审计；二跑全 `false`/`0`）；`nginx -> app` 实库冒烟全通：默认 `captcha_required=true` & `agreement_required=true`、`/api/config/ui` 结构未变、SVG 验证码签发正常、未勾协议/缺验证码均 `422` 拦截、五分类审计 `total=76`、流量日志已落库（`total=8`）、主题切换 `slate -> light` 已恢复默认 |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
 
 **容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**
@@ -133,7 +135,7 @@ docker compose run --rm --no-deps `
 
 ### 0.5 建议接手顺序
 
-1. 推进 **C8.5**（通用平台规范对齐：图形验证码、用户/隐私协议、账密复杂度、ASGI 流量日志、Logo/标题/背景主题、多类型通知中心、字典管理、全站搜索筛选排序，参考 `WebOperon-Agent` W22/W23）。
+1. 推进 **C8.5b**（多类型通知中心、功能/用户分组字典管理、全站搜索筛选排序）。
 2. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），使 `/handout` 实库可直接演示已发布 A4 速递，随后进入 **C9（209 内网部署）→ C10（验收/PPT/演示视频）**。
 
 ---
@@ -144,11 +146,11 @@ docker compose run --rm --no-deps `
 |---|---|
 | 主基座 | `Contract-Review-Agent` v2.0.39 已复制；C0 已删合同路由/页面，合同实现仅保留在独立仓库 `E:/agent/Contract-Review-Agent` |
 | 基座原始文档 | 独立仓库 `E:/agent/Contract-Review-Agent`（不在本仓复制） |
-| 新工程契约 | 根 `AGENTS.md`；`INTERFACE.md`（v0.9）；本文件 |
+| 新工程契约 | 根 `AGENTS.md`；`INTERFACE.md`（v1.0）；本文件 |
 | 架构方案 | `docs/architecture/00-架构方案.md`（C0 已按此落地，已补官方来源采集与代理合规边界） |
 | 页面/路由 | `docs/architecture/01-页面与路由清单.md`（C0 已按此落地） |
 | 算法蓝本 | `docs/architecture/02-核心算法移植蓝本.md` |
-| 任务卡 | `docs/architecture/03-任务卡总览.md`（C0–C8 核心业务闭环已全数提交；下一阶段为 C8.5） |
+| 任务卡 | `docs/architecture/03-任务卡总览.md`（C0–C8 与 C8.5a 已提交；下一阶段为 C8.5b） |
 | 数据包 | `data/migration/pi_export_20261211/`（76 MB，`VERIFY.json` 全绿） |
 | 旧包 | 原包只读；体检副本 `E:/agent/PI-agent-handover-reference` |
 | 旧容器 | `pi_handover_20261125` 已 down；其他项目容器未动 |
@@ -172,7 +174,7 @@ docker compose run --rm --no-deps `
 
 ## 3. 下一步
 
-1. 推进 **C8.5**（通用平台规范对齐）任务卡与实施。
+1. 推进 **C8.5b**（通知中心、字典管理与全站搜索筛选排序）实施与验收。
 2. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），使 `/handout` 实库可直接演示已发布 A4 速递。
 3. C9（209 内网部署）→ C10（验收材料与演示视频）。
 
@@ -188,7 +190,7 @@ docker compose run --rm --no-deps `
 - 原计划 `8083` 被 `gemini-web2api-go.exe` 占用，C0 收尾已改用 `8084`；8084 已核验 `127.0.0.1 / 0.0.0.0 / [::]` 均无占用。
 - 36 篇仅外链政策无正文；统一标「正文待补充（仅外链）」，不进自动解读/引用/问答，不补抓。
 - 数据包 76 MB 不入 git；重新生成用 `scripts/export_pi_data.py`。
-- C8.5 尚未实现；C0–C8 核心业务闭环已全部提交，全站占位页已全部清零。
+- C8.5a 已复核提交，C8.5b 尚未实现；C0–C8 核心业务闭环已全部提交，全站占位页已全部清零。
 - 官方采集与代理合规边界（C3 约束）：已登记政务渠道（`*.gov.cn` 等）定向采集 + 手动导入/离线包保底合规；严禁爬取查策网等第三方商业聚合平台或全量公众号；`pytest` 100% 离线化（HTML fixture）；采集器 HTTP 客户端默认 `trust_env=False`，遇 `198.18.0.0/15` TUN Fake-IP 拦截须在日志明确提示检查 `fake-ip-filter`。
 
 ## 5. 运行入口（C0 已实测）

@@ -11,11 +11,13 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    BrandingThemePanel: typeof import('./src/components/BrandingThemePanel.vue')['default']
     CitationPanel: typeof import('./src/components/CitationPanel.vue')['default']
     ClauseDiffDrawer: typeof import('./src/components/ClauseDiffDrawer.vue')['default']
     ElAlert: typeof import('element-plus/es/components/alert/index')['ElAlert']
     ElButton: typeof import('element-plus/es/components/button/index')['ElButton']
     ElCard: typeof import('element-plus/es/components/card/index')['ElCard']
+    ElCheckbox: typeof import('element-plus/es/components/checkbox/index')['ElCheckbox']
     ElDatePicker: typeof import('element-plus/es/components/date-picker/index')['ElDatePicker']
     ElDialog: typeof import('element-plus/es/components/dialog/index')['ElDialog']
     ElDivider: typeof import('element-plus/es/components/divider/index')['ElDivider']
@@ -28,6 +30,7 @@ declare module 'vue' {
     ElFormItem: typeof import('element-plus/es/components/form/index')['ElFormItem']
     ElIcon: typeof import('element-plus/es/components/icon/index')['ElIcon']
     ElInput: typeof import('element-plus/es/components/input/index')['ElInput']
+    ElInputNumber: typeof import('element-plus/es/components/input-number/index')['ElInputNumber']
     ElMenu: typeof import('element-plus/es/components/menu/index')['ElMenu']
     ElMenuItem: typeof import('element-plus/es/components/menu/index')['ElMenuItem']
     ElOption: typeof import('element-plus/es/components/select/index')['ElOption']

@@ -261,18 +261,61 @@ def require_reviewer(user_payload: Optional[dict]) -> dict:
     return user_payload
 
 
+def classify_audit_category(action: Optional[str], target: Optional[str] = None) -> str:
+    """将审计动作确定性归入 4 类业务审计分类。"""
+    act = (action or '').strip().lower()
+    tgt = (target or '').strip().lower()
+
+    if (
+        ('review' in act and any(k in act for k in ('approve', 'reject', 'revise', 'revision', 'decision')))
+        or ('/api/reviews/' in tgt and ('decide' in tgt or 'decision' in act or 'review' in act))
+        or act in ('policy_status_update', 'update_policy_status', 'policy_status_change', 'review_decision')
+        or ('/api/policies/' in tgt and tgt.endswith('/status'))
+    ):
+        return 'approval_action'
+
+    if (
+        act.startswith('admin_')
+        or act in (
+            'create_user', 'update_user', 'reset_password',
+            'create_tenant', 'update_tenant',
+            'update_security_policy', 'update_branding', 'upload_branding_logo',
+        )
+        or any(p in tgt for p in (
+            '/api/auth/users', '/api/auth/tenants',
+            '/api/platform/security-policy', '/api/platform/branding',
+        ))
+    ):
+        return 'permission_change'
+
+    if (
+        any(k in act for k in ('model_config', 'source_', 'manual_import', 'policy_import', 'policy_source', 'export'))
+        or any(p in tgt for p in ('/api/model-config', '/api/sources', '/api/policies/import'))
+    ):
+        return 'other_feature'
+
+    return 'user_operation'
+
+
 def record_audit(session_factory, user_name: str, role: str, tenant_id,
-                 action: str, target: str = None, detail: str = None) -> None:
+                 action: str, target: str = None, detail: str = None,
+                 category: str = None) -> None:
     """写一条审计日志（独立短 Session，失败静默——审计绝不阻断主流程）。"""
     try:
         from backend.models import AuditLog
         from datetime import datetime
+        resolved_category = (
+            str(category).strip()
+            if isinstance(category, str) and category.strip()
+            else classify_audit_category(action, target)
+        )
         session = session_factory()
         try:
             session.add(AuditLog(
                 user_name=str(user_name or 'anonymous'),
                 role=str(role or 'anonymous'),
                 tenant_id=int(tenant_id) if tenant_id is not None else None,
+                category=resolved_category,
                 action=str(action),
                 target=str(target) if target is not None else None,
                 detail=str(detail) if detail is not None else None,

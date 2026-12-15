@@ -13,12 +13,22 @@ import re
 import time
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func
 
 from backend import auth as auth_mod
 from backend import throttle as throttle_mod
-from backend.models import Tenant, User
+from backend.models import PlatformSetting, Tenant, User
+from core.platform_security import (
+    check_and_record_captcha_rate,
+    extract_client_ip,
+    get_agreement_payload,
+    issue_captcha,
+    normalize_password_policy,
+    resolve_effective_security_flags,
+    validate_password_against_policy,
+    verify_captcha,
+)
 from backend.schemas import (
     AdminUserCreateRequest,
     AdminUserOut,
@@ -48,11 +58,27 @@ def _validate_username(raw_username: str) -> str:
     return cleaned
 
 
-def _validate_password(raw_password: str) -> str:
-    pw = (raw_password or '').strip()
-    if len(pw) < 6:
-        raise HTTPException(status_code=422, detail='密码长度不能少于 6 位')
-    return pw
+def _load_security_settings(session_factory) -> tuple[dict, bool, bool]:
+    session = session_factory()
+    try:
+        row = session.query(PlatformSetting).filter_by(id=1).first()
+        policy = normalize_password_policy(row)
+        cap_req, agr_req = resolve_effective_security_flags(row)
+        return policy, cap_req, agr_req
+    except Exception:
+        return normalize_password_policy(None), *resolve_effective_security_flags(None)
+    finally:
+        session.close()
+
+
+def _validate_password(raw_password: str, policy: Optional[dict] = None) -> str:
+    ok, cleaned, err_msg = validate_password_against_policy(raw_password, policy)
+    if not ok:
+        raise HTTPException(
+            status_code=422,
+            detail={'code': 'password_policy_violation', 'message': err_msg},
+        )
+    return cleaned
 
 
 def _validate_role(raw_role: str) -> str:
@@ -104,23 +130,60 @@ def create_auth_router(session_factory) -> APIRouter:
     """构建登录与密码管理路由（依赖注入版）。"""
     router = APIRouter(prefix='/api/auth', tags=['auth'])
 
+    @router.get('/captcha')
+    def get_captcha(request: Request):
+        """签发纯离线 SVG 一次性图形验证码（按 IP 限流 30 次/分钟）。"""
+        client_host = request.client.host if request.client is not None else ''
+        client_ip = extract_client_ip(request.headers, client_host)
+        if not check_and_record_captcha_rate(client_ip):
+            raise HTTPException(
+                status_code=429,
+                detail={'code': 'captcha_rate_limited', 'message': '验证码获取过于频繁，请稍后再试'},
+            )
+        return issue_captcha()
+
+    @router.get('/agreement')
+    def get_agreement():
+        """返回用户服务协议与内网隐私保护条例全文。"""
+        return get_agreement_payload()
+
     @router.post('/login')
     def login(body: dict):
         """登录（bcrypt 密码校验；SSO 建号用户未设密码时引导走 SSO/重置）：
 
         规格:
-            1. body = {'username': str, 'password'?: str|None}——username 缺失/空白 422；
-            2. users 表按 username 精确查询，不存在 404（"用户不存在，请检查用户名或联系管理员"）；
-            3. password_hash 非空时必须携带非空 password 且通过 bcrypt 校验，
+            1. body = {'username': str, 'password'?: str|None,
+               'captcha_id'?: str, 'captcha_code'?: str, 'agreement_accepted'?: bool}；
+            2. 当策略启用协议勾选或图形验证码时，先校验协议与验证码再查用户（避免信息泄漏）；
+            3. users 表按 username 精确查询，不存在 404（"用户不存在，请检查用户名或联系管理员"）；
+            4. password_hash 非空时必须携带非空 password 且通过 bcrypt 校验，
                否则 401（"用户名或密码错误"）；
-            4. password_hash 为空的 SSO 建号用户不允许密码登录，返回 401 并提示通过 SSO 登录；
-            5. auth_mod.create_token(username, role, tenant_id) 签发；
-            6. 审计留痕：action='login', target=f'user:{username}'；
-            7. 返回 {'token': str, 'must_change_password': bool,
+            5. password_hash 为空的 SSO 建号用户不允许密码登录，返回 401 并提示通过 SSO 登录；
+            6. auth_mod.create_token(username, role, tenant_id) 签发；
+            7. 审计留痕：action='login', target=f'user:{username}'；
+            8. 返回 {'token': str, 'must_change_password': bool,
                'user': {'username', 'display_name', 'role', 'tenant_id', 'must_change_password'}}。
         """
         if not isinstance(body, dict):
             raise HTTPException(status_code=422, detail='请求体必须为 JSON 对象')
+        _, captcha_required, agreement_required = _load_security_settings(session_factory)
+        if agreement_required and body.get('agreement_accepted') is not True:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    'code': 'agreement_required',
+                    'message': '请先阅读并勾选同意《用户协议》与《隐私条例》',
+                },
+            )
+        if captcha_required:
+            if not verify_captcha(body.get('captcha_id'), body.get('captcha_code')):
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        'code': 'captcha_invalid',
+                        'message': '验证码错误或已过期，请刷新重试',
+                    },
+                )
         raw_username = body.get('username')
         if not isinstance(raw_username, str) or not raw_username.strip():
             raise HTTPException(status_code=422, detail='username 不能为空')
@@ -430,10 +493,12 @@ def create_auth_router(session_factory) -> APIRouter:
 
         raw_new = body.get('new_password')
         if not isinstance(raw_new, str) or not raw_new.strip():
-            raise HTTPException(status_code=422, detail='new_password 不能为空')
-        new_password = raw_new.strip()
-        if len(new_password) < 6:
-            raise HTTPException(status_code=422, detail='new_password 长度不能少于 6 位')
+            raise HTTPException(
+                status_code=422,
+                detail={'code': 'password_policy_violation', 'message': 'new_password 不能为空'},
+            )
+        policy, _, _ = _load_security_settings(session_factory)
+        new_password = _validate_password(raw_new, policy)
 
         raw_old = body.get('old_password')
         username = str(user_payload.get('sub') or '').strip()
@@ -726,9 +791,9 @@ def create_auth_router(session_factory) -> APIRouter:
         """[Admin] 新建员工账号并归属指定部门与角色。"""
         admin = auth_mod.require_admin(user_payload)
         username = _validate_username(body.username)
-        password = _validate_password(body.password)
         role = _validate_role(body.role)
         display_name = (body.display_name or '').strip() or username
+        policy, _, _ = _load_security_settings(session_factory)
 
         session = session_factory()
         try:
@@ -741,6 +806,8 @@ def create_auth_router(session_factory) -> APIRouter:
             existing = session.query(User).filter_by(username=username).first()
             if existing is not None:
                 raise HTTPException(status_code=409, detail=f'用户名「{username}」已存在')
+
+            password = _validate_password(body.password, policy)
 
             now = datetime.now()
             user = User(
@@ -883,7 +950,8 @@ def create_auth_router(session_factory) -> APIRouter:
     ):
         """[Admin] 管理员为指定账号重置登录密码（审计绝不记录明文或哈希）。"""
         admin = auth_mod.require_admin(user_payload)
-        new_pw = _validate_password(body.new_password)
+        policy, _, _ = _load_security_settings(session_factory)
+        new_pw = _validate_password(body.new_password, policy)
 
         session = session_factory()
         try:

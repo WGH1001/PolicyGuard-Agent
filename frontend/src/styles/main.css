@@ -9,6 +9,9 @@
   --purple-soft: #f3e8ff;
   --bg: #f1f5f9;
   --card: #ffffff;
+  --header-bg: #ffffff;
+  --sidebar-bg: #0f172a;
+  --sidebar-hover: #1e293b;
   --line: #e2e8f0;
   --txt: #0f172a;
   --txt-sec: #475569;
@@ -25,6 +28,46 @@
   --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
   --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
   --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.22);
+}
+
+[data-theme="slate"] {
+  --navy: #1e293b;
+  --navy-light: #334155;
+  --blue: #2f5d80;
+  --blue-hover: #244a66;
+  --blue-soft: #eaf1f7;
+  --indigo: #426a8c;
+  --bg: #e9eef3;
+  --card: #f8fafc;
+  --header-bg: #f8fafc;
+  --sidebar-bg: #233344;
+  --sidebar-hover: #30455c;
+  --line: #cbd5e1;
+  --txt: #0f172a;
+  --txt-sec: #334155;
+  --mut: #475569;
+}
+
+[data-theme="navy"] {
+  --navy: #e2e8f0;
+  --navy-light: #1e3a5f;
+  --blue: #38bdf8;
+  --blue-hover: #0ea5e9;
+  --blue-soft: rgba(56, 189, 248, 0.16);
+  --indigo: #60a5fa;
+  --bg: #0f1d33;
+  --card: #152640;
+  --header-bg: #0c192d;
+  --sidebar-bg: #091324;
+  --sidebar-hover: #172c4b;
+  --line: #274063;
+  --txt: #e2e8f0;
+  --txt-sec: #cbd5e1;
+  --mut: #94a3b8;
+  --red-soft: rgba(220, 38, 38, 0.18);
+  --orange-soft: rgba(234, 88, 12, 0.18);
+  --amber-soft: rgba(217, 119, 6, 0.18);
+  --green-soft: rgba(22, 163, 74, 0.18);
 }
 
 * {
@@ -132,4 +175,35 @@ textarea {
 .tag-pill.run {
   background: var(--blue-soft);
   color: var(--blue);
+}
+
+@media print {
+  :root,
+  [data-theme="slate"],
+  [data-theme="navy"],
+  html,
+  body,
+  #app {
+    --navy: #0f172a !important;
+    --navy-light: #1e293b !important;
+    --blue: #2563eb !important;
+    --blue-hover: #1d4ed8 !important;
+    --blue-soft: #eff6ff !important;
+    --indigo: #4f46e5 !important;
+    --bg: #ffffff !important;
+    --card: #ffffff !important;
+    --header-bg: #ffffff !important;
+    --sidebar-bg: #0f172a !important;
+    --sidebar-hover: #1e293b !important;
+    --line: #e2e8f0 !important;
+    --txt: #0f172a !important;
+    --txt-sec: #475569 !important;
+    --mut: #64748b !important;
+    --red-soft: #fef2f2 !important;
+    --orange-soft: #fff7ed !important;
+    --amber-soft: #fffbeb !important;
+    --green-soft: #f0fdf4 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
 }

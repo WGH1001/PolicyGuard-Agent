@@ -17,13 +17,16 @@ import {
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
+import { useBrandingStore } from '@/stores/branding'
 import { useProfileStore } from '@/stores/profile'
 import ModelConfigForm from '@/components/ModelConfigForm.vue'
+import type { BrandTheme } from '@/api/types'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const brandingStore = useBrandingStore()
 const profileStore = useProfileStore()
 
 const isStandalonePage = computed(
@@ -54,9 +57,23 @@ const activeMenuPath = computed(() => {
 
 const modelConfigDialogVisible = ref(false)
 
+function currentPageTitle(): string | undefined {
+  return typeof route.meta.title === 'string' ? route.meta.title : undefined
+}
+
 function handleUserCommand(cmd: string): void {
   if (cmd === 'model-config') {
     modelConfigDialogVisible.value = true
+    return
+  }
+  if (cmd === 'theme-default') {
+    brandingStore.setPersonalTheme(null, currentPageTitle())
+    ElMessage.success('已恢复跟随平台默认主题')
+    return
+  }
+  if (cmd === 'theme-light' || cmd === 'theme-slate' || cmd === 'theme-navy') {
+    brandingStore.setPersonalTheme(cmd.replace('theme-', '') as BrandTheme, currentPageTitle())
+    ElMessage.success('已切换本地预览主题')
     return
   }
   if (cmd === 'settings') {
@@ -80,6 +97,13 @@ function handleUserCommand(cmd: string): void {
 }
 
 watch(
+  () => [route.meta.title, brandingStore.branding.brand_title] as const,
+  ([pageTitle]) => {
+    brandingStore.applyThemeAndTitle(typeof pageTitle === 'string' ? pageTitle : undefined)
+  },
+)
+
+watch(
   () => [authStore.isAuthenticated, isStandalonePage.value] as const,
   ([authed, standalone]) => {
     if (authed && !standalone) {
@@ -92,6 +116,7 @@ watch(
 
 onMounted(() => {
   void appStore.fetchUiConfig()
+  void brandingStore.fetchBranding(currentPageTitle())
   if (authStore.isAuthenticated && !isStandalonePage.value) {
     void authStore.refreshMe()
     void authStore.fetchTenants()
@@ -106,9 +131,52 @@ onMounted(() => {
   <div v-else class="app-shell" :class="{ 'is-embed': isEmbedMode }">
     <header class="app-header">
       <div class="brand-area" @click="router.push('/overview')">
-        <span class="brand-logo">策</span>
-        <span class="brand-title">策衡</span>
-        <span class="brand-sub">企业政策资质预审</span>
+        <span class="brand-logo">
+          <img
+            v-if="brandingStore.branding.brand_logo_preset === 'custom' && brandingStore.branding.brand_logo_data_url"
+            :src="brandingStore.branding.brand_logo_data_url"
+            :alt="brandingStore.branding.brand_title"
+            class="brand-logo-img"
+          />
+          <svg
+            v-else-if="brandingStore.branding.brand_logo_preset === 'compass'"
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <polygon points="10,10 16,8 14,14 8,16" fill="currentColor" />
+          </svg>
+          <svg
+            v-else-if="brandingStore.branding.brand_logo_preset === 'seal'"
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+            <path d="M8 9h8M8 12h8M8 15h5" />
+          </svg>
+          <svg
+            v-else
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+          >
+            <path d="M12 3l7 3v5c0 5-3.2 8.4-7 10-3.8-1.6-7-5-7-10V6l7-3z" />
+            <path d="M9 12l2 2 4-4" />
+          </svg>
+        </span>
+        <span class="brand-title">{{ brandingStore.branding.brand_title }}</span>
+        <span v-if="brandingStore.branding.brand_subtitle" class="brand-sub">{{ brandingStore.branding.brand_subtitle }}</span>
         <span class="env-badge">{{ appStore.envBadge }}</span>
       </div>
 
@@ -161,6 +229,12 @@ onMounted(() => {
               <el-icon><Key /></el-icon>
               <span>修改密码</span>
             </el-dropdown-item>
+            <el-dropdown-item divided command="theme-light">主题：默认浅色</el-dropdown-item>
+            <el-dropdown-item command="theme-slate">主题：石板灰蓝</el-dropdown-item>
+            <el-dropdown-item command="theme-navy">主题：深蓝指挥台</el-dropdown-item>
+            <el-dropdown-item v-if="brandingStore.personalTheme !== null" command="theme-default">
+              恢复平台默认主题
+            </el-dropdown-item>
             <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
           </el-dropdown-menu>
         </template>
@@ -172,7 +246,7 @@ onMounted(() => {
         <el-menu
           :default-active="activeMenuPath"
           router
-          background-color="#0f172a"
+          background-color="transparent"
           text-color="#cbd5e1"
           active-text-color="#ffffff"
           class="policy-side-menu"
@@ -260,7 +334,7 @@ onMounted(() => {
 
 .app-header {
   height: 58px;
-  background: #ffffff;
+  background: var(--header-bg, #ffffff);
   border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
@@ -290,6 +364,14 @@ onMounted(() => {
   font-size: 15px;
   font-weight: 800;
   color: #fff;
+  overflow: hidden;
+}
+
+.brand-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #ffffff;
 }
 
 .brand-title {
@@ -417,7 +499,7 @@ onMounted(() => {
 
 .app-sidebar {
   width: 224px;
-  background: var(--navy);
+  background: var(--sidebar-bg, var(--navy));
   color: #cbd5e1;
   display: flex;
   flex-direction: column;
@@ -460,7 +542,7 @@ onMounted(() => {
 }
 
 :deep(.el-menu-item:hover) {
-  background: var(--navy-light) !important;
+  background: var(--sidebar-hover, var(--navy-light)) !important;
 }
 
 .sidebar-footer {

@@ -100,11 +100,18 @@ export interface AdminUserResetPasswordPayload {
   new_password: string
 }
 
+export type AuditCategory =
+  | 'user_operation'
+  | 'permission_change'
+  | 'approval_action'
+  | 'other_feature'
+
 export interface AuditLogOut {
   id: number
   user_name: string
   role: string
   tenant_id?: number | null
+  category?: AuditCategory | string | null
   action: string
   target?: string | null
   detail?: string | null
@@ -1144,4 +1151,116 @@ export interface HandoutResponse {
   published_at: string | null
   generated_at: string
   disclaimer: string
+}
+
+// ── C8.5a: 验证码 / 协议 / 流量日志 / 品牌主题与安全策略 ─────────────────────
+
+export interface LoginExtraPayload {
+  captcha_id?: string
+  captcha_code?: string
+  agreement_accepted?: boolean
+}
+
+export interface CaptchaResponse {
+  captcha_id: string
+  image_data_url: string
+  expires_in_sec: number
+}
+
+export interface AgreementSection {
+  heading: string
+  body: string
+}
+
+export interface AgreementResponse {
+  version: string
+  title: string
+  sections: AgreementSection[]
+}
+
+export interface TrafficLogItem {
+  id: number
+  method: string
+  path: string
+  query_redacted: string | null
+  status_code: number
+  latency_ms: number
+  request_bytes: number
+  response_bytes: number
+  client_ip_masked: string | null
+  user_agent: string | null
+  user_name: string | null
+  role: string | null
+  tenant_id: number | null
+  created_at: string | null
+}
+
+export interface TrafficLogSummary {
+  total_requests: number
+  error_requests: number
+  avg_latency_ms: number
+  total_response_bytes: number
+}
+
+export interface TrafficLogListResponse {
+  total: number
+  summary: TrafficLogSummary
+  items: TrafficLogItem[]
+}
+
+export type BrandLogoPreset = 'shield' | 'compass' | 'seal' | 'custom'
+export type BrandTheme = 'light' | 'slate' | 'navy'
+
+export interface PasswordPolicySummary {
+  min_length: number
+  require_upper: boolean
+  require_lower: boolean
+  require_digit: boolean
+  require_special: boolean
+  hint: string
+}
+
+export interface PlatformBranding {
+  brand_title: string
+  brand_subtitle: string
+  brand_logo_preset: BrandLogoPreset
+  brand_logo_data_url: string | null
+  brand_theme: BrandTheme
+  captcha_required: boolean
+  agreement_required: boolean
+  agreement_version: string
+  password_policy: PasswordPolicySummary
+}
+
+export interface PlatformBrandingUpdatePayload {
+  brand_title: string
+  brand_subtitle?: string
+  brand_logo_preset?: BrandLogoPreset
+  brand_theme?: BrandTheme
+  clear_logo?: boolean
+}
+
+export interface SecurityPolicy {
+  password_min_length: number
+  password_require_upper: boolean
+  password_require_lower: boolean
+  password_require_digit: boolean
+  password_require_special: boolean
+  login_captcha_required: boolean | null
+  login_agreement_required: boolean | null
+  effective_captcha_required: boolean
+  effective_agreement_required: boolean
+  password_policy_hint: string
+  updated_by: string | null
+  updated_at: string | null
+}
+
+export interface SecurityPolicyUpdatePayload {
+  password_min_length: number
+  password_require_upper: boolean
+  password_require_lower: boolean
+  password_require_digit: boolean
+  password_require_special: boolean
+  login_captcha_required: boolean | null
+  login_agreement_required: boolean | null
 }

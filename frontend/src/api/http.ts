@@ -26,14 +26,17 @@ http.interceptors.request.use(
   (error) => Promise.reject(error),
 )
 
-// 响应拦截器：401 自动清除本地会话并跳转 /login（公开分享页 /share/ 豁免，防清会话或误跳登录）
+// 响应拦截器：401 自动清除本地会话并跳转 /login（公开分享页与登录/改密表单请求豁免，防输错旧密码误踢登）
 http.interceptors.response.use(
   (response: AxiosResponse) => response,
   (error) => {
     if (error?.response?.status === 401) {
       const onPublicShare =
         typeof window !== 'undefined' && window.location.pathname.startsWith('/share/')
-      if (!onPublicShare) {
+      const reqUrl = String(error?.config?.url || '')
+      const isAuthFormEndpoint =
+        reqUrl.includes('/auth/password') || reqUrl.includes('/auth/login')
+      if (!onPublicShare && !isAuthFormEndpoint) {
         localStorage.removeItem(AUTH_STORAGE_KEY)
         if (window.location.pathname !== '/login') {
           window.location.href = '/login'

@@ -6,11 +6,13 @@ import type {
   AdminUserResetPasswordPayload,
   AdminUserUpdatePayload,
   AgentManifest,
+  AgreementResponse,
   AuditLogListResponse,
   CalendarListResponse,
   CalendarObligationItem,
   CalendarObligationUpdatePayload,
   CalendarSyncResponse,
+  CaptchaResponse,
   ChangePasswordRequest,
   ChangePasswordResponse,
   EnterpriseCreatePayload,
@@ -22,10 +24,13 @@ import type {
   HandoutResponse,
   HealthReadyResponse,
   InterpretationResponse,
+  LoginExtraPayload,
   LoginResponse,
   MatchResponse,
   MatchSummaryResponse,
   MeResponse,
+  PlatformBranding,
+  PlatformBrandingUpdatePayload,
   PolicyDetailResponse,
   PolicyDiffResponse,
   PolicyFacetsResponse,
@@ -46,6 +51,8 @@ import type {
   ReviewDecisionResponse,
   ReviewListResponse,
   ReviewTaskDetail,
+  SecurityPolicy,
+  SecurityPolicyUpdatePayload,
   SelfCheckResponse,
   SelfCheckSubmitPayload,
   SmartIntakePayload,
@@ -54,6 +61,7 @@ import type {
   TenantOption,
   TenantOut,
   TenantUpdatePayload,
+  TrafficLogListResponse,
   UserModelConfigOut,
   UserModelConfigSavePayload,
   UserModelConfigTestPayload,
@@ -68,8 +76,18 @@ import type {
 } from './types'
 
 export const authApi = {
-  login(username: string, password: string): Promise<LoginResponse> {
-    return post<LoginResponse>('/auth/login', { username, password })
+  getCaptcha(): Promise<CaptchaResponse> {
+    return get<CaptchaResponse>('/auth/captcha')
+  },
+  getAgreement(): Promise<AgreementResponse> {
+    return get<AgreementResponse>('/auth/agreement')
+  },
+  login(username: string, password: string, extra?: LoginExtraPayload): Promise<LoginResponse> {
+    return post<LoginResponse>('/auth/login', {
+      username,
+      password,
+      ...(extra || {}),
+    })
   },
   me(): Promise<MeResponse> {
     return get<MeResponse>('/auth/me')
@@ -115,6 +133,7 @@ export const auditApi = {
   listLogs(params?: {
     user_name?: string
     action?: string
+    category?: string
     tenant_id?: number
     page?: number
     page_size?: number
@@ -124,6 +143,7 @@ export const auditApi = {
   async exportCsv(params?: {
     user_name?: string
     action?: string
+    category?: string
     tenant_id?: number
     date_from?: string
     date_to?: string
@@ -141,6 +161,60 @@ export const auditApi = {
       const detail = await extractBlobErrorDetail(err, '导出安全审计日志 CSV 失败')
       throw new Error(detail)
     }
+  },
+  listTrafficLogs(params?: {
+    method?: string
+    path_prefix?: string
+    status_code?: number
+    tenant_id?: number
+    date_from?: string
+    date_to?: string
+    page?: number
+    page_size?: number
+  }): Promise<TrafficLogListResponse> {
+    return get<TrafficLogListResponse>('/audit/traffic-logs', { params })
+  },
+  async exportTrafficCsv(params?: {
+    method?: string
+    path_prefix?: string
+    status_code?: number
+    tenant_id?: number
+    date_from?: string
+    date_to?: string
+  }): Promise<string> {
+    try {
+      const response = await http.get<Blob>('/audit/traffic-export.csv', {
+        params,
+        responseType: 'blob',
+      })
+      const cd = response.headers['content-disposition'] as string | undefined
+      const filename = parseContentDisposition(cd, '流量日志.csv')
+      downloadBlob(response.data, filename)
+      return filename
+    } catch (err: unknown) {
+      const detail = await extractBlobErrorDetail(err, '导出 API 流量日志 CSV 失败')
+      throw new Error(detail)
+    }
+  },
+}
+
+export const platformApi = {
+  getBranding(): Promise<PlatformBranding> {
+    return get<PlatformBranding>('/platform/branding')
+  },
+  updateBranding(payload: PlatformBrandingUpdatePayload): Promise<PlatformBranding> {
+    return put<PlatformBranding>('/platform/branding', payload)
+  },
+  uploadLogo(file: File): Promise<PlatformBranding> {
+    const formData = new FormData()
+    formData.append('file', file)
+    return post<PlatformBranding>('/platform/branding/logo', formData)
+  },
+  getSecurityPolicy(): Promise<SecurityPolicy> {
+    return get<SecurityPolicy>('/platform/security-policy')
+  },
+  updateSecurityPolicy(payload: SecurityPolicyUpdatePayload): Promise<SecurityPolicy> {
+    return put<SecurityPolicy>('/platform/security-policy', payload)
   },
 }
 

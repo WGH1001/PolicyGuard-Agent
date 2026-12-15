@@ -5,9 +5,15 @@ import { Plus, Refresh, Search, UserFilled } from '@element-plus/icons-vue'
 import { authApi } from '@/api'
 import type { AdminUserOut, TenantOut, UserRole } from '@/api/types'
 import { getRoleLabel, useAuthStore } from '@/stores/auth'
+import { useBrandingStore, validatePasswordLocal } from '@/stores/branding'
 
 const router = useRouter()
 const authStore = useAuthStore()
+const brandingStore = useBrandingStore()
+const passwordPolicy = computed(() => brandingStore.passwordPolicy)
+const passwordPolicyHint = computed(
+  () => passwordPolicy.value.hint || `长度至少 ${passwordPolicy.value.min_length} 位`,
+)
 
 // ── 错误消息提取 ────────────────────────────────────────────────────────
 function extractErrorDetail(err: unknown, fallback: string): string {
@@ -18,6 +24,10 @@ function extractErrorDetail(err: unknown, fallback: string): string {
   const detail = axiosErr?.response?.data?.detail
   if (typeof detail === 'string' && detail.trim()) {
     return detail.trim()
+  }
+  if (detail && typeof detail === 'object' && 'message' in detail) {
+    const msg = (detail as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg.trim()
   }
   if (Array.isArray(detail) && detail.length > 0) {
     const first = detail[0] as { msg?: string }
@@ -269,8 +279,9 @@ async function submitCreateUser(): Promise<void> {
     ElMessage.warning('登录账号仅允许 2~32 位字母、数字、下划线、点或短横线')
     return
   }
-  if (createUserForm.password.trim().length < 6) {
-    ElMessage.warning('初始密码长度不能少于 6 位')
+  const createPwErr = validatePasswordLocal(createUserForm.password, passwordPolicy.value)
+  if (createPwErr) {
+    ElMessage.warning(createPwErr)
     return
   }
   if (!createUserForm.tenant_id) {
@@ -359,8 +370,9 @@ function openResetPwdDialog(row: AdminUserOut): void {
 async function submitResetPwd(): Promise<void> {
   const target = resetPwdTarget.value
   if (!target) return
-  if (resetPwdValue.value.trim().length < 6) {
-    ElMessage.warning('新密码长度不能少于 6 位')
+  const resetPwErr = validatePasswordLocal(resetPwdValue.value, passwordPolicy.value)
+  if (resetPwErr) {
+    ElMessage.warning(resetPwErr)
     return
   }
   resettingPwd.value = true
@@ -727,7 +739,7 @@ onMounted(() => {
             v-model="createUserForm.password"
             type="password"
             show-password
-            placeholder="至少 6 位高强度初始密码"
+            :placeholder="`密码策略：${passwordPolicyHint}`"
             maxlength="64"
           />
         </el-form-item>
@@ -798,7 +810,7 @@ onMounted(() => {
             v-model="resetPwdValue"
             type="password"
             show-password
-            placeholder="请输入至少 6 位新密码"
+            :placeholder="`密码策略：${passwordPolicyHint}`"
             maxlength="64"
           />
         </el-form-item>

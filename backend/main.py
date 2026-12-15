@@ -62,6 +62,7 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
         allow_headers=['*'],
     )
 
+    from backend.middleware.traffic_log import TrafficLogMiddleware
     from backend.routers.audit import create_audit_router
     from backend.routers.auth import create_auth_router
     from backend.routers.calendar import create_calendar_router
@@ -70,6 +71,7 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     from backend.routers.interpretations import create_interpretations_router
     from backend.routers.matches import create_matches_router
     from backend.routers.model_config import create_model_config_router
+    from backend.routers.platform import create_platform_router
     from backend.routers.policies import create_policies_router
     from backend.routers.profiles import create_profiles_router
     from backend.routers.qa import create_qa_router
@@ -81,6 +83,7 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     app.include_router(create_auth_router(session_factory))
     app.include_router(create_audit_router(session_factory))
     app.include_router(create_model_config_router(session_factory))
+    app.include_router(create_platform_router(session_factory))
     app.include_router(create_enterprises_router(session_factory))
     app.include_router(create_profiles_router(session_factory))
     app.include_router(create_matches_router(session_factory))
@@ -246,6 +249,8 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
             if candidate.is_relative_to(dist_dir.resolve()) and candidate.is_file():
                 return FileResponse(str(candidate))
             return FileResponse(str(index_file))
+
+    app.add_middleware(TrafficLogMiddleware, session_factory=session_factory)
 
     return app
 

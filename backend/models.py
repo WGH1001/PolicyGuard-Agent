@@ -64,10 +64,64 @@ class AuditLog(Base):
     user_name = Column(String(64), nullable=False)
     role = Column(String(16), nullable=False)
     tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=True)
+    category = Column(String(32), nullable=True)  # user_operation|permission_change|approval_action|other_feature
     action = Column(String(64), nullable=False)
     target = Column(String(256), nullable=True)
     detail = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        Index('ix_audit_logs_category', 'category'),
+    )
+
+
+class PlatformSetting(Base):
+    """全局平台品牌与安全策略配置（单行 id=1，仅 admin 可写）。"""
+    __tablename__ = 'platform_settings'
+
+    id = Column(Integer, primary_key=True)
+    brand_title = Column(String(64), nullable=False, default='策衡')
+    brand_subtitle = Column(String(128), nullable=False, default='企业政策资质预审')
+    brand_logo_preset = Column(String(32), nullable=False, default='shield')
+    brand_logo_data_url = Column(Text, nullable=True)
+    brand_theme = Column(String(32), nullable=False, default='light')
+    password_min_length = Column(Integer, nullable=False, default=8)
+    password_require_upper = Column(Boolean, nullable=False, default=False)
+    password_require_lower = Column(Boolean, nullable=False, default=False)
+    password_require_digit = Column(Boolean, nullable=False, default=False)
+    password_require_special = Column(Boolean, nullable=False, default=False)
+    login_captcha_required = Column(Boolean, nullable=True)
+    login_agreement_required = Column(Boolean, nullable=True)
+    updated_by = Column(String(64), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
+
+
+class HttpTrafficLog(Base):
+    """API 访问流量日志（纯 ASGI 中间件独立短会话写入，不含敏感体/凭据）。"""
+    __tablename__ = 'http_traffic_logs'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    method = Column(String(16), nullable=False)
+    path = Column(String(256), nullable=False)
+    query_redacted = Column(String(512), nullable=True)
+    status_code = Column(Integer, nullable=False)
+    latency_ms = Column(Integer, nullable=False, default=0)
+    request_bytes = Column(Integer, nullable=False, default=0)
+    response_bytes = Column(Integer, nullable=False, default=0)
+    client_ip_masked = Column(String(64), nullable=True)
+    user_agent = Column(String(256), nullable=True)
+    user_name = Column(String(64), nullable=True)
+    role = Column(String(16), nullable=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id', ondelete='SET NULL'), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+
+    __table_args__ = (
+        Index('ix_http_traffic_logs_path', 'path'),
+        Index('ix_http_traffic_logs_status_code', 'status_code'),
+        Index('ix_http_traffic_logs_created_at', 'created_at'),
+        Index('ix_http_traffic_logs_tenant_id', 'tenant_id'),
+    )
 
 
 class UserModelConfig(Base):

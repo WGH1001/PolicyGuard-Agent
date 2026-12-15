@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { authApi } from '@/api'
-import type { TenantOption, UserInfo, UserRole } from '@/api/types'
+import type { LoginExtraPayload, TenantOption, UserInfo, UserRole } from '@/api/types'
 
 export type { TenantOption }
 
@@ -188,8 +188,12 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function login(username: string, password: string): Promise<UserInfo> {
-    const res = await authApi.login(username, password)
+  async function login(
+    username: string,
+    password: string,
+    extra?: LoginExtraPayload,
+  ): Promise<UserInfo> {
+    const res = await authApi.login(username, password, extra)
     token.value = res.token
     user.value = res.user
 

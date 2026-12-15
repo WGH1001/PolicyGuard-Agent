@@ -16,6 +16,7 @@ class AuditLogOut(BaseModel):
     user_name: str
     role: str
     tenant_id: Optional[int] = None
+    category: Optional[str] = None
     action: str
     target: Optional[str] = None
     detail: Optional[str] = None
@@ -1035,3 +1036,80 @@ class HandoutResponseOut(BaseModel):
     published_at: Optional[str] = None
     generated_at: str
     disclaimer: str = '本速递仅压缩展示已审核发布的政策解读要点，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
+
+
+# ── C8.5a: 账户安全策略、纯 ASGI 流量日志与品牌主题样式 ──────────────────────
+
+class TrafficLogOut(BaseModel):
+    id: int
+    method: str
+    path: str
+    query_redacted: Optional[str] = None
+    status_code: int
+    latency_ms: int = 0
+    request_bytes: int = 0
+    response_bytes: int = 0
+    client_ip_masked: Optional[str] = None
+    user_agent: Optional[str] = None
+    user_name: Optional[str] = None
+    role: Optional[str] = None
+    tenant_id: Optional[int] = None
+    created_at: Optional[str] = None
+
+
+class TrafficLogSummaryOut(BaseModel):
+    total_requests: int = 0
+    error_requests: int = 0
+    avg_latency_ms: float = 0.0
+    total_response_bytes: int = 0
+
+
+class TrafficLogListOut(BaseModel):
+    total: int = 0
+    summary: TrafficLogSummaryOut
+    items: list[TrafficLogOut] = Field(default_factory=list)
+
+
+class PlatformBrandingOut(BaseModel):
+    brand_title: str = '策衡'
+    brand_subtitle: str = '企业政策资质预审'
+    brand_logo_preset: Literal['shield', 'compass', 'seal', 'custom'] = 'shield'
+    brand_logo_data_url: Optional[str] = None
+    brand_theme: Literal['light', 'slate', 'navy'] = 'light'
+    captcha_required: bool = False
+    agreement_required: bool = False
+    agreement_version: str = '2026.12.v1'
+    password_policy: dict[str, Any] = Field(default_factory=dict)
+
+
+class PlatformBrandingUpdateIn(BaseModel):
+    brand_title: str = Field(min_length=1, max_length=64)
+    brand_subtitle: Optional[str] = Field(default=None, max_length=128)
+    brand_logo_preset: Optional[Literal['shield', 'compass', 'seal', 'custom']] = None
+    brand_theme: Optional[Literal['light', 'slate', 'navy']] = None
+    clear_logo: bool = False
+
+
+class SecurityPolicyOut(BaseModel):
+    password_min_length: int = 8
+    password_require_upper: bool = False
+    password_require_lower: bool = False
+    password_require_digit: bool = False
+    password_require_special: bool = False
+    login_captcha_required: Optional[bool] = None
+    login_agreement_required: Optional[bool] = None
+    effective_captcha_required: bool = False
+    effective_agreement_required: bool = False
+    password_policy_hint: str = ''
+    updated_by: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class SecurityPolicyUpdateIn(BaseModel):
+    password_min_length: int = Field(default=8, ge=8, le=32)
+    password_require_upper: bool = False
+    password_require_lower: bool = False
+    password_require_digit: bool = False
+    password_require_special: bool = False
+    login_captcha_required: Optional[bool] = None
+    login_agreement_required: Optional[bool] = None

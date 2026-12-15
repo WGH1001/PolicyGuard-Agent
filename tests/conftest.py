@@ -18,7 +18,19 @@ os.environ.setdefault('MODEL_ENV', 'prod')
 os.environ.setdefault('POLICYGUARD_ADMIN_PASSWORD', 'AdminPass123!')
 os.environ.setdefault('POLICYGUARD_REVIEWER_PASSWORD', 'ReviewPass123!')
 os.environ.setdefault('POLICYGUARD_READER_PASSWORD', 'ReaderPass123!')
+# C8.5a 测试环境隔离：强制关闭环境级验证码/协议要求（覆盖 compose 默认 1），专项用例通过 monkeypatch 强验
+os.environ['LOGIN_CAPTCHA_REQUIRED'] = '0'
+os.environ['LOGIN_AGREEMENT_REQUIRED'] = '0'
 os.environ.pop('REDIS_URL', None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_captcha_state_fixture():
+    from core.platform_security import reset_captcha_state
+
+    reset_captcha_state()
+    yield
+    reset_captcha_state()
 
 
 @pytest.fixture()

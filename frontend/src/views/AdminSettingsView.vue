@@ -5,11 +5,12 @@ import UsersManageView from '@/views/UsersManageView.vue'
 import AuditLogView from '@/views/AuditLogView.vue'
 import ModelConfigForm from '@/components/ModelConfigForm.vue'
 import SourcesPanel from '@/components/SourcesPanel.vue'
+import BrandingThemePanel from '@/components/BrandingThemePanel.vue'
 
 const route = useRoute()
 const router = useRouter()
 
-const validTabs = ['users', 'audit', 'model', 'sources', 'dictionaries'] as const
+const validTabs = ['users', 'audit', 'branding', 'model', 'sources', 'dictionaries'] as const
 const activeTab = ref<string>('users')
 
 onMounted(() => {
@@ -48,6 +49,10 @@ const dictionaryRows = [
 
         <el-tab-pane label="审计日志" name="audit">
           <AuditLogView />
+        </el-tab-pane>
+
+        <el-tab-pane label="品牌与安全" name="branding">
+          <BrandingThemePanel />
         </el-tab-pane>
 
         <el-tab-pane label="模型配置" name="model">

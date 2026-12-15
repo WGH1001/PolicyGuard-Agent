@@ -1,21 +1,35 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 // ElMessage 由 AutoImport 深路径自动注入（T28 规范：禁止根 barrel 导入）
 import { authApi } from '@/api'
-import type { ChangePasswordRequest, ChangePasswordResponse } from '@/api/types'
+import type { ChangePasswordRequest } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore, validatePasswordLocal } from '@/stores/branding'
 
 const router = useRouter()
 const authStore = useAuthStore()
+const brandingStore = useBrandingStore()
 
 const oldPassword = ref<string>('')
 const newPassword = ref<string>('')
 const confirmPassword = ref<string>('')
 const submitting = ref<boolean>(false)
 
-// T47：直读 store 顶层标记（auth store 已原生支持 mustChangePassword）
 const isFirstTimeSetup = computed<boolean>(() => authStore.mustChangePassword)
+const policy = computed(() => brandingStore.passwordPolicy)
+const policyHint = computed(() => policy.value.hint || `长度至少 ${policy.value.min_length} 位`)
+
+function extractPwdError(err: unknown): string {
+  const axiosErr = err as { response?: { data?: { detail?: unknown } }; message?: string }
+  const detail = axiosErr?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail.trim()
+  if (detail && typeof detail === 'object' && 'message' in detail) {
+    const msg = (detail as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) return msg.trim()
+  }
+  return axiosErr?.message || '密码更新失败，请稍后重试'
+}
 
 function syncStorePasswordChanged(): void {
   authStore.setMustChangePassword(false)
@@ -37,8 +51,9 @@ async function handleSubmit(): Promise<void> {
     ElMessage.warning('请输入当前旧密码')
     return
   }
-  if (!cleanNew || cleanNew.length < 6) {
-    ElMessage.warning('新密码去除首尾空白后长度不能少于 6 位')
+  const policyErr = validatePasswordLocal(cleanNew, policy.value)
+  if (policyErr) {
+    ElMessage.warning(policyErr)
     return
   }
   if (cleanNew !== cleanConfirm) {
@@ -63,16 +78,15 @@ async function handleSubmit(): Promise<void> {
     handleResetForm()
     ElMessage.success('密码已更新')
   } catch (err: unknown) {
-    const axiosErr = err as { response?: { data?: { detail?: string } }; message?: string }
-    const detail =
-      axiosErr?.response?.data?.detail ||
-      axiosErr?.message ||
-      '密码更新失败，请稍后重试'
-    ElMessage.error(String(detail))
+    ElMessage.error(extractPwdError(err))
   } finally {
     submitting.value = false
   }
 }
+
+onMounted(() => {
+  void brandingStore.fetchBranding('修改密码')
+})
 </script>
 
 <template>
@@ -94,7 +108,7 @@ async function handleSubmit(): Promise<void> {
     <!-- 首次设置密码提示条（el-alert warning 风格） -->
     <el-alert
       v-if="isFirstTimeSetup"
-      title="首次使用请设置密码：当前账号尚无独立密码哈希，设置满 6 位新密码后即刻升级为生产级 bcrypt 强校验。"
+      :title="`首次使用请设置密码：当前账号尚无独立密码哈希，请按策略（${policyHint}）设置新密码。`"
       type="warning"
       show-icon
       :closable="false"
@@ -131,14 +145,14 @@ async function handleSubmit(): Promise<void> {
           <!-- 新密码输入框 -->
           <div class="field-item">
             <label class="field-label">新密码</label>
-            <div class="field-desc">去除首尾空白后不少于 6 位字符，建议包含字母、数字与符号组合</div>
+            <div class="field-desc">当前安全策略：{{ policyHint }}</div>
             <el-input
               v-model="newPassword"
               type="password"
               size="large"
               show-password
               clearable
-              placeholder="请输入新密码（至少 6 位）"
+              :placeholder="`请输入新密码（${policyHint}）`"
               @keyup.enter="handleSubmit"
             />
           </div>
