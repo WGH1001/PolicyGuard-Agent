@@ -210,7 +210,7 @@ onMounted(() => {
           </el-menu-item>
           <el-menu-item index="/handout">
             <el-icon><List /></el-icon>
-            <span>材料清点</span>
+            <span>一页纸速递</span>
           </el-menu-item>
 
           <template v-if="authStore.isReviewer">
@@ -498,5 +498,26 @@ onMounted(() => {
   max-width: none;
   width: 100%;
   padding: 16px 24px;
+}
+
+@media print {
+  .app-header,
+  .app-sidebar,
+  .app-aside {
+    display: none !important;
+  }
+
+  .app-shell,
+  .app-body,
+  .app-main {
+    display: block !important;
+    min-height: auto !important;
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
 }
 </style>

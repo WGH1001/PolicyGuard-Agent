@@ -943,3 +943,95 @@ class PolicySourceCheckOut(BaseModel):
     http_status: Optional[int] = None
     error: Optional[str] = None
     source: PolicySourceItemOut
+
+
+# ── C8: 一页纸 A4 政策速递 ──────────────────────────────────────────────────
+
+class HandoutAvailableItemOut(BaseModel):
+    policy_id: str
+    title: str
+    issuer: Optional[str] = None
+    document_no: Optional[str] = None
+    status: str = 'active'
+    region_name: Optional[str] = None
+    published_at: Optional[str] = None
+
+
+class HandoutAvailableListOut(BaseModel):
+    enterprise_name: str
+    items: list[HandoutAvailableItemOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class HandoutPolicyHeaderOut(BaseModel):
+    policy_id: str
+    title: str
+    issuer: Optional[str] = None
+    document_no: Optional[str] = None
+    region_name: Optional[str] = None
+    policy_type: Optional[str] = None
+    published_at: Optional[str] = None
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    deadline: Optional[str] = None
+    status: str = 'active'
+    is_non_active: bool = False
+    status_marker: Optional[str] = None
+    content_status: str = 'full_text'
+    body_status_label: Optional[str] = None
+    source_url: Optional[str] = None
+
+
+class HandoutEnterpriseSummaryOut(BaseModel):
+    name: str
+    region_name: Optional[str] = None
+    industry_name: Optional[str] = None
+    scale: Optional[str] = None
+    qualifications: list[str] = Field(default_factory=list)
+
+
+class HandoutSectionOut(BaseModel):
+    section: str
+    content: str
+
+
+class HandoutCitationOut(BaseModel):
+    section: str
+    clause_seq: Optional[int] = None
+    clause_no: str
+    page_no: Optional[str] = None
+    quote: str
+    source_url: Optional[str] = None
+    policy_status: str = 'active'
+    status_marker: Optional[str] = None
+
+
+class HandoutSelfCheckGapItemOut(BaseModel):
+    article_locator: str
+    clause_no: Optional[str] = None
+    quote: str
+    threshold_raw: Optional[str] = None
+    threshold_unit: Optional[str] = None
+
+
+class HandoutSelfCheckOut(BaseModel):
+    version_no: int = 1
+    no_items: list[HandoutSelfCheckGapItemOut] = Field(default_factory=list)
+    uncertain_items: list[HandoutSelfCheckGapItemOut] = Field(default_factory=list)
+    note: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class HandoutResponseOut(BaseModel):
+    status: Literal['published', 'absent']
+    absent_reason: Optional[str] = None
+    message: Optional[str] = None
+    policy: HandoutPolicyHeaderOut
+    enterprise: HandoutEnterpriseSummaryOut
+    sections: list[HandoutSectionOut] = Field(default_factory=list)
+    citations: list[HandoutCitationOut] = Field(default_factory=list)
+    self_check: Optional[HandoutSelfCheckOut] = None
+    qr_data_uri: Optional[str] = None
+    published_at: Optional[str] = None
+    generated_at: str
+    disclaimer: str = '本速递仅压缩展示已审核发布的政策解读要点，不构成申报资格认定，不承诺申报通过，不替代官方审核。'

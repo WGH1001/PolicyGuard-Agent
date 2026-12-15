@@ -2,15 +2,23 @@ import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { get } from '@/api/http'
 
-/** GET /api/config/ui 运行期 UI 开关（C0 固定关闭演示账号与路线图）。 */
+/** GET /api/config/ui 运行期 UI 开关（默认关闭演示账号；仅双锁开启时返回）。 */
+export interface DemoAccountOption {
+  username: string
+  display_name: string
+  role: 'admin' | 'reviewer' | 'reader' | string
+  role_label: string
+  password: string
+}
+
 export interface UiFlagsConfig {
   show_demo_login: boolean
   show_roadmap: boolean
-  demo_accounts: unknown[]
+  demo_accounts: DemoAccountOption[]
 }
 
 export const useAppStore = defineStore('app', () => {
-  const envBadge = ref<string>('C0 基座')
+  const envBadge = ref<string>('内网预审版')
   const sidebarCollapsed = ref<boolean>(false)
 
   const uiFlags = ref<UiFlagsConfig>({
@@ -35,7 +43,7 @@ export const useAppStore = defineStore('app', () => {
           show_roadmap: res?.show_roadmap === true,
           demo_accounts: Array.isArray(res?.demo_accounts) ? res.demo_accounts : [],
         }
-        envBadge.value = 'C0 基座'
+        envBadge.value = '内网预审版'
         uiFlagsLoaded.value = true
         return uiFlags.value
       })

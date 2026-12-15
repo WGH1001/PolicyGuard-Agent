@@ -478,6 +478,14 @@ watch(currentPolicyId, () => {
                   </el-tag>
                 </div>
                 <div class="toolbar-actions">
+                  <el-button
+                    size="small"
+                    link
+                    type="primary"
+                    @click="router.push({ path: '/handout', query: { policy_id: policy.policy_id } })"
+                  >
+                    一页纸速递 →
+                  </el-button>
                   <el-button size="small" link type="primary" @click="activeTab = 'self-check'">
                     适用条件自评 →
                   </el-button>

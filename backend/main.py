@@ -66,6 +66,7 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     from backend.routers.auth import create_auth_router
     from backend.routers.calendar import create_calendar_router
     from backend.routers.enterprises import create_enterprises_router
+    from backend.routers.handouts import create_handouts_router
     from backend.routers.interpretations import create_interpretations_router
     from backend.routers.matches import create_matches_router
     from backend.routers.model_config import create_model_config_router
@@ -92,6 +93,7 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     app.include_router(create_qa_router(session_factory))
     app.include_router(create_watchlist_router(session_factory))
     app.include_router(create_calendar_router(session_factory))
+    app.include_router(create_handouts_router(session_factory))
 
     from fastapi import Request as _Request
 
@@ -187,8 +189,42 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
 
     @app.get('/api/config/ui')
     def get_ui_config():
-        # C0 不提供演示账号卡片；登录页走账号密码。
-        return {'show_demo_login': False, 'show_roadmap': False, 'demo_accounts': []}
+        # 双锁控制：仅 ENABLE_DEMO_QUICK_LOGIN=1 且 DEBUG!=0 时才开放演示快捷填充
+        enable_raw = os.environ.get('ENABLE_DEMO_QUICK_LOGIN', '0').strip().lower()
+        debug_raw = os.environ.get('DEBUG', '1').strip().lower()
+        demo_enabled = (
+            enable_raw in ('1', 'true', 'yes', 'on')
+            and debug_raw not in ('0', 'false', 'no', 'off')
+        )
+        if not demo_enabled:
+            return {'show_demo_login': False, 'show_roadmap': False, 'demo_accounts': []}
+        return {
+            'show_demo_login': True,
+            'show_roadmap': False,
+            'demo_accounts': [
+                {
+                    'username': 'admin',
+                    'display_name': '系统管理员',
+                    'role': 'admin',
+                    'role_label': '系统管理员',
+                    'password': os.environ.get('POLICYGUARD_ADMIN_PASSWORD') or 'policyguard-dev-password',
+                },
+                {
+                    'username': 'reviewer',
+                    'display_name': '审核专员',
+                    'role': 'reviewer',
+                    'role_label': '审核用户',
+                    'password': os.environ.get('POLICYGUARD_REVIEWER_PASSWORD') or 'policyguard-dev-password',
+                },
+                {
+                    'username': 'reader',
+                    'display_name': '业务用户',
+                    'role': 'reader',
+                    'role_label': '普通用户',
+                    'password': os.environ.get('POLICYGUARD_READER_PASSWORD') or 'policyguard-dev-password',
+                },
+            ],
+        }
 
     dist_dir = Path(DIST_DIR)
     index_file = dist_dir / 'index.html'

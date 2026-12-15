@@ -1062,3 +1062,86 @@ export interface PolicySourceCheckResponse {
   error: string | null
   source: PolicySourceItem
 }
+
+// ── C8: 一页纸 A4 政策速递 ──────────────────────────────────────────────────
+
+export interface HandoutAvailableItem {
+  policy_id: string
+  title: string
+  issuer: string | null
+  document_no: string | null
+  status: string
+  region_name: string | null
+  published_at: string | null
+}
+
+export interface HandoutAvailableListResponse {
+  enterprise_name: string
+  items: HandoutAvailableItem[]
+  total: number
+}
+
+export interface HandoutResponse {
+  status: 'published' | 'absent'
+  absent_reason: string | null
+  message: string | null
+  policy: {
+    policy_id: string
+    title: string
+    issuer: string | null
+    document_no: string | null
+    region_name: string | null
+    policy_type: string | null
+    published_at: string | null
+    effective_from: string | null
+    effective_to: string | null
+    deadline: string | null
+    status: string
+    is_non_active: boolean
+    status_marker: string | null
+    content_status: string
+    body_status_label: string | null
+    source_url: string | null
+  }
+  enterprise: {
+    name: string
+    region_name: string | null
+    industry_name: string | null
+    scale: string | null
+    qualifications: string[]
+  }
+  sections: Array<{ section: string; content: string }>
+  citations: Array<{
+    section: string
+    clause_seq: number | null
+    clause_no: string
+    page_no: string | null
+    quote: string
+    source_url: string | null
+    policy_status: string
+    status_marker: string | null
+  }>
+  self_check: {
+    version_no: number
+    no_items: Array<{
+      article_locator: string
+      clause_no: string | null
+      quote: string
+      threshold_raw: string | null
+      threshold_unit: string | null
+    }>
+    uncertain_items: Array<{
+      article_locator: string
+      clause_no: string | null
+      quote: string
+      threshold_raw: string | null
+      threshold_unit: string | null
+    }>
+    note: string | null
+    updated_at: string | null
+  } | null
+  qr_data_uri: string | null
+  published_at: string | null
+  generated_at: string
+  disclaimer: string
+}

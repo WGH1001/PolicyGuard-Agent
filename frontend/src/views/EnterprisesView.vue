@@ -137,8 +137,8 @@ const draftEdit = reactive({
   activateAfterSave: true,
 })
 
-function openSmartIntake(): void {
-  intakeForm.name = ''
+function openSmartIntake(prefillName = ''): void {
+  intakeForm.name = prefillName
   intakeForm.intro = ''
   intakeResult.value = null
   intakeVisible.value = true
@@ -371,7 +371,8 @@ watch(
   () => route.query.action,
   (action) => {
     if (action === 'smart-intake') {
-      openSmartIntake()
+      const qName = typeof route.query.name === 'string' ? route.query.name.trim() : ''
+      openSmartIntake(qName)
       void router.replace({ path: '/enterprises' })
     }
   },
@@ -380,7 +381,8 @@ watch(
 onMounted(async () => {
   await Promise.all([fetchFacets(), fetchList()])
   if (route.query.action === 'smart-intake') {
-    openSmartIntake()
+    const qName = typeof route.query.name === 'string' ? route.query.name.trim() : ''
+    openSmartIntake(qName)
     void router.replace({ path: '/enterprises' })
   }
 })

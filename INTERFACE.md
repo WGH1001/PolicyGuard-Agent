@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v0.8（2026-12-15）
-> 状态：**C0–C7（至 `9500568`）已提交/冻结；C3 政策库检索筛选、来源治理与手动保底导入已实现并实测全绿（`97 passed`，待审查侧复核与 commit）。**
+> 版本：v0.9（2026-12-15）
+> 状态：**C0–C8 核心业务闭环（至 C3 `2cf63a6` + 本轮 C8）已冻结/提交。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -32,7 +32,7 @@ def import_package(session: Session, package: PiPackage) -> dict: ...
 
 ---
 
-## 1. 核心算法接口（C4–C7 已冻结；C3 待复核确认冻结）
+## 1. 核心算法接口（C3–C8 已冻结）
 
 ```python
 # core/matching.py
@@ -145,8 +145,12 @@ def check_source_connectivity(session, source_id: str, *, actor=None,
 # scripts/migrate_c3_sources.py（C3 已实现）
 def migrate(database_url: str | None = None) -> dict[str, object]: ...
 
-# core/handout.py（C8 规划）
-def build_handout(session, tenant_id, policy_id, profile_id) -> dict: ...
+# core/handout.py（C8 已实现）
+def encode_qr_matrix(text: str) -> tuple[int, list[list[int]]]: ...
+def render_qr_svg(mat: list[list[int]], *, quiet_zone: int = 4) -> str: ...
+def generate_qr_svg_data_uri(url: str | None) -> str | None: ...
+def list_available_handouts(session, tenant_id: int, *, profile_id: int | None = None) -> dict: ...
+def build_handout(session, tenant_id: int, policy_id: str, *, profile_id: int | None = None) -> dict: ...
 
 # backend/auth.py（C5 新增）
 def require_reviewer(user_payload: dict | None) -> dict: ...
@@ -287,5 +291,5 @@ class GateResult:
 | C5 | citation_gate 签名与错误码 | 已冻结（`6ddd4ca`） |
 | C6 | QA/自评接口 | 已冻结（`c923113`） |
 | C7 | 关注台账、申报日历、变更追踪与条款 diff 接口 | 已冻结（`9500568`） |
-| C3 | 政策库检索筛选、来源治理与手动保底导入接口 | 待复核确认冻结 |
-| C8 | handout 接口 | 规划 |
+| C3 | 政策库检索筛选、来源治理与手动保底导入接口 | 已冻结（`2cf63a6`） |
+| C8 | handout 与双锁 `/api/config/ui` 接口 | 已冻结（本轮提交） |

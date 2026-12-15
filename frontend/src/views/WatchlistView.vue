@@ -448,6 +448,14 @@ onMounted(() => {
               <el-button size="small" link type="primary" @click="openDiff(item)">
                 版本差异对照
               </el-button>
+              <el-button
+                size="small"
+                link
+                type="primary"
+                @click="router.push({ path: '/handout', query: { policy_id: item.policy_id } })"
+              >
+                一页纸速递 →
+              </el-button>
               <a
                 v-if="safeExternalUrl(item.source_url)"
                 :href="safeExternalUrl(item.source_url)!"

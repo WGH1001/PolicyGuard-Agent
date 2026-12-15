@@ -18,6 +18,8 @@ import type {
   EnterpriseItem,
   EnterpriseListResponse,
   EnterpriseUpdatePayload,
+  HandoutAvailableListResponse,
+  HandoutResponse,
   HealthReadyResponse,
   InterpretationResponse,
   LoginResponse,
@@ -428,5 +430,18 @@ export const sourceApi = {
   },
   check(sourceId: string): Promise<PolicySourceCheckResponse> {
     return post<PolicySourceCheckResponse>(`/sources/${encodeURIComponent(sourceId)}/check`, {}, { timeout: 25000 })
+  },
+}
+
+export const handoutApi = {
+  available(profileId?: number): Promise<HandoutAvailableListResponse> {
+    return get<HandoutAvailableListResponse>('/handout/available', {
+      params: profileId !== undefined ? { profile_id: profileId } : undefined,
+    })
+  },
+  get(policyId: string, profileId?: number): Promise<HandoutResponse> {
+    return get<HandoutResponse>(`/policies/${encodeURIComponent(policyId)}/handout`, {
+      params: profileId !== undefined ? { profile_id: profileId } : undefined,
+    })
   },
 }

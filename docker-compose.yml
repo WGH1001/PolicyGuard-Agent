@@ -21,6 +21,7 @@ services:
       - DEBUG=${DEBUG:-1}
       - SSO_SECRET=${SSO_SECRET:-}
       - ENABLE_API_DOCS=${ENABLE_API_DOCS:-}
+      - ENABLE_DEMO_QUICK_LOGIN=${ENABLE_DEMO_QUICK_LOGIN:-0}
       - FRAME_ANCESTORS=${FRAME_ANCESTORS:-}
       - DATABASE_URL=${DATABASE_URL:-postgresql+psycopg2://policyguard:policyguard-dev-password@postgres:5432/policyguard}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
