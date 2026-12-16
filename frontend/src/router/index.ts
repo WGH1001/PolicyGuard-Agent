@@ -12,6 +12,9 @@ import WatchlistView from '@/views/WatchlistView.vue'
 import CalendarView from '@/views/CalendarView.vue'
 import HandoutView from '@/views/HandoutView.vue'
 import AdminReviewView from '@/views/AdminReviewView.vue'
+import AdminDiscoveryView from '@/views/AdminDiscoveryView.vue'
+import AdminUsageView from '@/views/AdminUsageView.vue'
+import AuditLogView from '@/views/AuditLogView.vue'
 import AdminSettingsView from '@/views/AdminSettingsView.vue'
 import ChangePasswordView from '@/views/ChangePasswordView.vue'
 import SearchView from '@/views/SearchView.vue'
@@ -94,6 +97,24 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '政策复核', requiresReviewer: true },
   },
   {
+    path: '/admin/discovery',
+    name: 'admin-discovery',
+    component: AdminDiscoveryView,
+    meta: { title: '政策发现', requiresAdmin: true },
+  },
+  {
+    path: '/admin/usage',
+    name: 'admin-usage',
+    component: AdminUsageView,
+    meta: { title: '用量与成本', requiresAdmin: true },
+  },
+  {
+    path: '/admin/audit',
+    name: 'admin-audit',
+    component: AuditLogView,
+    meta: { title: '审计日志', requiresAdmin: true },
+  },
+  {
     path: '/admin/settings',
     name: 'admin-settings',
     component: AdminSettingsView,
@@ -155,6 +176,13 @@ router.beforeEach((to) => {
   if (to.meta.requiresReviewer && !authStore.isReviewer) {
     ElMessage.warning(`${to.meta.title || '该模块'}仅限审核用户或系统管理员访问`)
     return { path: '/overview' }
+  }
+
+  if (to.path === '/admin/settings') {
+    const legacyTab = typeof to.query.tab === 'string' ? to.query.tab : ''
+    if (legacyTab === 'sources') return { path: '/admin/discovery', replace: true }
+    if (legacyTab === 'usage') return { path: '/admin/usage', replace: true }
+    if (legacyTab === 'audit') return { path: '/admin/audit', replace: true }
   }
 
   return true

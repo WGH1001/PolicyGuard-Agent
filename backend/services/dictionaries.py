@@ -14,6 +14,7 @@ from backend.models import (
     ApplicationWindow,
     AuditLog,
     Industry,
+    Policy,
     Region,
     TenantDictionary,
 )
@@ -72,6 +73,14 @@ def _write_audit(session: Session, actor: Optional[dict[str, Any]], tenant_id: i
     ))
 
 
+CORE_DICT_LABELS = {
+    'regions': '标准地区编码',
+    'industries': '国标行业分类',
+    'policy_types': '受控政策类型',
+    'application_windows': '申报窗口期',
+}
+
+
 def get_dictionary_summary(session: Session) -> dict[str, Any]:
     """实时统计核心业务只读字典行数（绝不写死静态数字）。"""
     regions = int(session.query(func.count(Region.region_code)).scalar() or 0)
@@ -88,6 +97,87 @@ def get_dictionary_summary(session: Session) -> dict[str, Any]:
         'industries': industries,
         'policy_types': policy_types,
         'application_windows': application_windows,
+    }
+
+
+def list_core_dictionary_items(session: Session, kind: str) -> dict[str, Any]:
+    """只读返回四类核心业务字典明细（regions / industries / policy_types / application_windows）。"""
+    clean_kind = (kind or '').strip().lower()
+    if clean_kind not in CORE_DICT_LABELS:
+        raise EnterpriseServiceError(
+            422,
+            'invalid_core_dictionary_kind',
+            f'不支持的核心字典类别：{clean_kind or "空"}',
+        )
+
+    items: list[dict[str, Any]] = []
+    if clean_kind == 'regions':
+        rows = session.query(Region).order_by(Region.region_code.asc()).all()
+        items = [
+            {
+                'code': r.region_code,
+                'name': r.region_name,
+                'level': r.level,
+                'parent_code': r.parent_code,
+            }
+            for r in rows
+        ]
+    elif clean_kind == 'industries':
+        rows = (
+            session.query(Industry)
+            .filter(Industry.is_selectable.is_(True))
+            .order_by(Industry.industry_code.asc())
+            .all()
+        )
+        items = [
+            {
+                'code': r.industry_code,
+                'name': r.industry_name,
+                'parent_code': r.parent_code,
+                'aliases': r.aliases,
+            }
+            for r in rows
+        ]
+    elif clean_kind == 'policy_types':
+        count_rows = (
+            session.query(Policy.policy_type, func.count(Policy.policy_id))
+            .group_by(Policy.policy_type)
+            .all()
+        )
+        counts = {str(pt): int(cnt or 0) for pt, cnt in count_rows if pt}
+        items = [
+            {
+                'code': pt,
+                'name': pt,
+                'policy_count': counts.get(pt, 0),
+            }
+            for pt in ALLOWED_POLICY_TYPES
+        ]
+    else:  # application_windows
+        rows = (
+            session.query(ApplicationWindow, Policy.title, Policy.status)
+            .join(Policy, ApplicationWindow.policy_id == Policy.policy_id)
+            .order_by(ApplicationWindow.close_at.asc(), ApplicationWindow.window_id.asc())
+            .all()
+        )
+        items = [
+            {
+                'window_id': w.window_id,
+                'policy_id': w.policy_id,
+                'policy_title': p_title,
+                'batch_no': w.batch_no,
+                'open_at': w.open_at.isoformat() if w.open_at else None,
+                'close_at': w.close_at.isoformat() if w.close_at else None,
+                'policy_status': p_status,
+            }
+            for w, p_title, p_status in rows
+        ]
+
+    return {
+        'kind': clean_kind,
+        'label': CORE_DICT_LABELS[clean_kind],
+        'total': len(items),
+        'items': items,
     }
 
 

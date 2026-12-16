@@ -19,6 +19,8 @@ import type {
   DictionaryItem,
   DictionarySummary,
   DictionaryUpdatePayload,
+  CoreDictionaryKind,
+  CoreDictionaryDetailOut,
   DiscoveryAiSearchPayload,
   DiscoveryAiSearchResponse,
   DiscoveryBatchImportItemPayload,
@@ -297,6 +299,9 @@ export const dictionaryApi = {
   },
   toggle(dictId: string): Promise<DictionaryItem> {
     return post<DictionaryItem>(`/dictionaries/${encodeURIComponent(dictId)}/toggle`)
+  },
+  coreDetail(kind: CoreDictionaryKind): Promise<CoreDictionaryDetailOut> {
+    return get<CoreDictionaryDetailOut>(`/dictionaries/core/${encodeURIComponent(kind)}`)
   },
 }
 

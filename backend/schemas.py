@@ -1595,3 +1595,10 @@ class DiscoveryAiSearchOut(BaseModel):
     candidates: list[DiscoveryCandidateOut] = Field(default_factory=list)
     truncated: bool = False
     skipped_llm_extract: bool = False
+
+
+class CoreDictionaryDetailOut(BaseModel):
+    kind: Literal['regions', 'industries', 'policy_types', 'application_windows']
+    label: str
+    total: int = 0
+    items: list[dict[str, Any]] = Field(default_factory=list)

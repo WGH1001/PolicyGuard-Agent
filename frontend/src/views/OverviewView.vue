@@ -111,7 +111,7 @@ const statsCards = computed(() => {
           : '全部已启用渠道检查正常')
         : '官方白名单与连通性治理',
       tone: (sourceStats.value?.check_alert ?? 0) > 0 ? 'warn' : 'default',
-      to: '/admin/settings?tab=sources',
+      to: '/admin/discovery',
     })
   }
   return cards

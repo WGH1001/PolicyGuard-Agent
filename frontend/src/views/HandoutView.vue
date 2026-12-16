@@ -51,6 +51,20 @@ const watermarkText = computed(() => {
 
 const watermarkTiles = computed(() => Array.from({ length: 18 }, (_, i) => i))
 
+const dedupedCitations = computed(() => {
+  const raw = handout.value?.citations || []
+  const seen = new Set<string>()
+  const out: typeof raw = []
+  for (const c of raw) {
+    const key = `${c.clause_no || ''}::${c.quote || ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(c)
+    if (out.length >= 8) break
+  }
+  return out
+})
+
 function safeExternalUrl(url: string | null | undefined): string | null {
   if (!url) return null
   const trimmed = url.trim()
@@ -338,10 +352,10 @@ onMounted(() => {
           </div>
         </section>
 
-        <section v-if="handout.citations.length" class="cites-box">
+        <section v-if="dedupedCitations.length" class="cites-box">
           <h3>核验原文出处摘录</h3>
           <div class="cite-items">
-            <div v-for="(c, idx) in handout.citations.slice(0, 8)" :key="idx" class="cite-row">
+            <div v-for="(c, idx) in dedupedCitations" :key="idx" class="cite-row">
               <span class="cite-tag">{{ c.clause_no }}<template v-if="c.status_marker"> {{ c.status_marker }}</template></span>
               <span class="cite-quote">「{{ c.quote }}」</span>
             </div>
@@ -450,7 +464,10 @@ onMounted(() => {
 
 .watermark-layer {
   position: absolute;
-  inset: -40px;
+  top: 108px;
+  right: -40px;
+  bottom: -40px;
+  left: -40px;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   align-content: space-around;
@@ -464,7 +481,7 @@ onMounted(() => {
   transform: rotate(-24deg);
   font-size: 11px;
   font-weight: 600;
-  color: rgba(15, 23, 42, 0.06);
+  color: rgba(15, 23, 42, 0.035);
   white-space: nowrap;
   user-select: none;
 }
@@ -600,15 +617,19 @@ onMounted(() => {
 }
 
 .ent-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 12px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
-  padding: 7px 10px;
+  padding: 6px 10px;
   font-size: 11px;
   color: #334155;
+}
+
+.ent-item.ent-wide {
+  grid-column: 1 / -1;
 }
 
 .ent-item .k {
@@ -618,15 +639,21 @@ onMounted(() => {
 .sections-grid {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
 }
 
 .sec-box {
-  border: 1px solid #e2e8f0;
-  border-left: 3px solid #1d4ed8;
-  border-radius: 5px;
-  padding: 6px 10px;
-  background: rgba(255, 255, 255, 0.9);
+  border: none;
+  border-bottom: 1px solid #e2e8f0;
+  border-left: 2.5px solid #1d4ed8;
+  border-radius: 0;
+  padding: 3px 0 4px 8px;
+  background: transparent;
+}
+
+.sec-box:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
 }
 
 .sec-box h3 {

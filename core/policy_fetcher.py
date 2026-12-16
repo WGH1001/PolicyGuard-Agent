@@ -275,6 +275,18 @@ def extract_policy_metadata(
     }
 
 
+def _validate_file_magic(raw_bytes: bytes, ext: str) -> Optional[str]:
+    """校验 PDF/DOCX 字节魔数，阻止伪装 HTML 错误页流入正文解析器。"""
+    norm_ext = (ext or '').lower()
+    if norm_ext == '.pdf':
+        if raw_bytes.lstrip()[:5] != b'%PDF-':
+            return 'invalid_file_magic: PDF 文件头不符合 %PDF- 规范（疑似错误页面或伪装文件）'
+    elif norm_ext == '.docx':
+        if raw_bytes[:4] != b'PK\x03\x04':
+            return 'invalid_file_magic: DOCX 文件头不符合 ZIP 魔数规范（疑似错误页面或伪装文件）'
+    return None
+
+
 def fetch_and_extract_policy(
     url: str,
     *,
@@ -317,6 +329,24 @@ def fetch_and_extract_policy(
 
     raw_bytes: bytes = fetched['raw_bytes']
     ext: str = fetched['ext'] or '.html'
+    magic_err = _validate_file_magic(raw_bytes, ext)
+    if magic_err is not None:
+        return {
+            'ok': False,
+            'verification_status': 'parse_failed',
+            'verification_error': magic_err,
+            'http_status': fetched['http_status'],
+            'source_url': url,
+            'final_url': fetched['final_url'],
+            'raw_ext': ext,
+            'raw_bytes': b'',
+            'extracted_text': '',
+            'extracted_preview': '',
+            'file_sha256': None,
+            'text_sha256': None,
+            'metadata': {},
+        }
+
     try:
         extracted = extract_text_bj27(raw_bytes, ext)
     except Exception as exc:

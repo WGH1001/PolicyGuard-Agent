@@ -7,6 +7,9 @@ import {
   Calendar,
   ChatDotRound,
   Collection,
+  Compass,
+  DataAnalysis,
+  Document,
   House,
   Key,
   List,
@@ -87,7 +90,7 @@ function handleUserCommand(cmd: string): void {
     return
   }
   if (cmd === 'audit') {
-    router.push({ path: '/admin/settings', query: { tab: 'audit' } })
+    router.push('/admin/audit')
     return
   }
   if (cmd === 'change-password') {
@@ -340,18 +343,24 @@ onMounted(() => {
               <el-icon><Search /></el-icon>
               <span>政策复核</span>
             </el-menu-item>
+            <el-menu-item v-if="authStore.isAdmin" index="/admin/discovery">
+              <el-icon><Compass /></el-icon>
+              <span>政策发现</span>
+            </el-menu-item>
+            <el-menu-item v-if="authStore.isAdmin" index="/admin/usage">
+              <el-icon><DataAnalysis /></el-icon>
+              <span>用量与成本</span>
+            </el-menu-item>
+            <el-menu-item v-if="authStore.isAdmin" index="/admin/audit">
+              <el-icon><Document /></el-icon>
+              <span>审计日志</span>
+            </el-menu-item>
             <el-menu-item v-if="authStore.isAdmin" index="/admin/settings">
               <el-icon><Setting /></el-icon>
               <span>系统设置</span>
             </el-menu-item>
           </template>
         </el-menu>
-
-        <div class="sidebar-footer">
-          <div><b>数据隔离：</b>企业画像 / 匹配 / 台账 / 问答按租户</div>
-          <div><b>政策库：</b>全局共享，仅管理员维护</div>
-          <div><b>模型：</b>仅内网网关 · 出口脱敏</div>
-        </div>
       </aside>
 
       <main class="app-main">
@@ -727,21 +736,6 @@ onMounted(() => {
 :deep(.el-menu-item:hover) {
   background: var(--sb-hover) !important;
   color: var(--sb-text) !important;
-}
-
-.sidebar-footer {
-  margin-top: auto;
-  padding: 12px;
-  background: var(--sb-surface);
-  border: 1px solid var(--sb-border);
-  border-radius: 10px;
-  font-size: 11.5px;
-  color: var(--sb-text-sec);
-  line-height: 1.65;
-}
-
-.sidebar-footer b {
-  color: var(--sb-text);
 }
 
 .app-main {

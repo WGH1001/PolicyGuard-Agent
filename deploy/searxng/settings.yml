@@ -1,0 +1,31 @@
+# 策衡 PolicyGuard · 本地按需 SearXNG 搜索代理配置（docker compose --profile search up -d）
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "PolicyGuard-Search"
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  secret_key: "pg_searxng_intranet_local_key_9c7a_change_in_deployment"
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "zh-CN"
+  formats:
+    - html
+    - json
+
+engines:
+  - name: bing
+    disabled: false
+  - name: baidu
+    disabled: false
+  - name: sogou
+    disabled: false
+  - name: 360search
+    disabled: false

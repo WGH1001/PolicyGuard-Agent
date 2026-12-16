@@ -465,8 +465,8 @@ onMounted(() => {
         <p>全局共享政策目录：支持多维组合检索、版本与附件溯源；仅外链政策显式标注，管理员可手动保底导入并维护状态。</p>
       </div>
       <div class="head-actions">
-        <el-button v-if="authStore.isAdmin" @click="router.push({ path: '/admin/settings', query: { tab: 'sources' } })">
-          来源台账治理
+        <el-button v-if="authStore.isAdmin" @click="router.push('/admin/discovery')">
+          政策发现与来源治理
         </el-button>
         <el-button v-if="authStore.isAdmin" type="primary" @click="openImport">
           手动导入政策

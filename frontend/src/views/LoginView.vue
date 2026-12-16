@@ -130,7 +130,7 @@ async function handleLogin(): Promise<void> {
     }
     ElMessage.success(`欢迎回来，${userInfo.display_name}（当前租户：${authStore.tenantName}）`)
     const redirectPath = (route.query.redirect as string) || '/overview'
-    if (redirectPath.startsWith('/admin/settings') && userInfo.role !== 'admin') {
+    if (/^\/admin\/(settings|discovery|usage|audit)/.test(redirectPath) && userInfo.role !== 'admin') {
       await router.push('/overview')
     } else if (redirectPath.startsWith('/admin/review') && userInfo.role === 'reader') {
       await router.push('/overview')

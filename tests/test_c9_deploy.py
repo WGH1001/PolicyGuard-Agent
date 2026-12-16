@@ -162,7 +162,9 @@ def test_live_docs_have_no_209_or_vpn_and_scripts_hygiene():
 
 def test_discovery_env_templates_and_compose_passthrough():
     required_vars = (
+        'DISCOVERY_SEARCH_PROVIDER',
         'DISCOVERY_SEARCH_ENDPOINT',
+        'DISCOVERY_SEARCH_API_KEY',
         'DISCOVERY_SCHEDULE_ENABLED',
         'DISCOVERY_SCHEDULE_INTERVAL_HOURS',
     )
@@ -174,8 +176,24 @@ def test_discovery_env_templates_and_compose_passthrough():
         for var in required_vars:
             assert var in txt, f'{rel} 缺少环境变量透传或定义：{var}'
         if rel in ('.env.example', 'deploy/.env.prod.example'):
+            assert 'DISCOVERY_SEARCH_PROVIDER=auto' in txt, f'{rel} 默认须设 DISCOVERY_SEARCH_PROVIDER=auto'
             assert 'DISCOVERY_SCHEDULE_ENABLED=0' in txt, f'{rel} 默认须设 DISCOVERY_SCHEDULE_ENABLED=0'
             assert 'DISCOVERY_SCHEDULE_INTERVAL_HOURS=24' in txt, f'{rel} 默认须设 DISCOVERY_SCHEDULE_INTERVAL_HOURS=24'
         if rel in ('docker-compose.yml', 'docker-compose.prod.yml'):
+            assert 'DISCOVERY_SEARCH_PROVIDER:-auto' in txt, f'{rel} 默认须设 auto'
             assert 'DISCOVERY_SCHEDULE_ENABLED:-0' in txt, f'{rel} 默认须锁 0'
             assert 'DISCOVERY_SCHEDULE_INTERVAL_HOURS:-24' in txt, f'{rel} 默认须设 24'
+
+    dc = ROOT / 'docker-compose.yml'
+    if dc.is_file():
+        dc_txt = dc.read_text(encoding='utf-8')
+        assert 'searxng:' in dc_txt
+        assert 'profiles: ["search"]' in dc_txt
+    dcp = ROOT / 'docker-compose.prod.yml'
+    if dcp.is_file():
+        assert 'searxng:' not in dcp.read_text(encoding='utf-8')
+    sx = ROOT / 'deploy/searxng/settings.yml'
+    if sx.is_file():
+        sx_txt = sx.read_text(encoding='utf-8')
+        assert 'ultrasecretkey' not in sx_txt
+        assert 'json' in sx_txt

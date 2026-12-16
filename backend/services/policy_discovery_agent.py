@@ -78,6 +78,61 @@ _HARD_MAX_CHANNELS = 6
 _DEFAULT_BUDGET_SECONDS = 50.0
 _PROXY_MAX_BYTES = 2 * 1024 * 1024
 _PROXY_TIMEOUT_SECONDS = 10.0
+_SEARCH_PROVIDER_DEFAULTS: dict[str, str] = {
+    'bocha': 'https://api.bochaai.com/v1/web-search',
+    'zhipu': 'https://open.bigmodel.cn/api/paas/v4/web_search',
+    'qianfan': 'https://qianfan.baidubce.com/v2/ai_search/web_search',
+}
+_VALID_SEARCH_PROVIDERS = ('auto', 'searxng', 'bocha', 'zhipu', 'qianfan')
+_ZHIPU_QUERY_MAX_CHARS = 70
+
+
+def _ensure_site_gov_query(search_query: str, *, max_len: Optional[int] = None) -> str:
+    """为检索词自动补充 site:gov.cn 限定，并按需满足接口长度上限。"""
+    clean = ' '.join((search_query or '').split()).strip()
+    if not clean:
+        result = 'site:gov.cn'
+    elif 'site:' in clean.lower():
+        result = clean
+    else:
+        suffix = ' site:gov.cn'
+        if max_len is not None and max_len > len(suffix):
+            stem_cap = max_len - len(suffix)
+            result = f'{clean[:stem_cap].rstrip()}{suffix}'
+        else:
+            result = f'{clean}{suffix}'
+    if max_len is not None and len(result) > max_len:
+        return result[:max_len].rstrip()
+    return result
+
+
+def _resolve_search_provider() -> tuple[Optional[str], str, str]:
+    """解析可插拔搜索引擎配置（仅读服务端环境变量，严禁泄露 Key）。"""
+    raw_provider = (os.environ.get('DISCOVERY_SEARCH_PROVIDER') or 'auto').strip().lower() or 'auto'
+    endpoint = (os.environ.get('DISCOVERY_SEARCH_ENDPOINT') or '').strip()
+    api_key = (os.environ.get('DISCOVERY_SEARCH_API_KEY') or '').strip()
+
+    if raw_provider not in _VALID_SEARCH_PROVIDERS:
+        return None, '', ''
+
+    if raw_provider in _SEARCH_PROVIDER_DEFAULTS:
+        return raw_provider, endpoint or _SEARCH_PROVIDER_DEFAULTS[raw_provider], api_key
+
+    if raw_provider == 'searxng':
+        return ('searxng', endpoint, '') if endpoint else (None, '', '')
+
+    # auto：优先已配置商业 Key + 可识别商业端点；否则回落 SearXNG 端点；均无则跳过
+    if api_key:
+        ep_low = endpoint.lower()
+        if 'bocha' in ep_low:
+            return 'bocha', endpoint, api_key
+        if 'bigmodel' in ep_low or 'zhipu' in ep_low:
+            return 'zhipu', endpoint, api_key
+        if 'qianfan' in ep_low or 'baidubce' in ep_low:
+            return 'qianfan', endpoint, api_key
+    if endpoint:
+        return 'searxng', endpoint, ''
+    return None, '', ''
 
 
 def validate_strict_gov_url(url: str) -> str:
@@ -351,44 +406,35 @@ def run_site_search_tool(
     return items, None
 
 
-def fetch_search_proxy_results(
-    search_query: str,
+def _read_proxy_bytes(
     *,
-    limit: int = 10,
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    params: Optional[dict[str, Any]] = None,
+    json_body: Optional[dict[str, Any]] = None,
+    fallback_url: Optional[str] = None,
     http_client_factory: Optional[Callable[..., Any]] = None,
-) -> tuple[list[dict[str, str]], Optional[str]]:
-    """工具 C：调用环境变量配置的 DISCOVERY_SEARCH_ENDPOINT（如内网 SearXNG），结果强验 *.gov.cn。"""
-    endpoint = (os.environ.get('DISCOVERY_SEARCH_ENDPOINT') or '').strip()
-    if not endpoint:
-        return [], None
-
-    parsed = urlparse(endpoint)
-    if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
-        return [], 'DISCOVERY_SEARCH_ENDPOINT 格式不合法'
-
-    q_str = search_query.strip()
-    if '{query}' in endpoint:
-        req_url = endpoint.replace('{query}', quote_plus(q_str))
-        params = None
-    else:
-        req_url = endpoint
-        params = {'q': q_str, 'format': 'json'}
-
+) -> tuple[Optional[bytes], Optional[str]]:
     client_factory = http_client_factory or httpx.Client
-    raw_bytes = b''
     try:
         with client_factory(
             trust_env=False,
             follow_redirects=False,
             timeout=_PROXY_TIMEOUT_SECONDS,
-            headers={'Accept': 'application/json'},
+            headers=headers,
         ) as client:
             stream_fn = getattr(client, 'stream', None)
             if callable(stream_fn):
-                with stream_fn('GET', req_url, params=params) if params is not None else stream_fn('GET', req_url) as resp:
+                req_kw: dict[str, Any] = {}
+                if params is not None:
+                    req_kw['params'] = params
+                if json_body is not None:
+                    req_kw['json'] = json_body
+                with stream_fn(method, url, **req_kw) as resp:
                     code = int(getattr(resp, 'status_code', 0) or 0)
                     if not (200 <= code < 300):
-                        return [], f'搜索扩展口返回 HTTP {code}'
+                        return None, f'搜索扩展口返回 HTTP {code}'
                     chunks: list[bytes] = []
                     total = 0
                     for chunk in resp.iter_bytes():
@@ -396,40 +442,167 @@ def fetch_search_proxy_results(
                             continue
                         total += len(chunk)
                         if total > _PROXY_MAX_BYTES:
-                            return [], '搜索扩展口返回体超过 2 MB 上限'
+                            return None, '搜索扩展口返回体超过 2 MB 上限'
                         chunks.append(chunk)
-                    raw_bytes = b''.join(chunks)
+                    return b''.join(chunks), None
+
+            if method == 'POST':
+                post_fn = getattr(client, 'post', None)
+                if callable(post_fn):
+                    try:
+                        resp = post_fn(url, json=json_body)
+                    except TypeError:
+                        resp = post_fn(url)
+                else:
+                    resp = client.get(url)
             else:
                 try:
-                    resp = client.get(req_url, params=params) if params is not None else client.get(req_url)
+                    resp = client.get(url, params=params) if params is not None else client.get(url)
                 except TypeError:
-                    full_u = f'{req_url}{"&" if "?" in req_url else "?"}q={quote_plus(q_str)}&format=json' if params else req_url
-                    resp = client.get(full_u)
-                code = int(getattr(resp, 'status_code', 0) or 0)
-                if not (200 <= code < 300):
-                    return [], f'搜索扩展口返回 HTTP {code}'
-                raw_bytes = bytes(getattr(resp, 'content', b'') or b'')
-                if len(raw_bytes) > _PROXY_MAX_BYTES:
-                    return [], '搜索扩展口返回体超过 2 MB 上限'
+                    resp = client.get(fallback_url or url)
+
+            code = int(getattr(resp, 'status_code', 0) or 0)
+            if not (200 <= code < 300):
+                return None, f'搜索扩展口返回 HTTP {code}'
+            raw_bytes = bytes(getattr(resp, 'content', b'') or b'')
+            if len(raw_bytes) > _PROXY_MAX_BYTES:
+                return None, '搜索扩展口返回体超过 2 MB 上限'
+            return raw_bytes, None
     except Exception as exc:
-        return [], f'搜索扩展口请求失败：{type(exc).__name__}'
+        return None, f'搜索扩展口请求失败：{type(exc).__name__}'
+
+
+def _extract_provider_rows(provider: str, data: Any) -> list[tuple[str, str]]:
+    if not isinstance(data, dict):
+        return []
+    pairs: list[tuple[str, str]] = []
+    if provider == 'bocha':
+        rows = (((data.get('data') or {}).get('webPages') or {}).get('value') or [])
+        if isinstance(rows, list):
+            for r in rows:
+                if isinstance(r, dict):
+                    pairs.append((str(r.get('url') or '').strip(), str(r.get('name') or r.get('title') or '').strip()))
+    elif provider == 'zhipu':
+        rows = data.get('search_result') or []
+        if isinstance(rows, list):
+            for r in rows:
+                if isinstance(r, dict):
+                    pairs.append((str(r.get('link') or r.get('url') or '').strip(), str(r.get('title') or '').strip()))
+    elif provider == 'qianfan':
+        rows = data.get('references') or []
+        if isinstance(rows, list):
+            for r in rows:
+                if isinstance(r, dict):
+                    pairs.append((str(r.get('url') or '').strip(), str(r.get('title') or '').strip()))
+    else:
+        rows = data.get('results') or []
+        if isinstance(rows, list):
+            for r in rows:
+                if isinstance(r, dict):
+                    pairs.append((str(r.get('url') or '').strip(), str(r.get('title') or '').strip()))
+    return pairs
+
+
+def fetch_search_proxy_results(
+    search_query: str,
+    *,
+    limit: int = 10,
+    http_client_factory: Optional[Callable[..., Any]] = None,
+) -> tuple[list[dict[str, str]], Optional[str]]:
+    """工具 C：可插拔搜索引擎适配器（auto/searxng/bocha/zhipu/qianfan），结果强验 *.gov.cn。"""
+    provider, endpoint, api_key = _resolve_search_provider()
+    if provider is None:
+        return [], None
+
+    if provider in _SEARCH_PROVIDER_DEFAULTS and not api_key:
+        return [], '商业搜索服务未配置 API 密钥（DISCOVERY_SEARCH_API_KEY）'
+
+    parsed = urlparse(endpoint)
+    if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
+        return [], 'DISCOVERY_SEARCH_ENDPOINT 格式不合法'
+
+    eff_limit = max(1, min(20, int(limit or 10)))
+    if provider == 'searxng':
+        q_str = _ensure_site_gov_query(search_query)
+        if '{query}' in endpoint:
+            req_url = endpoint.replace('{query}', quote_plus(q_str))
+            params = None
+            fallback_url = req_url
+        else:
+            req_url = endpoint
+            params = {'q': q_str, 'format': 'json'}
+            fallback_url = f'{req_url}{"&" if "?" in req_url else "?"}q={quote_plus(q_str)}&format=json'
+        raw_bytes, req_err = _read_proxy_bytes(
+            method='GET',
+            url=req_url,
+            headers={'Accept': 'application/json'},
+            params=params,
+            fallback_url=fallback_url,
+            http_client_factory=http_client_factory,
+        )
+    elif provider == 'bocha':
+        q_str = _ensure_site_gov_query(search_query)
+        raw_bytes, req_err = _read_proxy_bytes(
+            method='POST',
+            url=endpoint,
+            headers={
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+                'Authorization': f'Bearer {api_key}',
+            },
+            json_body={
+                'query': q_str,
+                'count': eff_limit,
+                'freshness': 'noLimit',
+                'summary': False,
+            },
+            http_client_factory=http_client_factory,
+        )
+    elif provider == 'zhipu':
+        q_str = _ensure_site_gov_query(search_query, max_len=_ZHIPU_QUERY_MAX_CHARS)
+        raw_bytes, req_err = _read_proxy_bytes(
+            method='POST',
+            url=endpoint,
+            headers={
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+                'Authorization': f'Bearer {api_key}',
+            },
+            json_body={
+                'search_query': q_str,
+                'search_engine': 'search_std',
+                'count': eff_limit,
+            },
+            http_client_factory=http_client_factory,
+        )
+    else:  # qianfan
+        q_str = _ensure_site_gov_query(search_query)
+        raw_bytes, req_err = _read_proxy_bytes(
+            method='POST',
+            url=endpoint,
+            headers={
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+                'Authorization': f'Bearer {api_key}',
+            },
+            json_body={
+                'messages': [{'role': 'user', 'content': q_str}],
+                'resource_type_filter': [{'type': 'web', 'top_k': eff_limit}],
+            },
+            http_client_factory=http_client_factory,
+        )
+
+    if req_err is not None or raw_bytes is None:
+        return [], req_err or '搜索扩展口请求失败'
 
     try:
         data = json.loads(raw_bytes.decode('utf-8', errors='replace'))
     except Exception:
         return [], '搜索扩展口返回非合法 JSON'
 
-    rows = data.get('results') if isinstance(data, dict) else []
-    if not isinstance(rows, list):
-        return [], None
-
     out: list[dict[str, str]] = []
     seen: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        cand_url = str(row.get('url') or '').strip()
-        cand_title = str(row.get('title') or '').strip()
+    for cand_url, cand_title in _extract_provider_rows(provider, data):
         if not cand_url:
             continue
         try:
@@ -651,8 +824,9 @@ def run_ai_policy_discovery(
                     'policy_type': ch['default_policy_type'],
                 })
 
-    # 工具 C：可配置内网搜索代理 DISCOVERY_SEARCH_ENDPOINT
-    if (os.environ.get('DISCOVERY_SEARCH_ENDPOINT') or '').strip():
+    # 工具 C：可插拔搜索引擎扩展口（SearXNG / Bocha / Zhipu / Qianfan）
+    proxy_provider, _, _ = _resolve_search_provider()
+    if proxy_provider is not None:
         used_tools.append('search_proxy')
         for sq in plan['search_queries'][:2]:
             if (time_fn() - t_start) >= eff_budget:

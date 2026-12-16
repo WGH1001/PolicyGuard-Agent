@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { dictionaryApi } from '@/api'
-import type { DictionaryItem, DictionarySummary, DictionaryType } from '@/api/types'
+import type {
+  CoreDictionaryDetailOut,
+  CoreDictionaryKind,
+  DictionaryItem,
+  DictionarySummary,
+  DictionaryType,
+} from '@/api/types'
 
 const summary = ref<DictionarySummary>({
   regions: 0,
@@ -10,6 +16,49 @@ const summary = ref<DictionarySummary>({
   application_windows: 0,
 })
 const summaryLoading = ref(false)
+const activeCoreKind = ref<CoreDictionaryKind | null>(null)
+const coreDetailLoading = ref(false)
+const coreDetail = ref<CoreDictionaryDetailOut | null>(null)
+
+const CORE_CARDS: Array<{ kind: CoreDictionaryKind; label: string; countKey: keyof DictionarySummary }> = [
+  { kind: 'regions', label: '地区字典', countKey: 'regions' },
+  { kind: 'industries', label: '可选行业字典', countKey: 'industries' },
+  { kind: 'policy_types', label: '政策类型标准值', countKey: 'policy_types' },
+  { kind: 'application_windows', label: '申报窗口记录', countKey: 'application_windows' },
+]
+
+const REGION_LEVEL_LABELS: Record<string, string> = {
+  national: '国家级',
+  provincial: '省级/直辖市',
+  municipal: '地级市',
+  district: '区县',
+}
+
+const POLICY_STATUS_LABELS: Record<string, string> = {
+  active: '现行有效',
+  closed: '已关闭',
+  expired: '已过期',
+  superseded: '已被替代',
+  revoked: '已废止',
+}
+
+async function toggleCoreDetail(kind: CoreDictionaryKind): Promise<void> {
+  if (activeCoreKind.value === kind) {
+    activeCoreKind.value = null
+    coreDetail.value = null
+    return
+  }
+  activeCoreKind.value = kind
+  coreDetailLoading.value = true
+  try {
+    coreDetail.value = await dictionaryApi.coreDetail(kind)
+  } catch (err: unknown) {
+    ElMessage.error(extractError(err, '读取核心字典明细失败'))
+    coreDetail.value = null
+  } finally {
+    coreDetailLoading.value = false
+  }
+}
 
 const activeType = ref<DictionaryType>('feature_category')
 const includeDisabled = ref(true)
@@ -161,22 +210,100 @@ onMounted(() => {
         </div>
       </div>
       <div class="summary-grid">
-        <div class="summary-card">
-          <div class="summary-label">地区字典</div>
-          <div class="summary-value">{{ summary.regions }} 项</div>
+        <button
+          v-for="card in CORE_CARDS"
+          :key="card.kind"
+          type="button"
+          class="summary-card"
+          :class="{ active: activeCoreKind === card.kind }"
+          @click="toggleCoreDetail(card.kind)"
+        >
+          <div class="summary-top">
+            <span class="summary-label">{{ card.label }}</span>
+            <span class="summary-hint">{{ activeCoreKind === card.kind ? '收起明细' : '点击查看明细' }}</span>
+          </div>
+          <div class="summary-value">{{ summary[card.countKey] }} 项</div>
+        </button>
+      </div>
+
+      <div v-if="activeCoreKind" v-loading="coreDetailLoading" class="core-detail-box">
+        <div class="core-detail-head">
+          <strong>{{ coreDetail?.label || '内置只读明细' }}（共 {{ coreDetail?.total ?? 0 }} 条）</strong>
+          <el-button link size="small" @click="toggleCoreDetail(activeCoreKind)">收起</el-button>
         </div>
-        <div class="summary-card">
-          <div class="summary-label">可选行业字典</div>
-          <div class="summary-value">{{ summary.industries }} 项</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-label">政策类型标准值</div>
-          <div class="summary-value">{{ summary.policy_types }} 项</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-label">申报窗口记录</div>
-          <div class="summary-value">{{ summary.application_windows }} 项</div>
-        </div>
+
+        <el-table
+          v-if="coreDetail?.kind === 'regions'"
+          :data="coreDetail.items"
+          border
+          stripe
+          size="small"
+          max-height="280"
+        >
+          <el-table-column prop="code" label="地区编码" width="120" />
+          <el-table-column prop="name" label="地区名称" min-width="160" />
+          <el-table-column label="层级" width="120">
+            <template #default="{ row }">{{ REGION_LEVEL_LABELS[String(row.level || '')] || row.level || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="上级编码" width="120">
+            <template #default="{ row }">{{ row.parent_code || '—' }}</template>
+          </el-table-column>
+        </el-table>
+
+        <el-table
+          v-else-if="coreDetail?.kind === 'industries'"
+          :data="coreDetail.items"
+          border
+          stripe
+          size="small"
+          max-height="280"
+        >
+          <el-table-column prop="code" label="行业编码" width="110" />
+          <el-table-column prop="name" label="行业名称" width="220" />
+          <el-table-column label="上级编码" width="100">
+            <template #default="{ row }">{{ row.parent_code || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="别名关键词" min-width="220" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.aliases || '—' }}</template>
+          </el-table-column>
+        </el-table>
+
+        <el-table
+          v-else-if="coreDetail?.kind === 'policy_types'"
+          :data="coreDetail.items"
+          border
+          stripe
+          size="small"
+          max-height="280"
+        >
+          <el-table-column prop="code" label="标准名称" width="180" />
+          <el-table-column label="关联政策数量" width="140" align="center">
+            <template #default="{ row }">{{ row.policy_count ?? 0 }} 篇</template>
+          </el-table-column>
+        </el-table>
+
+        <el-table
+          v-else-if="coreDetail?.kind === 'application_windows'"
+          :data="coreDetail.items"
+          border
+          stripe
+          size="small"
+          max-height="280"
+        >
+          <el-table-column prop="policy_title" label="所属政策" min-width="240" show-overflow-tooltip />
+          <el-table-column label="批次" width="110">
+            <template #default="{ row }">{{ row.batch_no || '常规批次' }}</template>
+          </el-table-column>
+          <el-table-column label="开放日期" width="120">
+            <template #default="{ row }">{{ row.open_at || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="截止日期" width="120">
+            <template #default="{ row }">{{ row.close_at || '常年/未定' }}</template>
+          </el-table-column>
+          <el-table-column label="政策状态" width="100" align="center">
+            <template #default="{ row }">{{ POLICY_STATUS_LABELS[String(row.policy_status || '')] || row.policy_status || '—' }}</template>
+          </el-table-column>
+        </el-table>
       </div>
     </section>
 
@@ -286,6 +413,23 @@ onMounted(() => {
   border-radius: 10px;
   padding: 14px 16px;
   background: var(--card);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+
+.summary-card:hover,
+.summary-card.active {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+  box-shadow: var(--shadow-sm);
+}
+
+.summary-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
 }
 
 .summary-label {
@@ -293,10 +437,33 @@ onMounted(() => {
   color: var(--mut);
 }
 
+.summary-hint {
+  font-size: 11px;
+  color: var(--blue);
+  font-weight: 600;
+}
+
 .summary-value {
   margin-top: 6px;
   font-size: 20px;
   font-weight: 800;
+  color: var(--navy);
+}
+
+.core-detail-box {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--card);
+}
+
+.core-detail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  font-size: 13px;
   color: var(--navy);
 }
 

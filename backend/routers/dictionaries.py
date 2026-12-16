@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend import auth as auth_mod
 from backend.schemas import (
+    CoreDictionaryDetailOut,
     DictionaryCreateIn,
     DictionaryItemOut,
     DictionarySummaryOut,
@@ -16,6 +17,7 @@ from backend.schemas import (
 from backend.services.dictionaries import (
     create_dictionary,
     get_dictionary_summary,
+    list_core_dictionary_items,
     list_dictionaries,
     toggle_dictionary,
     update_dictionary,
@@ -41,6 +43,20 @@ def create_dictionaries_router(session_factory) -> APIRouter:
         session = session_factory()
         try:
             return get_dictionary_summary(session)
+        finally:
+            session.close()
+
+    @router.get('/core/{kind}', response_model=CoreDictionaryDetailOut)
+    def core_dictionary_detail(
+        kind: str,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        auth_mod.require_user(user_payload)
+        session = session_factory()
+        try:
+            return list_core_dictionary_items(session, kind)
+        except EnterpriseServiceError as exc:
+            _raise_http(exc)
         finally:
             session.close()
 

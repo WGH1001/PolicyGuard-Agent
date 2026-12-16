@@ -1334,6 +1334,15 @@ export interface DictionaryUpdatePayload {
   enabled?: boolean
 }
 
+export type CoreDictionaryKind = 'regions' | 'industries' | 'policy_types' | 'application_windows'
+
+export interface CoreDictionaryDetailOut {
+  kind: CoreDictionaryKind
+  label: string
+  total: number
+  items: Array<Record<string, unknown>>
+}
+
 export type SearchCategory = 'all' | 'policy' | 'watchlist' | 'qa' | 'enterprise'
 export type SearchSortBy = 'relevance' | 'time_desc' | 'time_asc'
 

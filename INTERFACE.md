@@ -356,6 +356,13 @@ class GateResult:
   - `backend/services/policy_discovery.py` + `sources.py` / `policies.py`：待删缓存登记 `session.info` 并由 SQLAlchemy `after_commit` 钩子及路由 `flush_pending_cache_deletes(session)` 在提交后物理删除（回滚保留）；`region_code` 微调同步回写 `region_name`；`cleanup_stale_discovery_cache` 修复 UTC 时区偏移；巡检跳过已忽略/拦截 URL 与 `PolicyFile.source_url`；同 URL `pending` 预览原地刷新复用；新增 `run_scheduled_patrol(session_factory)`（DB 周期防重入 + 可选 Redis `SET NX EX` 锁）；
   - `backend/services/policy_discovery_agent.py`：`run_ai_policy_discovery`、`run_site_search_tool`（`{query}` `quote_plus` 编码）、`fetch_search_proxy_results`（读取环境变量 `DISCOVERY_SEARCH_ENDPOINT`，`trust_env=False`、`follow_redirects=False`、不对其自身调用 `check_host_dns()`，结果强验 `*.gov.cn`）；Step 1 / Step 4 统一走 `get_llm_client()` 透传 `reasoning_effort='low'`，传入 `actor.tenant_id` 与 `actor.uid` 记入 `module='policy_discovery'`；`max_candidates` 上限 `10`（默认 `5`）、最多扫 `6` 栏目、总预算 `50s`；Step 3 硬验真后立即查重，无 `new` 条目彻底跳过 Step 4；
   - `POST /api/sources/discovery/ai-search`（强制 `require_admin`）；`backend/services/llm_usage.py` 与 `UsageCostPanel.vue` 增补 `policy_discovery`（`AI 政策发现`）；`frontend/src/api/index.ts` 为 `aiSearch`/`runPatrol` 配置 `timeout: 150000`；`backend/main.py` `lifespan` 仅在 `DISCOVERY_SCHEDULE_ENABLED=1` 时延迟等待周期后以 `asyncio.to_thread` 非阻塞调度并在关闭时取消退出；`.env.example` / `deploy/.env.prod.example` / `docker-compose*.yml` 透传 `DISCOVERY_SEARCH_ENDPOINT`、`DISCOVERY_SCHEDULE_ENABLED`（默认 `0`）、`DISCOVERY_SCHEDULE_INTERVAL_HOURS`（默认 `24`）。
+- C9.7a 侧栏瘦身、可插拔搜索、核心字典明细与一页纸优化契约：
+  - `core/policy_fetcher.py::_validate_file_magic(raw_bytes, ext)`：在正文解析前校验 `.pdf`（`%PDF-`）与 `.docx`（`PK\x03\x04`）字节魔数，不匹配直接返回 `verification_status='parse_failed'`（`invalid_file_magic`），阻止伪装错误 HTML 流入解析器；
+  - `backend/services/policy_discovery_agent.py`：工具 C 支持 `DISCOVERY_SEARCH_PROVIDER`（`auto` | `searxng` | `bocha` | `zhipu` | `qianfan`）与 `DISCOVERY_SEARCH_API_KEY`（仅读服务端环境变量，严禁前端传入或日志打印），查询自动附加 `site:gov.cn`，`zhipu` 显式携带 `search_engine='search_std'` 且 `search_query <= 70` 字符，所有返回 URL 仍逐条强制过 `validate_strict_gov_url` 与 `safe_fetch_url`；
+  - `backend/services/policy_discovery.py`：巡检新候选通知 `link_path='/admin/discovery'`；
+  - `GET /api/dictionaries/core/{kind}`（`backend/routers/dictionaries.py` + `backend/services/dictionaries.py::list_core_dictionary_items`，登录后可读，支持 `regions` / `industries` / `policy_types` / `application_windows`，非法 `kind` 返回 `422 invalid_core_dictionary_kind`）；
+  - 前端：`App.vue` 移除 `.sidebar-footer` 并在「管理与复核」升格 `/admin/discovery`（`AdminDiscoveryView.vue`）、`/admin/usage`（`AdminUsageView.vue`）、`/admin/audit`（`AuditLogView.vue`）、`/admin/settings`（`AdminSettingsView.vue` 精简为 4 Tab `users`/`branding`/`model`/`dictionaries` 并自动 `router.replace` 重定向旧 `?tab=sources|usage|audit`）；`DictionaryPanel.vue` 支持核心卡片点击展开只读明细表；`HandoutView.vue` 优化 A4 紧凑排版、调淡水印避让页眉并按 `clause_no + quote` 去重核验出处；
+  - 编排与环境：`deploy/searxng/settings.yml`（配非默认 `secret_key` 与 `json` 输出）通过 `docker-compose.yml` `profiles: ["search"]` 按需启用（不进 `docker-compose.prod.yml`），`.env.example` / `deploy/.env.prod.example` / `docker-compose*.yml` 补齐 `DISCOVERY_SEARCH_PROVIDER` 与 `DISCOVERY_SEARCH_API_KEY` 透传。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -378,4 +385,5 @@ class GateResult:
 | C9 | 生产编排覆写、动态 `CORS_ORIGINS`、环境预检/初始化/离线打包脚本与部署手册 | 已冻结（`303dbac`） |
 | C9.5 | 侧栏固定、三套主题重构、全链路 Decimal Token 成本统计与环境变量透传收口 | 已冻结（`65c0402`） |
 | C9.6a | 重点地区官方栏目巡检、单篇 URL 直抓、统一候选池入库与缓存清理契约 | 已冻结（`d678613`） |
-| C9.6b | AI 政策发现 Agent、站内/搜索扩展口、轻量定时巡检与 C9.6a 底座热修 | 已实现，待审查复核 |
+| C9.6b | AI 政策发现 Agent、站内/搜索扩展口、轻量定时巡检与 C9.6a 底座热修 | 已冻结（`9dba3ce`） |
+| C9.7a | 侧栏瘦身、一级菜单拆出、可插拔搜索/SearXNG、文件魔数校验、核心字典明细与一页纸优化 | 已实现，待审查复核 |

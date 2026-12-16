@@ -438,10 +438,10 @@ def _notify_admins_new_candidates(session: Session, *, count: int, run_id: str) 
             recipient_user_id=int(adm.id),
             category='task_progress',
             title='重点地区政策巡检发现新候选',
-            content=f'巡检批次 {run_id} 新发现 {count} 条待确认政策候选，请前往「来源治理 → 政策巡检与候选池」核对入库。',
+            content=f'巡检批次新发现 {count} 条待确认政策候选，请前往「管理与复核 → 政策发现」核对入库。',
             related_type='policy',
             related_id=run_id,
-            link_path='/admin/settings?tab=sources',
+            link_path='/admin/discovery',
             dedupe_key=f'discovery_patrol:{run_id}:u{adm.id}',
         )
 
