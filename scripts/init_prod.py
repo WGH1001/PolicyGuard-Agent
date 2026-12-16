@@ -3,7 +3,7 @@
 
 执行顺序：
 1. init_db(engine) 建表 + 演示租户/三角色初始账号；
-2. 串联全部 7 份迁移脚本（C2 → C3 → C5 → C6 → C7 → C8.5a → C8.5b）；
+2. 串联全部 8 份迁移脚本（C2 → C3 → C5 → C6 → C7 → C8.5a → C8.5b → C9.5）；
 3. 若数据包目录存在且未传 --skip-import，校验并幂等导入基线与北京增量政策包；
 4. 若 SEED_DEMO_DATA=1，幂等补种演示企业「北京双湃智安」；
 5. 输出无明文口令/密钥的结构化 JSON 报告。
@@ -44,6 +44,7 @@ from scripts import (
     migrate_c7_watchlist,
     migrate_c8_5a_security_logs_branding,
     migrate_c8_5b_notify_dict_search,
+    migrate_c9_5_llm_usage,
 )
 
 DEFAULT_PI_DIR = ROOT / 'data' / 'migration' / 'pi_export_20261211'
@@ -83,6 +84,7 @@ def run_init_prod(
         'c7_watchlist': migrate_c7_watchlist.migrate(database_url=eff_url),
         'c8_5a_security_logs_branding': migrate_c8_5a_security_logs_branding.migrate(engine=eng),
         'c8_5b_notify_dict_search': migrate_c8_5b_notify_dict_search.migrate(engine=eng),
+        'c9_5_llm_usage': migrate_c9_5_llm_usage.migrate(engine=eng),
     }
 
     session_factory = get_session_factory(eng)

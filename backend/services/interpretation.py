@@ -32,6 +32,7 @@ from backend.models import (
     PolicyReviewTask,
 )
 from backend.services.enterprise import EnterpriseServiceError
+from backend.services.llm_usage import attach_llm_usage_hook, record_usage_fallback
 from backend.services.notifications import (
     notify_by_username_safe,
     notify_review_enqueued_safe,
@@ -430,6 +431,14 @@ def generate_interpretation(
     messages = _build_generation_messages(policy, ent, prof, clauses)
     sanitized_messages, _stats = sanitize_chat_messages(messages)
 
+    hook_attached = attach_llm_usage_hook(
+        client,
+        session,
+        tenant_id=int(tenant_id),
+        user_id=(actor or {}).get('uid'),
+        module='interpretation',
+        target_id=policy.policy_id,
+    )
     try:
         llm_resp = client.chat(
             sanitized_messages,
@@ -439,6 +448,24 @@ def generate_interpretation(
         )
     except Exception as exc:
         raise EnterpriseServiceError(502, 'llm_call_failed', f'模型调用失败：{type(exc).__name__}') from exc
+    finally:
+        if hook_attached and callable(getattr(client, 'set_usage_hook', None)):
+            try:
+                client.set_usage_hook(None)
+            except Exception:
+                pass
+
+    if not hook_attached:
+        record_usage_fallback(
+            session,
+            llm_resp,
+            tenant_id=int(tenant_id),
+            user_id=(actor or {}).get('uid'),
+            module='interpretation',
+            target_id=policy.policy_id,
+            model_name=model_name,
+            call_type='chat',
+        )
 
     raw_content = getattr(llm_resp, 'content', None)
     if raw_content is None:

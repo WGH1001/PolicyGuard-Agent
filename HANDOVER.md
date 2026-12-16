@@ -1,7 +1,7 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.3（2026-12-15）
-> 状态：**C0 `52daf1a`、C1 `966adad`、C2 `fbe0237`、模型切换 `27c82e9`、维护收口 `f971b4c`、C4 `491790a`、去上限+D1+新鲜度 `976ee01`、双湃偏好+D1满额 `92dbb74`、C5 `6ddd4ca`、C6 `c923113`、C7 `9500568`、C3 `2cf63a6`、C8 `cdd35d9`、C8.5a `2a822f5` 已提交；C8.5b（多类型通知中心 + 字典管理 + 全站联合检索）已完成复核并随本轮提交（C0–C8.5 全部收口）。**
+> 版本：v1.4（2026-12-16）
+> 状态：**C0–C9 已全部提交（最新 `303dbac`）；C9.5（侧栏固定、三套主题重构、全链路 Decimal Token 成本统计与环境变量透传收口）已全量实施并通过 125 项测试，待审查侧复核。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
@@ -26,21 +26,22 @@
 | C8 状态 | **已提交 `cdd35d9`**；`core/handout.py`（ISO/IEC 18004 V1–V10 QR SVG）+ `backend/routers/handouts.py` + 双锁 `/api/config/ui` + `HandoutView.vue`/`OverviewView.vue`/`LoginView.vue` + `App.vue` 打印样式 + `selectedAvailableId` 修复 |
 | C8.5a 状态 | **已提交 `2a822f5`**；`core/platform_security.py` + `backend/middleware/traffic_log.py`（纯 ASGI）+ `backend/routers/platform.py` + `branding.ts` + `BrandingThemePanel.vue` + `migrate_c8_5a_security_logs_branding.py` + 登录验证码/协议/密码策略/五分类日志/品牌主题 |
 | C8.5b 状态 | **已提交 `1a9ae65`**；`backend/services/{notifications,dictionaries,search}.py` + `backend/routers/{notifications,dictionaries,search}.py` + `NotificationDrawer.vue`/`DictionaryPanel.vue`/`SearchView.vue` + `migrate_c8_5b_notify_dict_search.py` + 4 类业务钩子与用户分组强校验 |
-| C9 状态 | **已验收并随本轮提交**；`docker-compose.prod.yml` + `deploy/{.env.prod.example,install.sh,ctl.sh,uninstall.sh}` + `scripts/{check_prod_env,init_prod,package_offline_bundle}.py` + `docs/ops/内网生产部署手册.md` + 动态 `CORS_ORIGINS` |
+| C9 状态 | **已提交 `303dbac`**；`docker-compose.prod.yml` + `deploy/{.env.prod.example,install.sh,ctl.sh,uninstall.sh}` + `scripts/{check_prod_env,init_prod,package_offline_bundle}.py` + `docs/ops/内网生产部署手册.md` + 动态 `CORS_ORIGINS` |
+| C9.5 状态 | **已实现待复核**；`App.vue` 侧栏 `sticky` 固定 + 顶栏三色主题切换器 + `main.css`/`branding.ts` 三套主题重构 + `core/llm_gateway.py` Decimal 计价/`usage_hook` + `LlmUsageLog`/`llm_usage.py`/`UsageCostPanel.vue` + 3 链路零明文落库 + 隐私/主机环境变量透传收口 |
 | 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，`PRIVATE_API_KEY` 已配置）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
-| C4 / C5 / C6 / C7 / C3 / C8 / C8.5a / C8.5b / C9 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`docs/cards/C9-内网生产打包与部署卡.md`（随本轮提交） |
+| C4 / C5 / C6 / C7 / C3 / C8 / C8.5a / C8.5b / C9 / C9.5 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`C9`（`303dbac`）；`docs/cards/C9.5-侧栏固定主题重构与Token成本统计卡.md`（待随本轮提交） |
 | PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
-| 下一 AI 首条纪律 | **C0–C8.5 已全部完成入库（`1a9ae65`）；C9（通用内网生产打包与部署）已实现待审查侧复核，随后进入 C10（验收/PPT/演示视频）。未确认前不得 commit/amend。** |
+| 下一 AI 首条纪律 | **C0–C9 已全部完成入库（`303dbac`）；C9.5（侧栏固定、三套主题重构与全链路 Token 成本统计）已实现待审查侧复核，随后进入 C10（验收/PPT/演示视频）。未确认前不得 commit/amend。** |
 
-### 0.2 实测快照（2026-12-15）
+### 0.2 实测快照（2026-12-16）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | 容器化 `pytest tests/ -q`（挂 `data/migration:ro`）→ **121 项全绿**（C0–C8.5b 115 项 + `tests/test_c9_deploy.py` **6 passed in 7.32s**，0 warnings） |
-| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 7.35s`（`vendor-element-plus` `433.40 kB`） |
+| Python 测试 | 容器化 `pytest tests/ -q`（挂 `data/migration:ro`）→ **125 项全绿**（`125 passed in 144.55s`，含 `tests/test_c9_5_usage_theme.py` 4 项，0 warnings） |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 6.77s`（`index-BNaz3p1R.js` / `index-CkwR_HGI.css`，`vendor-element-plus` `433.40 kB`） |
 | 四容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
-| Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（线上 JS 包已确认 `policyguard_auth=True`、`cra_auth=False`） |
-| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py`、`scripts/migrate_c5_interpretation.py`、`scripts/migrate_c6_qa.py`、`scripts/migrate_c7_watchlist.py`、`scripts/migrate_c3_sources.py`、`scripts/migrate_c8_5a_security_logs_branding.py`、`scripts/migrate_c8_5b_notify_dict_search.py`（均二次执行幂等无新增） |
+| Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（线上 JS 包已确认 `policyguard_auth=True`、`cra_auth=False`，已加载 `index-BNaz3p1R.js` / `index-CkwR_HGI.css`） |
+| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `scripts/migrate_c2_enterprise.py`、`scripts/migrate_c3_sources.py`、`scripts/migrate_c5_interpretation.py`、`scripts/migrate_c6_qa.py`、`scripts/migrate_c7_watchlist.py`、`scripts/migrate_c8_5a_security_logs_branding.py`、`scripts/migrate_c8_5b_notify_dict_search.py`、`scripts/migrate_c9_5_llm_usage.py`（均二次执行幂等无新增） |
 | 本地裸跑后端 | 约定端口 `8020`；当前未启动。需要时：`uvicorn backend.main:app --host 127.0.0.1 --port 8020` |
 | 健康检查 | `http://127.0.0.1:8084/api/health/ready` → `{"status":"ready","checks":{"database":"ok","redis":"ok"},"version":"0.1.0"}` |
 | 容器数据 | 全局政策库：**188 政策**（基线 `pi_export_20261211` 167 篇未动，含 36 `link_only`；增量 `beijing_2027_batch` **21/21 篇** / 21 文件 / 1,424 条款 / 57 `policy_industries` / 6 `application_windows`，`sha_bad=0`/`slice_bad=0`/`cl_sha_bad=0`）；演示企业：`北京双湃智安`（`110000` / `I65` / `confirmed` / `is_active=true` / 默认 4 类 `policy_types=['资质认定','财政补贴','税收优惠','研发创新']`，`strong=9`/`possible=10`/`closed_excluded=9`） |
@@ -52,6 +53,7 @@
 | C8.5a 实测 | 已提交 `2a822f5`；`migrate_c8_5a_security_logs_branding.py` PG16 双跑幂等；`nginx -> app` 实库冒烟全通 |
 | C8.5b 实测 | 已提交 `1a9ae65`；`migrate_c8_5b_notify_dict_search.py` PG16 双跑幂等；`nginx -> app` 实库冒烟全通 |
 | C9 实测 | `docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet` 通过；`policyguard-agent:0.1.0` 已构建，四容器 healthy；`bash -n` 通过；PG16 `scripts/init_prod.py --skip-import` 双跑幂等；`package_offline_bundle.py --skip-images --dry-run`（428 项白名单）通过；`tests/test_c9_deploy.py` **6 passed** |
+| C9.5 实测 | 容器化 `pytest tests/ -q` **125 passed**（0 warnings）；`vue-tsc --noEmit && vite build` 绿；`docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet` 通过；PG16 `migrate_c9_5_llm_usage.py` 双跑与 `init_prod.py --skip-import` 幂等；`8084` 容器重建四容器 healthy，`/api/health/ready` 200、`/api/platform/llm-usage/summary` 未登录拦截 401 |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
 
 **容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**

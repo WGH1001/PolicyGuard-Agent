@@ -28,6 +28,9 @@ import type {
   HandoutResponse,
   HealthReadyResponse,
   InterpretationResponse,
+  LlmUsageLogListOut,
+  LlmUsageQueryParams,
+  LlmUsageSummaryOut,
   LoginExtraPayload,
   LoginResponse,
   MatchResponse,
@@ -224,6 +227,27 @@ export const platformApi = {
   },
   updateSecurityPolicy(payload: SecurityPolicyUpdatePayload): Promise<SecurityPolicy> {
     return put<SecurityPolicy>('/platform/security-policy', payload)
+  },
+  getLlmUsageSummary(params?: LlmUsageQueryParams): Promise<LlmUsageSummaryOut> {
+    return get<LlmUsageSummaryOut>('/platform/llm-usage/summary', { params })
+  },
+  getLlmUsageLogs(params?: LlmUsageQueryParams): Promise<LlmUsageLogListOut> {
+    return get<LlmUsageLogListOut>('/platform/llm-usage/logs', { params })
+  },
+  async exportLlmUsageCsv(params?: LlmUsageQueryParams): Promise<string> {
+    try {
+      const response = await http.get<Blob>('/platform/llm-usage/export', {
+        params,
+        responseType: 'blob',
+      })
+      const cd = response.headers['content-disposition'] as string | undefined
+      const filename = parseContentDisposition(cd, 'llm_usage_logs.csv')
+      downloadBlob(response.data, filename)
+      return filename
+    } catch (err: unknown) {
+      const detail = await extractBlobErrorDetail(err, '导出模型用量明细 CSV 失败')
+      throw new Error(detail)
+    }
   },
 }
 

@@ -334,8 +334,14 @@ class GateResult:
 - C9 生产编排与运维契约：
   - `backend/main.py::parse_cors_origins(env_value=None)`：动态合并 `CORS_ORIGINS` 逗号分隔白名单，严格丢弃 `*` 及含通配项；
   - `scripts/check_prod_env.py::validate_prod_env(env)`：离线预检门禁，阻断非生产开关、弱/默认 `AUTH_SECRET`、开发口令、`CORS_ORIGINS=*`/占位符（零明文输出）；
-  - `scripts/init_prod.py::run_init_prod(...)`：一键幂等串联 `init_db()` → 7 份迁移 → 两批政策数据包导入 → 可选 `SEED_DEMO_DATA=1` 种子；
+  - `scripts/init_prod.py::run_init_prod(...)`：一键幂等串联 `init_db()` → 8 份迁移 → 两批政策数据包导入 → 可选 `SEED_DEMO_DATA=1` 种子；
   - `scripts/package_offline_bundle.py::build_offline_bundle(...)`：白名单导出 `policyguard-offline-deploy-<ver>.tar.gz`（含 4 镜像与 `SHA256SUMS`，禁含 `.env`/`.git`/`data/pgdata`/`tests/`）。
+- C9.5 侧栏主题重构与全链路 Token 成本统计契约：
+  - `core/llm_gateway.py`：`get_effective_pricing_catalog()`、`LLMClient.set_usage_hook(cb)`、`_calc_and_record_usage(..., call_type='chat', usage_estimated=False)`（6 位 `Decimal` `ROUND_HALF_UP`，大小写不敏感匹配 `pricing`，未配单价返回 `None` 绝不虚报 `0`）；
+  - `backend/services/llm_usage.py`：`attach_llm_usage_hook(client, session_or_bind, *, tenant_id, user_id=None, module='other', target_id=None)` 与 `record_usage_fallback(...)`（独立短会话 + SQLite 写锁重试 + best-effort 不阻断；`enterprise_intake` 强制 `target_id=None` 零敏感明文）；
+  - `scripts/migrate_c9_5_llm_usage.py::migrate(engine=None)`：SQLite / PG16 幂等创建 `llm_usage_logs` 表及索引；
+  - `GET /api/platform/llm-usage/summary`（默认 `scope='all'`、`days=30`、支持 `tenant_id`/`module`）、`GET /api/platform/llm-usage/logs`（分页）、`GET /api/platform/llm-usage/export`（UTF-8 BOM CSV + 公式注入防护 + 审计记录），全部强制 `require_admin`（未登录 `401`、非管理员 `403`）；
+  - `frontend/src/stores/branding.ts::BRAND_THEME_OPTIONS`：集中维护 `light`（工业浅岩灰）/ `slate`（暖砂燕麦灰）/ `navy`（深蓝指挥台）元数据，供顶栏主题切换器与 `BrandingThemePanel.vue` 复用。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -355,4 +361,5 @@ class GateResult:
 | C8 | handout 与双锁 `/api/config/ui` 接口 | 已冻结（`cdd35d9`） |
 | C8.5a | 图形验证码/协议/密码策略、纯 ASGI 流量日志、五分类审计、品牌主题样式接口 | 已冻结（`2a822f5`） |
 | C8.5b | 多类型通知中心、字典管理、用户分组绑定、全站联合搜索接口 | 已冻结（`1a9ae65`） |
-| C9 | 生产编排覆写、动态 `CORS_ORIGINS`、环境预检/初始化/离线打包脚本与部署手册 | 已冻结（本轮提交） |
+| C9 | 生产编排覆写、动态 `CORS_ORIGINS`、环境预检/初始化/离线打包脚本与部署手册 | 已冻结（`303dbac`） |
+| C9.5 | 侧栏固定、三套主题重构、全链路 Decimal Token 成本统计与环境变量透传收口 | 已实现，待审查复核 |

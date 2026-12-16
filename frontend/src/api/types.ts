@@ -1362,3 +1362,127 @@ export interface SearchResponse {
   items: SearchItem[]
   empty_hint: string | null
 }
+
+// ── C9.5: 全链路 LLM Token 用量与参考成本统计 ────────────────────────────────
+
+export interface LlmUsageTenantItemOut {
+  tenant_id: number
+  tenant_name: string
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost?: string | null
+  estimated_cost_exact?: string | null
+  unpriced_calls: number
+}
+
+export interface LlmUsageModuleItemOut {
+  module: string
+  module_label: string
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost?: string | null
+  estimated_cost_exact?: string | null
+  unpriced_calls: number
+}
+
+export interface LlmUsageModelItemOut {
+  model_name: string
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost?: string | null
+  estimated_cost_exact?: string | null
+  priced_calls: number
+  unpriced_calls: number
+  pricing_matched: boolean
+  unit_prompt_price?: string | null
+  unit_completion_price?: string | null
+  currency: string
+}
+
+export interface LlmUsageDailyItemOut {
+  date: string
+  calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost?: string | null
+  estimated_cost_exact?: string | null
+  unpriced_calls: number
+}
+
+export interface LlmUsageSummaryOut {
+  scope: 'all' | 'tenant'
+  days: number
+  tenant_id?: number | null
+  module_filter?: string | null
+  total_calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost?: string | null
+  estimated_cost_exact?: string | null
+  currency: string
+  priced_calls: number
+  unpriced_calls: number
+  estimated_token_calls: number
+  by_tenant: LlmUsageTenantItemOut[]
+  by_module: LlmUsageModuleItemOut[]
+  by_model: LlmUsageModelItemOut[]
+  daily_trend: LlmUsageDailyItemOut[]
+  pricing_catalog: {
+    currency?: string
+    models?: Record<string, { prompt: string; completion: string }>
+  }
+  pricing_disclaimer: string
+}
+
+export interface LlmUsageLogItemOut {
+  id: number
+  tenant_id: number
+  tenant_name: string
+  user_id?: number | null
+  module: string
+  module_label: string
+  target_id?: string | null
+  call_type: string
+  model_name: string
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  estimated_cost?: string | null
+  currency: string
+  pricing_matched: boolean
+  usage_estimated: boolean
+  created_at?: string | null
+}
+
+export interface LlmUsageLogListOut {
+  total: number
+  page: number
+  page_size: number
+  items: LlmUsageLogItemOut[]
+}
+
+export interface LlmUsageQueryParams {
+  days?: number
+  scope?: 'all' | 'tenant'
+  tenant_id?: number
+  module?: string
+  page?: number
+  page_size?: number
+}
+
+export function formatCompactTokens(val?: number | null): string {
+  const n = Math.max(0, Math.round(Number(val ?? 0)))
+  if (!Number.isFinite(n)) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}k`
+  return String(n)
+}

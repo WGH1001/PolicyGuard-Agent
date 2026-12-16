@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from backend.models import AuditLog, Enterprise, EnterpriseProfile, Tenant
 from backend.services import dictionary as dict_svc
+from backend.services.llm_usage import attach_llm_usage_hook, record_usage_fallback
 from core import llm_gateway
 from core.privacy_sanitizer import sanitize_text
 
@@ -766,7 +767,7 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
     return parsed
 
 
-def _invoke_llm_with_timeout(gateway: Any, messages: list[dict[str, str]]) -> str:
+def _invoke_llm_with_timeout_raw(gateway: Any, messages: list[dict[str, str]]) -> tuple[str, Any]:
     def _call() -> Any:
         try:
             return gateway.chat(
@@ -787,10 +788,15 @@ def _invoke_llm_with_timeout(gateway: Any, messages: list[dict[str, str]]) -> st
         executor.shutdown(wait=False, cancel_futures=True)
 
     if hasattr(resp, 'content'):
-        return str(resp.content or '')
+        return str(resp.content or ''), resp
     if isinstance(resp, dict):
-        return str(resp.get('content') or '')
-    return str(resp or '')
+        return str(resp.get('content') or ''), resp
+    return str(resp or ''), resp
+
+
+def _invoke_llm_with_timeout(gateway: Any, messages: list[dict[str, str]]) -> str:
+    text, _ = _invoke_llm_with_timeout_raw(gateway, messages)
+    return text
 
 
 def _resolve_intake_gateway(gateway: Any = None) -> tuple[Any, str, Optional[str]]:
@@ -1052,14 +1058,39 @@ def smart_intake(
     user_prompt = json.dumps({'name': clean_name, 'intro': sanitized_intro}, ensure_ascii=False)
 
     fallback_reason: Optional[str] = None
+    hook_attached = attach_llm_usage_hook(
+        client,
+        session,
+        tenant_id=tid,
+        user_id=(actor or {}).get('uid'),
+        module='enterprise_intake',
+        target_id=None,
+    )
     try:
-        raw_content = _invoke_llm_with_timeout(
+        raw_content, raw_resp = _invoke_llm_with_timeout_raw(
             client,
             [
                 {'role': 'system', 'content': system_prompt},
                 {'role': 'user', 'content': user_prompt},
             ],
         )
+        if not hook_attached:
+            models_dict = getattr(client, 'models', None)
+            fb_model = (
+                str(models_dict.get('flash') or models_dict.get('flagship') or '')
+                if isinstance(models_dict, dict)
+                else None
+            )
+            record_usage_fallback(
+                session,
+                raw_resp,
+                tenant_id=tid,
+                user_id=(actor or {}).get('uid'),
+                module='enterprise_intake',
+                target_id=None,
+                model_name=fb_model,
+                call_type='chat',
+            )
         parsed = _extract_json_object(raw_content)
 
         err_code, _ = _find_forbidden_keys(parsed)
@@ -1151,6 +1182,12 @@ def smart_intake(
             session, tid, base_result, base_hit, clean_name, clean_intro,
             mode='dictionary_fallback', fallback_reason=fallback_reason,
         )
+    finally:
+        if hook_attached and callable(getattr(client, 'set_usage_hook', None)):
+            try:
+                client.set_usage_hook(None)
+            except Exception:
+                pass
 
     if actor is not None:
         _write_audit(

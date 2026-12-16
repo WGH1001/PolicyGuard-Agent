@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, Column,
@@ -679,6 +679,34 @@ class PolicyReviewTask(Base):
     __table_args__ = (
         Index('ix_review_type_status', 'review_type', 'status'),
     )
+
+
+def _utc_now() -> datetime:
+    """返回无时区信息的 UTC 时间（兼容 SQLite 与 PG16 DateTime，避免 Python 3.12 utcnow 警告）。"""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class LlmUsageLog(Base):
+    """C9.5 · 全链路 LLM Token 用量与参考成本明细表（零 prompt/敏感明文）。"""
+    __tablename__ = 'llm_usage_logs'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id', ondelete='CASCADE'), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'), nullable=True, index=True)
+    module = Column(String(32), nullable=False, index=True)  # interpretation | qa | enterprise_intake | other
+    target_id = Column(String(64), nullable=True, index=True)
+    call_type = Column(String(16), nullable=False, default='chat')  # chat | chat_stream | embed
+    model_name = Column(String(128), nullable=False, index=True)
+    prompt_tokens = Column(Integer, nullable=False, default=0)
+    completion_tokens = Column(Integer, nullable=False, default=0)
+    total_tokens = Column(Integer, nullable=False, default=0)
+    estimated_cost = Column(Numeric(12, 6), nullable=True)  # 未配单价存 NULL，严禁虚报 0
+    currency = Column(String(12), nullable=False, default='CNY')
+    pricing_matched = Column(Boolean, nullable=False, default=False)
+    usage_estimated = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
+
+    tenant = relationship('Tenant')
 
 
 def get_default_database_url() -> str:

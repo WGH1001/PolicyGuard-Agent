@@ -7,11 +7,12 @@ import ModelConfigForm from '@/components/ModelConfigForm.vue'
 import SourcesPanel from '@/components/SourcesPanel.vue'
 import BrandingThemePanel from '@/components/BrandingThemePanel.vue'
 import DictionaryPanel from '@/components/DictionaryPanel.vue'
+import UsageCostPanel from '@/components/UsageCostPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
 
-const validTabs = ['users', 'audit', 'branding', 'model', 'sources', 'dictionaries'] as const
+const validTabs = ['users', 'audit', 'branding', 'model', 'usage', 'sources', 'dictionaries'] as const
 const activeTab = ref<string>('users')
 
 onMounted(() => {
@@ -23,6 +24,11 @@ onMounted(() => {
 
 function handleTabChange(name: string | number): void {
   void router.replace({ path: '/admin/settings', query: { tab: String(name) } })
+}
+
+function goUsageTab(): void {
+  activeTab.value = 'usage'
+  handleTabChange('usage')
 }
 </script>
 
@@ -51,7 +57,22 @@ function handleTabChange(name: string | number): void {
         </el-tab-pane>
 
         <el-tab-pane label="模型配置" name="model">
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            class="tab-alert"
+          >
+            <template #default>
+              <span>需要统计全链路 Token 消耗与参考成本？</span>
+              <el-button type="primary" link @click="goUsageTab">前往「用量与成本」看板 →</el-button>
+            </template>
+          </el-alert>
           <ModelConfigForm />
+        </el-tab-pane>
+
+        <el-tab-pane label="用量与成本" name="usage">
+          <UsageCostPanel />
         </el-tab-pane>
 
         <el-tab-pane label="政策来源" name="sources">

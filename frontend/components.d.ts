@@ -57,5 +57,6 @@ declare module 'vue' {
     RouterView: typeof import('vue-router')['RouterView']
     SelfCheckPanel: typeof import('./src/components/SelfCheckPanel.vue')['default']
     SourcesPanel: typeof import('./src/components/SourcesPanel.vue')['default']
+    UsageCostPanel: typeof import('./src/components/UsageCostPanel.vue')['default']
   }
 }

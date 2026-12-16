@@ -32,6 +32,7 @@ from backend.models import (
     QaRecord,
 )
 from backend.services.enterprise import EnterpriseServiceError
+from backend.services.llm_usage import attach_llm_usage_hook, record_usage_fallback
 from backend.services.interpretation import (
     _extract_json_object,
     _policy_version_for,
@@ -511,12 +512,27 @@ def ask_policy_qa(
                 )
 
     candidates, pol_map = _collect_candidates_for_policies(session, scope_policy_ids)
-    evidence = retrieve_policy_clauses(
-        clean_q,
-        candidates,
-        top_k=8,
-        embedding_client=embedding_client,
+    emb_hook_attached = attach_llm_usage_hook(
+        embedding_client,
+        session,
+        tenant_id=tid,
+        user_id=(actor or {}).get('uid'),
+        module='qa',
+        target_id=clean_pid or 'multi_policy',
     )
+    try:
+        evidence = retrieve_policy_clauses(
+            clean_q,
+            candidates,
+            top_k=8,
+            embedding_client=embedding_client,
+        )
+    finally:
+        if emb_hook_attached and callable(getattr(embedding_client, 'set_usage_hook', None)):
+            try:
+                embedding_client.set_usage_hook(None)
+            except Exception:
+                pass
 
     # ── 拦截 ③ · 无原文证据确定性拒答（0-Token）──
     if not evidence:
@@ -569,6 +585,14 @@ def ask_policy_qa(
     messages = _build_qa_messages(clean_q, q_type, evidence, ev_pol_map, prof)
     sanitized_messages, _stats = sanitize_chat_messages(messages)
 
+    hook_attached = attach_llm_usage_hook(
+        client,
+        session,
+        tenant_id=tid,
+        user_id=(actor or {}).get('uid'),
+        module='qa',
+        target_id=clean_pid or 'multi_policy',
+    )
     try:
         llm_resp = client.chat(
             sanitized_messages,
@@ -578,6 +602,24 @@ def ask_policy_qa(
         )
     except Exception as exc:
         raise EnterpriseServiceError(502, 'llm_call_failed', f'模型调用失败：{type(exc).__name__}') from exc
+    finally:
+        if hook_attached and callable(getattr(client, 'set_usage_hook', None)):
+            try:
+                client.set_usage_hook(None)
+            except Exception:
+                pass
+
+    if not hook_attached:
+        record_usage_fallback(
+            session,
+            llm_resp,
+            tenant_id=tid,
+            user_id=(actor or {}).get('uid'),
+            module='qa',
+            target_id=clean_pid or 'multi_policy',
+            model_name=model_name,
+            call_type='chat',
+        )
 
     raw_content = getattr(llm_resp, 'content', None)
     if raw_content is None:

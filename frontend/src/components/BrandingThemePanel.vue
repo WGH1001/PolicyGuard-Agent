@@ -3,7 +3,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { platformApi } from '@/api'
 import type { BrandLogoPreset, BrandTheme } from '@/api/types'
-import { useBrandingStore } from '@/stores/branding'
+import { BRAND_THEME_OPTIONS, useBrandingStore } from '@/stores/branding'
 
 const route = useRoute()
 const brandingStore = useBrandingStore()
@@ -55,11 +55,12 @@ const PRESET_OPTIONS: Array<{ value: BrandLogoPreset; label: string; desc: strin
   { value: 'seal', label: '方印', desc: '政务印章' },
 ]
 
-const THEME_OPTIONS: Array<{ value: BrandTheme; label: string; swatch: string; desc: string }> = [
-  { value: 'light', label: '默认浅色', swatch: '#2563eb', desc: '清爽企业工作台' },
-  { value: 'slate', label: '石板灰蓝', swatch: '#2f5d80', desc: '高对比政务办公' },
-  { value: 'navy', label: '深蓝指挥台', swatch: '#0f1d33', desc: '低眩光深色屏显' },
-]
+const THEME_OPTIONS = BRAND_THEME_OPTIONS.map((t) => ({
+  value: t.key,
+  label: t.label,
+  swatch: t.swatch,
+  desc: t.desc,
+}))
 
 function extractErrorMessage(err: unknown, fallback: string): string {
   const axiosErr = err as {

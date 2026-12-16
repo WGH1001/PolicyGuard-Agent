@@ -9,20 +9,35 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime
+import csv
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 import io
-from typing import Optional
+from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 
 from backend import auth as auth_mod
-from backend.models import PlatformSetting
+from backend.models import LlmUsageLog, PlatformSetting, Tenant
 from backend.schemas import (
+    LlmUsageDailyItemOut,
+    LlmUsageLogItemOut,
+    LlmUsageLogListOut,
+    LlmUsageModelItemOut,
+    LlmUsageModuleItemOut,
+    LlmUsageSummaryOut,
+    LlmUsageTenantItemOut,
     PlatformBrandingOut,
     PlatformBrandingUpdateIn,
     SecurityPolicyOut,
     SecurityPolicyUpdateIn,
 )
+from backend.services.llm_usage import (
+    USAGE_MODULE_LABELS,
+    USAGE_PRICING_DISCLAIMER,
+)
+from core.llm_gateway import get_effective_pricing_catalog
 from core.platform_security import (
     AGREEMENT_VERSION,
     build_password_policy_hint,
@@ -37,6 +52,46 @@ _ALLOWED_LOGO_PRESETS = ('shield', 'compass', 'seal', 'custom')
 _ALLOWED_THEMES = ('light', 'slate', 'navy')
 _ALLOWED_LOGO_FORMATS = ('PNG', 'JPEG', 'WEBP')
 _ALLOWED_LOGO_MIMES = ('image/png', 'image/jpeg', 'image/jpg', 'image/webp')
+_CSV_FORMULA_PREFIXES = ('=', '+', '-', '@')
+_MAX_USAGE_EXPORT_ROWS = 10000
+
+
+def _fmt_usage_cost(cost_sum: Decimal, priced_calls: int, places: str = '0.01') -> Optional[str]:
+    if priced_calls <= 0:
+        return None
+    return format(cost_sum.quantize(Decimal(places), rounding=ROUND_HALF_UP), 'f')
+
+
+def _sanitize_csv_cell(val: Any) -> str:
+    if val is None:
+        return ''
+    text = str(val)
+    if text and (text[0] in _CSV_FORMULA_PREFIXES or text.lstrip()[:1] in _CSV_FORMULA_PREFIXES):
+        return '\t' + text
+    return text
+
+
+def _build_usage_base_query(
+    session,
+    *,
+    admin_tenant_id: Optional[int],
+    days: int,
+    scope: str,
+    tenant_id: Optional[int],
+    module: Optional[str],
+):
+    q = session.query(LlmUsageLog)
+    if tenant_id is not None:
+        q = q.filter(LlmUsageLog.tenant_id == int(tenant_id))
+    elif scope != 'all' and admin_tenant_id is not None:
+        q = q.filter(LlmUsageLog.tenant_id == int(admin_tenant_id))
+    if days > 0:
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=int(days))
+        q = q.filter(LlmUsageLog.created_at >= cutoff)
+    clean_mod = (module or '').strip().lower() or None
+    if clean_mod:
+        q = q.filter(LlmUsageLog.module == clean_mod)
+    return q, clean_mod
 
 
 def get_or_none_platform_settings(session) -> Optional[PlatformSetting]:
@@ -407,5 +462,396 @@ def create_platform_router(session_factory) -> APIRouter:
             category='permission_change',
         )
         return out
+
+    @router.get('/llm-usage/summary', response_model=LlmUsageSummaryOut)
+    def get_llm_usage_summary(
+        days: int = Query(default=30, ge=0, le=365),
+        scope: Literal['all', 'tenant'] = Query(default='all'),
+        tenant_id: Optional[int] = Query(default=None),
+        module: Optional[str] = Query(default=None),
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        admin = auth_mod.require_admin(user_payload)
+        session = session_factory()
+        try:
+            q, clean_mod = _build_usage_base_query(
+                session,
+                admin_tenant_id=admin.get('tenant_id'),
+                days=days,
+                scope=scope,
+                tenant_id=tenant_id,
+                module=module,
+            )
+            rows = q.order_by(LlmUsageLog.id.asc()).all()
+            tenant_names: dict[int, str] = {
+                int(t.id): str(t.name)
+                for t in session.query(Tenant).all()
+            }
+        finally:
+            session.close()
+
+        pricing_catalog = get_effective_pricing_catalog()
+        cat_currency = str(pricing_catalog.get('currency') or 'CNY').strip().upper() or 'CNY'
+        cat_models: dict[str, dict[str, str]] = (
+            pricing_catalog.get('models') if isinstance(pricing_catalog.get('models'), dict) else {}
+        )
+        cat_models_cf: dict[str, dict[str, str]] = {
+            str(k).strip().lower(): v
+            for k, v in cat_models.items()
+            if isinstance(v, dict)
+        }
+
+        total_calls = 0
+        total_prompt = 0
+        total_completion = 0
+        total_tokens = 0
+        total_cost_dec = Decimal('0')
+        priced_calls = 0
+        unpriced_calls = 0
+        estimated_token_calls = 0
+
+        by_tenant_acc: dict[int, dict[str, Any]] = {}
+        by_module_acc: dict[str, dict[str, Any]] = {}
+        by_model_acc: dict[str, dict[str, Any]] = {}
+        by_day_acc: dict[str, dict[str, Any]] = {}
+
+        for r in rows:
+            pt = max(0, int(r.prompt_tokens or 0))
+            ct = max(0, int(r.completion_tokens or 0))
+            tot = max(0, int(r.total_tokens if r.total_tokens is not None else (pt + ct)))
+            is_priced = bool(r.pricing_matched) and r.estimated_cost is not None
+            row_cost = Decimal(str(r.estimated_cost)) if is_priced else None
+            is_est_tok = bool(r.usage_estimated)
+
+            total_calls += 1
+            total_prompt += pt
+            total_completion += ct
+            total_tokens += tot
+            if is_priced and row_cost is not None:
+                total_cost_dec += row_cost
+                priced_calls += 1
+            else:
+                unpriced_calls += 1
+            if is_est_tok:
+                estimated_token_calls += 1
+
+            tid = int(r.tenant_id)
+            t_acc = by_tenant_acc.setdefault(
+                tid,
+                {
+                    'tenant_id': tid,
+                    'tenant_name': tenant_names.get(tid, f'租户 #{tid}'),
+                    'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0,
+                    'cost_dec': Decimal('0'), 'priced_calls': 0, 'unpriced_calls': 0,
+                },
+            )
+            t_acc['calls'] += 1
+            t_acc['prompt_tokens'] += pt
+            t_acc['completion_tokens'] += ct
+            t_acc['total_tokens'] += tot
+            if is_priced and row_cost is not None:
+                t_acc['cost_dec'] += row_cost
+                t_acc['priced_calls'] += 1
+            else:
+                t_acc['unpriced_calls'] += 1
+
+            mod_key = str(r.module or 'other').strip().lower() or 'other'
+            m_acc = by_module_acc.setdefault(
+                mod_key,
+                {
+                    'module': mod_key,
+                    'module_label': USAGE_MODULE_LABELS.get(mod_key, mod_key),
+                    'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0,
+                    'cost_dec': Decimal('0'), 'priced_calls': 0, 'unpriced_calls': 0,
+                },
+            )
+            m_acc['calls'] += 1
+            m_acc['prompt_tokens'] += pt
+            m_acc['completion_tokens'] += ct
+            m_acc['total_tokens'] += tot
+            if is_priced and row_cost is not None:
+                m_acc['cost_dec'] += row_cost
+                m_acc['priced_calls'] += 1
+            else:
+                m_acc['unpriced_calls'] += 1
+
+            model_key = str(r.model_name or 'unknown').strip() or 'unknown'
+            md_acc = by_model_acc.setdefault(
+                model_key,
+                {
+                    'model_name': model_key,
+                    'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0,
+                    'cost_dec': Decimal('0'), 'priced_calls': 0, 'unpriced_calls': 0,
+                    'currency': str(r.currency or cat_currency).strip().upper() or cat_currency,
+                },
+            )
+            md_acc['calls'] += 1
+            md_acc['prompt_tokens'] += pt
+            md_acc['completion_tokens'] += ct
+            md_acc['total_tokens'] += tot
+            if is_priced and row_cost is not None:
+                md_acc['cost_dec'] += row_cost
+                md_acc['priced_calls'] += 1
+            else:
+                md_acc['unpriced_calls'] += 1
+
+            day_key = r.created_at.strftime('%Y-%m-%d') if r.created_at else 'unknown'
+            d_acc = by_day_acc.setdefault(
+                day_key,
+                {
+                    'date': day_key,
+                    'calls': 0, 'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0,
+                    'cost_dec': Decimal('0'), 'priced_calls': 0, 'unpriced_calls': 0,
+                },
+            )
+            d_acc['calls'] += 1
+            d_acc['prompt_tokens'] += pt
+            d_acc['completion_tokens'] += ct
+            d_acc['total_tokens'] += tot
+            if is_priced and row_cost is not None:
+                d_acc['cost_dec'] += row_cost
+                d_acc['priced_calls'] += 1
+            else:
+                d_acc['unpriced_calls'] += 1
+
+        by_tenant_out = [
+            LlmUsageTenantItemOut(
+                tenant_id=a['tenant_id'],
+                tenant_name=a['tenant_name'],
+                calls=a['calls'],
+                prompt_tokens=a['prompt_tokens'],
+                completion_tokens=a['completion_tokens'],
+                total_tokens=a['total_tokens'],
+                estimated_cost=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.01'),
+                estimated_cost_exact=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.0001'),
+                unpriced_calls=a['unpriced_calls'],
+            )
+            for a in sorted(by_tenant_acc.values(), key=lambda x: (-x['total_tokens'], x['tenant_id']))
+        ]
+
+        by_module_out = [
+            LlmUsageModuleItemOut(
+                module=a['module'],
+                module_label=a['module_label'],
+                calls=a['calls'],
+                prompt_tokens=a['prompt_tokens'],
+                completion_tokens=a['completion_tokens'],
+                total_tokens=a['total_tokens'],
+                estimated_cost=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.01'),
+                estimated_cost_exact=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.0001'),
+                unpriced_calls=a['unpriced_calls'],
+            )
+            for a in sorted(by_module_acc.values(), key=lambda x: (-x['total_tokens'], x['module']))
+        ]
+
+        by_model_out: list[LlmUsageModelItemOut] = []
+        for a in sorted(by_model_acc.values(), key=lambda x: (-x['total_tokens'], x['model_name'])):
+            cat_unit = cat_models.get(a['model_name']) or cat_models_cf.get(a['model_name'].lower())
+            by_model_out.append(
+                LlmUsageModelItemOut(
+                    model_name=a['model_name'],
+                    calls=a['calls'],
+                    prompt_tokens=a['prompt_tokens'],
+                    completion_tokens=a['completion_tokens'],
+                    total_tokens=a['total_tokens'],
+                    estimated_cost=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.01'),
+                    estimated_cost_exact=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.0001'),
+                    priced_calls=a['priced_calls'],
+                    unpriced_calls=a['unpriced_calls'],
+                    pricing_matched=(a['priced_calls'] > 0) or (cat_unit is not None),
+                    unit_prompt_price=(
+                        str(cat_unit.get('prompt'))
+                        if isinstance(cat_unit, dict) and cat_unit.get('prompt') is not None
+                        else None
+                    ),
+                    unit_completion_price=(
+                        str(cat_unit.get('completion'))
+                        if isinstance(cat_unit, dict) and cat_unit.get('completion') is not None
+                        else None
+                    ),
+                    currency=a['currency'],
+                )
+            )
+
+        daily_out = [
+            LlmUsageDailyItemOut(
+                date=a['date'],
+                calls=a['calls'],
+                prompt_tokens=a['prompt_tokens'],
+                completion_tokens=a['completion_tokens'],
+                total_tokens=a['total_tokens'],
+                estimated_cost=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.01'),
+                estimated_cost_exact=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.0001'),
+                unpriced_calls=a['unpriced_calls'],
+            )
+            for a in sorted(by_day_acc.values(), key=lambda x: x['date'])
+        ]
+
+        return LlmUsageSummaryOut(
+            scope=scope,
+            days=days,
+            tenant_id=tenant_id,
+            module_filter=clean_mod,
+            total_calls=total_calls,
+            prompt_tokens=total_prompt,
+            completion_tokens=total_completion,
+            total_tokens=total_tokens,
+            estimated_cost=_fmt_usage_cost(total_cost_dec, priced_calls, '0.01'),
+            estimated_cost_exact=_fmt_usage_cost(total_cost_dec, priced_calls, '0.0001'),
+            currency=cat_currency,
+            priced_calls=priced_calls,
+            unpriced_calls=unpriced_calls,
+            estimated_token_calls=estimated_token_calls,
+            by_tenant=by_tenant_out,
+            by_module=by_module_out,
+            by_model=by_model_out,
+            daily_trend=daily_out,
+            pricing_catalog=pricing_catalog,
+            pricing_disclaimer=USAGE_PRICING_DISCLAIMER,
+        )
+
+    @router.get('/llm-usage/logs', response_model=LlmUsageLogListOut)
+    def list_llm_usage_logs(
+        days: int = Query(default=30, ge=0, le=365),
+        scope: Literal['all', 'tenant'] = Query(default='all'),
+        tenant_id: Optional[int] = Query(default=None),
+        module: Optional[str] = Query(default=None),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=20, ge=1, le=100),
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        admin = auth_mod.require_admin(user_payload)
+        session = session_factory()
+        try:
+            q, _ = _build_usage_base_query(
+                session,
+                admin_tenant_id=admin.get('tenant_id'),
+                days=days,
+                scope=scope,
+                tenant_id=tenant_id,
+                module=module,
+            )
+            total = int(q.count())
+            offset = (page - 1) * page_size
+            rows = q.order_by(LlmUsageLog.id.desc()).offset(offset).limit(page_size).all()
+            tenant_names: dict[int, str] = {
+                int(t.id): str(t.name)
+                for t in session.query(Tenant).all()
+            }
+        finally:
+            session.close()
+
+        items: list[LlmUsageLogItemOut] = []
+        for r in rows:
+            tid = int(r.tenant_id)
+            mod_key = str(r.module or 'other').strip().lower() or 'other'
+            est_cost = (
+                format(Decimal(str(r.estimated_cost)).quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP), 'f')
+                if (r.pricing_matched and r.estimated_cost is not None)
+                else None
+            )
+            items.append(
+                LlmUsageLogItemOut(
+                    id=int(r.id),
+                    tenant_id=tid,
+                    tenant_name=tenant_names.get(tid, f'租户 #{tid}'),
+                    user_id=int(r.user_id) if r.user_id is not None else None,
+                    module=mod_key,
+                    module_label=USAGE_MODULE_LABELS.get(mod_key, mod_key),
+                    target_id=r.target_id,
+                    call_type=str(r.call_type or 'chat'),
+                    model_name=str(r.model_name or 'unknown'),
+                    prompt_tokens=max(0, int(r.prompt_tokens or 0)),
+                    completion_tokens=max(0, int(r.completion_tokens or 0)),
+                    total_tokens=max(0, int(r.total_tokens or 0)),
+                    estimated_cost=est_cost,
+                    currency=str(r.currency or 'CNY'),
+                    pricing_matched=bool(r.pricing_matched),
+                    usage_estimated=bool(r.usage_estimated),
+                    created_at=r.created_at.isoformat() if r.created_at else None,
+                )
+            )
+        return LlmUsageLogListOut(total=total, page=page, page_size=page_size, items=items)
+
+    @router.get('/llm-usage/export')
+    def export_llm_usage_logs_csv(
+        days: int = Query(default=30, ge=0, le=365),
+        scope: Literal['all', 'tenant'] = Query(default='all'),
+        tenant_id: Optional[int] = Query(default=None),
+        module: Optional[str] = Query(default=None),
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        admin = auth_mod.require_admin(user_payload)
+        session = session_factory()
+        try:
+            q, clean_mod = _build_usage_base_query(
+                session,
+                admin_tenant_id=admin.get('tenant_id'),
+                days=days,
+                scope=scope,
+                tenant_id=tenant_id,
+                module=module,
+            )
+            rows = q.order_by(LlmUsageLog.id.desc()).limit(_MAX_USAGE_EXPORT_ROWS).all()
+            tenant_names: dict[int, str] = {
+                int(t.id): str(t.name)
+                for t in session.query(Tenant).all()
+            }
+        finally:
+            session.close()
+
+        buf = io.StringIO()
+        buf.write('\ufeff')
+        writer = csv.writer(buf, lineterminator='\n')
+        writer.writerow([
+            'ID', '租户', '功能模块', '业务对象', '调用类型', '模型名称',
+            '输入Tokens', '输出Tokens', '总Tokens', '参考估算成本', '币种',
+            '已配单价', 'Token估算', '记录时间(UTC)',
+        ])
+        for r in rows:
+            tid = int(r.tenant_id)
+            t_name = tenant_names.get(tid, f'租户 #{tid}')
+            mod_label = USAGE_MODULE_LABELS.get(str(r.module or ''), str(r.module or ''))
+            cost_str = (
+                format(Decimal(str(r.estimated_cost)).quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP), 'f')
+                if (r.pricing_matched and r.estimated_cost is not None)
+                else ''
+            )
+            created_str = r.created_at.strftime('%Y-%m-%d %H:%M:%S') if r.created_at else ''
+            writer.writerow([
+                r.id,
+                _sanitize_csv_cell(t_name),
+                _sanitize_csv_cell(mod_label),
+                _sanitize_csv_cell(r.target_id or ''),
+                _sanitize_csv_cell(r.call_type or ''),
+                _sanitize_csv_cell(r.model_name or ''),
+                int(r.prompt_tokens or 0),
+                int(r.completion_tokens or 0),
+                int(r.total_tokens or 0),
+                _sanitize_csv_cell(cost_str),
+                _sanitize_csv_cell(r.currency or 'CNY'),
+                '是' if r.pricing_matched else '否',
+                '是' if r.usage_estimated else '否',
+                _sanitize_csv_cell(created_str),
+            ])
+
+        auth_mod.record_audit(
+            session_factory,
+            user_name=str(admin.get('sub') or 'admin'),
+            role=str(admin.get('role') or 'admin'),
+            tenant_id=admin.get('tenant_id'),
+            action='export_llm_usage',
+            target='llm_usage_logs.csv',
+            detail=f'scope={scope}, days={days}, tenant_id={tenant_id}, module={clean_mod}, count={len(rows)}',
+            category='other_feature',
+        )
+
+        date_tag = datetime.now(timezone.utc).strftime('%Y%m%d')
+        csv_bytes = buf.getvalue().encode('utf-8')
+        return StreamingResponse(
+            io.BytesIO(csv_bytes),
+            media_type='text/csv; charset=utf-8',
+            headers={'Content-Disposition': f'attachment; filename="llm_usage_logs_{date_tag}.csv"'},
+        )
 
     return router

@@ -18,7 +18,7 @@ import {
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
-import { useBrandingStore } from '@/stores/branding'
+import { BRAND_THEME_OPTIONS, useBrandingStore } from '@/stores/branding'
 import { useNotificationStore } from '@/stores/notifications'
 import { useProfileStore } from '@/stores/profile'
 import ModelConfigForm from '@/components/ModelConfigForm.vue'
@@ -72,19 +72,14 @@ function currentPageTitle(): string | undefined {
   return typeof route.meta.title === 'string' ? route.meta.title : undefined
 }
 
+function switchPersonalTheme(theme: BrandTheme | null): void {
+  brandingStore.setPersonalTheme(theme, currentPageTitle())
+  ElMessage.success(theme ? '已切换本地预览主题' : '已恢复跟随平台默认主题')
+}
+
 function handleUserCommand(cmd: string): void {
   if (cmd === 'model-config') {
     modelConfigDialogVisible.value = true
-    return
-  }
-  if (cmd === 'theme-default') {
-    brandingStore.setPersonalTheme(null, currentPageTitle())
-    ElMessage.success('已恢复跟随平台默认主题')
-    return
-  }
-  if (cmd === 'theme-light' || cmd === 'theme-slate' || cmd === 'theme-navy') {
-    brandingStore.setPersonalTheme(cmd.replace('theme-', '') as BrandTheme, currentPageTitle())
-    ElMessage.success('已切换本地预览主题')
     return
   }
   if (cmd === 'settings') {
@@ -206,6 +201,30 @@ onMounted(() => {
 
       <div class="header-spacer"></div>
 
+      <div v-if="!isEmbedMode" class="header-theme-switcher" aria-label="界面主题切换">
+        <button
+          v-for="t in BRAND_THEME_OPTIONS"
+          :key="t.key"
+          type="button"
+          class="theme-pill-btn"
+          :class="{ active: brandingStore.effectiveTheme === t.key }"
+          :title="`${t.label}（${t.desc}）`"
+          @click="switchPersonalTheme(t.key)"
+        >
+          <span class="theme-swatch-dot" :style="{ backgroundColor: t.swatch }"></span>
+          <span>{{ t.shortLabel }}</span>
+        </button>
+        <button
+          v-if="brandingStore.personalTheme !== null"
+          type="button"
+          class="theme-reset-btn"
+          title="恢复跟随平台默认主题"
+          @click="switchPersonalTheme(null)"
+        >
+          默认
+        </button>
+      </div>
+
       <button
         type="button"
         class="notif-bell-btn"
@@ -265,12 +284,6 @@ onMounted(() => {
               <el-icon><Key /></el-icon>
               <span>修改密码</span>
             </el-dropdown-item>
-            <el-dropdown-item divided command="theme-light">主题：默认浅色</el-dropdown-item>
-            <el-dropdown-item command="theme-slate">主题：石板灰蓝</el-dropdown-item>
-            <el-dropdown-item command="theme-navy">主题：深蓝指挥台</el-dropdown-item>
-            <el-dropdown-item v-if="brandingStore.personalTheme !== null" command="theme-default">
-              恢复平台默认主题
-            </el-dropdown-item>
             <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
           </el-dropdown-menu>
         </template>
@@ -283,8 +296,6 @@ onMounted(() => {
           :default-active="activeMenuPath"
           router
           background-color="transparent"
-          text-color="#cbd5e1"
-          active-text-color="#ffffff"
           class="policy-side-menu"
         >
           <div class="menu-group-label">预审工作流</div>
@@ -375,9 +386,10 @@ onMounted(() => {
   background: var(--header-bg, #ffffff);
   border-bottom: 1px solid var(--line);
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  padding: 0 24px;
-  gap: 16px;
+  padding: 0 18px;
+  gap: 10px;
   position: sticky;
   top: 0;
   z-index: 50;
@@ -387,8 +399,10 @@ onMounted(() => {
 .brand-area {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .brand-logo {
@@ -421,33 +435,95 @@ onMounted(() => {
 
 .brand-sub {
   font-size: 12px;
-  color: #64748b;
+  color: var(--mut);
 }
 
 .env-badge {
   font-size: 11.5px;
   font-weight: 600;
-  background: #f1f5f9;
-  color: #475569;
-  border: 1px solid #e2e8f0;
-  padding: 2px 10px;
+  background: var(--header-pill-bg);
+  color: var(--txt-sec);
+  border: 1px solid var(--header-pill-border);
+  padding: 2px 9px;
   border-radius: 99px;
+  white-space: nowrap;
 }
 
 .header-spacer {
   flex: 1;
+  min-width: 8px;
 }
 
 .header-search {
-  width: 240px;
-  max-width: 26vw;
-  margin-left: 8px;
+  width: 210px;
+  max-width: 22vw;
+  margin-left: 4px;
+  flex-shrink: 1;
+}
+
+.header-theme-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--header-pill-bg);
+  border: 1px solid var(--header-pill-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.theme-pill-btn,
+.theme-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--txt-sec);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.theme-pill-btn:hover,
+.theme-reset-btn:hover {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.theme-pill-btn.active {
+  background: var(--card);
+  color: var(--navy);
+  border-color: var(--line);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.theme-reset-btn {
+  color: var(--mut);
+  border-left: 1px solid var(--line);
+  border-radius: 0 5px 5px 0;
+  padding-left: 8px;
+}
+
+.theme-swatch-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(15, 23, 42, 0.25);
+  flex-shrink: 0;
 }
 
 .notif-bell-btn {
   position: relative;
   width: 34px;
   height: 34px;
+  flex-shrink: 0;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--card);
@@ -481,33 +557,44 @@ onMounted(() => {
   text-align: center;
 }
 
+@media (max-width: 1320px) {
+  .brand-sub {
+    display: none;
+  }
+  .header-search {
+    width: 170px;
+  }
+}
+
 @media (max-width: 1120px) {
   .header-search {
-    width: 160px;
+    width: 140px;
   }
 }
 
 .active-profile-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
+  gap: 6px;
+  padding: 5px 10px;
   border-radius: 8px;
-  border: 1px solid #bfdbfe;
+  border: 1px solid var(--line);
   background: var(--blue-soft);
   color: var(--blue);
-  font-size: 12.5px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: all 0.15s;
 }
 
 .active-profile-pill:hover {
   border-color: var(--blue);
-  background: #dbeafe;
+  background: var(--blue-soft);
 }
 
 .active-profile-pill.empty {
-  border-color: #fde68a;
+  border-color: var(--amber);
   background: var(--amber-soft);
   color: var(--amber);
 }
@@ -516,13 +603,15 @@ onMounted(() => {
 .user-dropdown-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
+  gap: 6px;
+  padding: 5px 10px;
   border-radius: 8px;
-  border: 1px solid var(--line);
-  background: #f8fafc;
+  border: 1px solid var(--header-pill-border);
+  background: var(--header-pill-bg);
   color: var(--txt);
-  font-size: 12.5px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tenant-readonly-badge {
@@ -531,7 +620,7 @@ onMounted(() => {
 
 .trigger-icon {
   font-size: 14px;
-  color: #64748b;
+  color: var(--mut);
 }
 
 .user-dropdown-trigger {
@@ -557,15 +646,15 @@ onMounted(() => {
 }
 
 .role-tag.admin {
-  background: #f1f5f9;
-  color: #334155;
-  border: 1px solid #cbd5e1;
+  background: var(--header-pill-bg);
+  color: var(--txt-sec);
+  border: 1px solid var(--header-pill-border);
 }
 
 .role-tag.reviewer {
-  background: #eef2ff;
-  color: #4338ca;
-  border: 1px solid #c7d2fe;
+  background: var(--blue-soft);
+  color: var(--indigo);
+  border: 1px solid var(--line);
 }
 
 .role-tag.reader {
@@ -586,8 +675,13 @@ onMounted(() => {
 
 .app-sidebar {
   width: 224px;
-  background: var(--sidebar-bg, var(--navy));
-  color: #cbd5e1;
+  position: sticky;
+  top: 58px;
+  height: calc(100vh - 58px);
+  overflow-y: auto;
+  background: var(--sb-bg);
+  border-right: 1px solid var(--sb-border);
+  color: var(--sb-text);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -602,7 +696,7 @@ onMounted(() => {
 .menu-group-label {
   font-size: 11px;
   font-weight: 700;
-  color: #64748b;
+  color: var(--sb-muted);
   padding: 14px 14px 6px;
   letter-spacing: 0.5px;
 }
@@ -614,37 +708,40 @@ onMounted(() => {
   margin-bottom: 4px;
   font-size: 13.5px;
   font-weight: 500;
+  color: var(--sb-text-sec);
 }
 
 :deep(.el-menu-item .el-icon) {
   font-size: 16px;
   margin-right: 8px;
+  color: inherit;
 }
 
 :deep(.el-menu-item.is-active) {
-  background: var(--blue) !important;
-  color: #ffffff !important;
+  background: var(--sb-active-bg) !important;
+  color: var(--sb-active-text) !important;
   font-weight: 700;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+  box-shadow: var(--sb-active-shadow);
 }
 
 :deep(.el-menu-item:hover) {
-  background: var(--sidebar-hover, var(--navy-light)) !important;
+  background: var(--sb-hover) !important;
+  color: var(--sb-text) !important;
 }
 
 .sidebar-footer {
   margin-top: auto;
   padding: 12px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
   border-radius: 10px;
   font-size: 11.5px;
-  color: #94a3b8;
+  color: var(--sb-text-sec);
   line-height: 1.65;
 }
 
 .sidebar-footer b {
-  color: #e2e8f0;
+  color: var(--sb-text);
 }
 
 .app-main {
@@ -671,8 +768,8 @@ onMounted(() => {
 
 @media print {
   .app-header,
-  .app-sidebar,
-  .app-aside {
+  .header-theme-switcher,
+  .app-sidebar {
     display: none !important;
   }
 

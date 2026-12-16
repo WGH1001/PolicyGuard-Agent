@@ -1305,3 +1305,106 @@ class SearchResponseOut(BaseModel):
     total: int = 0
     items: list[SearchItemOut] = Field(default_factory=list)
     empty_hint: Optional[str] = None
+
+
+# ── C9.5: 全链路 LLM Token 用量与参考成本统计 ────────────────────────────────
+
+class LlmUsageTenantItemOut(BaseModel):
+    tenant_id: int
+    tenant_name: str
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: Optional[str] = None
+    estimated_cost_exact: Optional[str] = None
+    unpriced_calls: int = 0
+
+
+class LlmUsageModuleItemOut(BaseModel):
+    module: str
+    module_label: str
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: Optional[str] = None
+    estimated_cost_exact: Optional[str] = None
+    unpriced_calls: int = 0
+
+
+class LlmUsageModelItemOut(BaseModel):
+    model_name: str
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: Optional[str] = None
+    estimated_cost_exact: Optional[str] = None
+    priced_calls: int = 0
+    unpriced_calls: int = 0
+    pricing_matched: bool = False
+    unit_prompt_price: Optional[str] = None
+    unit_completion_price: Optional[str] = None
+    currency: str = 'CNY'
+
+
+class LlmUsageDailyItemOut(BaseModel):
+    date: str
+    calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: Optional[str] = None
+    estimated_cost_exact: Optional[str] = None
+    unpriced_calls: int = 0
+
+
+class LlmUsageSummaryOut(BaseModel):
+    scope: Literal['all', 'tenant'] = 'all'
+    days: int = 30
+    tenant_id: Optional[int] = None
+    module_filter: Optional[str] = None
+    total_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: Optional[str] = None
+    estimated_cost_exact: Optional[str] = None
+    currency: str = 'CNY'
+    priced_calls: int = 0
+    unpriced_calls: int = 0
+    estimated_token_calls: int = 0
+    by_tenant: list[LlmUsageTenantItemOut] = Field(default_factory=list)
+    by_module: list[LlmUsageModuleItemOut] = Field(default_factory=list)
+    by_model: list[LlmUsageModelItemOut] = Field(default_factory=list)
+    daily_trend: list[LlmUsageDailyItemOut] = Field(default_factory=list)
+    pricing_catalog: dict[str, Any] = Field(default_factory=dict)
+    pricing_disclaimer: str
+
+
+class LlmUsageLogItemOut(BaseModel):
+    id: int
+    tenant_id: int
+    tenant_name: str
+    user_id: Optional[int] = None
+    module: str
+    module_label: str
+    target_id: Optional[str] = None
+    call_type: str = 'chat'
+    model_name: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: Optional[str] = None
+    currency: str = 'CNY'
+    pricing_matched: bool = False
+    usage_estimated: bool = False
+    created_at: Optional[str] = None
+
+
+class LlmUsageLogListOut(BaseModel):
+    total: int = 0
+    page: int = 1
+    page_size: int = 20
+    items: list[LlmUsageLogItemOut] = Field(default_factory=list)

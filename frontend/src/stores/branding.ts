@@ -5,6 +5,20 @@ import type { BrandTheme, PasswordPolicySummary, PlatformBranding } from '@/api/
 
 const PERSONAL_THEME_KEY = 'policyguard_personal_theme'
 
+export interface BrandThemeOption {
+  key: BrandTheme
+  label: string
+  shortLabel: string
+  swatch: string
+  desc: string
+}
+
+export const BRAND_THEME_OPTIONS: BrandThemeOption[] = [
+  { key: 'light', label: '工业浅岩灰', shortLabel: '浅岩', swatch: '#e2e8f0', desc: '冷调浅灰工作台' },
+  { key: 'slate', label: '暖砂燕麦灰', shortLabel: '暖砂', swatch: '#efece6', desc: '低饱和暖纸护眼' },
+  { key: 'navy', label: '深蓝指挥台', shortLabel: '深蓝', swatch: '#091324', desc: '低眩光深色屏显' },
+]
+
 export const DEFAULT_PASSWORD_POLICY: PasswordPolicySummary = {
   min_length: 8,
   require_upper: false,
