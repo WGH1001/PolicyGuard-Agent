@@ -342,6 +342,14 @@ class GateResult:
   - `scripts/migrate_c9_5_llm_usage.py::migrate(engine=None)`：SQLite / PG16 幂等创建 `llm_usage_logs` 表及索引；
   - `GET /api/platform/llm-usage/summary`（默认 `scope='all'`、`days=30`、支持 `tenant_id`/`module`）、`GET /api/platform/llm-usage/logs`（分页）、`GET /api/platform/llm-usage/export`（UTF-8 BOM CSV + 公式注入防护 + 审计记录），全部强制 `require_admin`（未登录 `401`、非管理员 `403`）；
   - `frontend/src/stores/branding.ts::BRAND_THEME_OPTIONS`：集中维护 `light`（工业浅岩灰）/ `slate`（暖砂燕麦灰）/ `navy`（深蓝指挥台）元数据，供顶栏主题切换器与 `BrandingThemePanel.vue` 复用。
+- C9.6a 重点地区栏目巡检、单篇 URL 直抓与统一候选池入库契约：
+  - `core/source_guard.py::safe_fetch_url(url, *, timeout=15.0, max_bytes=10*1024*1024, max_redirects=3, resolver=None, http_client_factory=None)`：`trust_env=False`、`follow_redirects=False`，初始与每一跳 `301/302/303/307/308` 均重跑 `validate_source_url()` + `check_host_dns()`（拦商业域/私网 IP/`198.18.0.0/15` Fake-IP），体积上限 10 MB，`403/429` 返回 `status='anti_bot'`；
+  - `core/policy_fetcher.py`：`extract_channel_links`、`detect_anti_bot_or_empty`（文本型 `.pdf` 少于 20 字报错 `scanned_pdf_unsupported`，HTML 命中验证码/JS 跳转/正文不足报 `anti_bot` 或 `parse_failed`）、`extract_policy_metadata`（复用 `FACT_TOKENS['document_no']`）、`fetch_and_extract_policy`（复用 `core/text_normalize.py::extract_text_bj27`）；
+  - `backend/services/policy.py::import_manual_policy(..., allow_verified_pdf: bool = False)`：默认 `False` 保持 `POST /api/policies/import` 拒绝 `.pdf` 契约，仅 URL 直抓/候选批量入库传入 `allow_verified_pdf=True` 放行文本型 `.pdf`；
+  - `backend/services/policy_discovery.py`：`load_discovery_channels`（18 条全国 `000000` / 北京 `110000` / 辽宁 `210000` / 沈阳 `210100` `*.gov.cn` 栏目）、`sync_discovery_channel_sources`（按 `source_id` 存在即跳过，绝不覆写既有台账）、`ensure_official_domain_source`（按域名自动登记 `SRC-GOV-<8位HASH>`）、`run_channel_patrol`、`fetch_single_url_preview`、`import_url_candidate`（仅接受后端签发 `candidate_id`，入库/忽略后即时清理 `PI_STORAGE_ROOT/discovery_cache/` 临时文件）、`batch_import_candidates`（逐条 SAVEPOINT，并发 SHA 冲突转标 `duplicate_sha256`）、`ignore_candidate`、`cleanup_stale_discovery_cache(days=7)`；
+  - 路由（全部强制 `require_admin`，非管理员 `403`，注册在动态参数路由之前）：`GET /api/sources/discovery/channels`、`POST /api/sources/discovery/patrol`、`GET /api/sources/discovery/runs`、`GET /api/sources/discovery/candidates`、`POST /api/sources/discovery/candidates/batch-import`、`POST /api/sources/discovery/candidates/{candidate_id}/ignore`、`POST /api/policies/fetch-url`、`POST /api/policies/import-url`；
+  - `scripts/migrate_c9_6_discovery.py::migrate(engine=None)`（支持 `Engine | str | None`）：SQLite / PG16 幂等创建 `policy_discovery_runs` 与 `policy_discovery_candidates` 表并同步缺失的官方栏目来源至 `policy_sources`（已接入 `scripts/init_prod.py`）；`scripts/package_offline_bundle.py::_FORBIDDEN_PARTS` 包含 `'discovery_cache'`；
+  - 前端：`DiscoveryPanel.vue`（预列 `frontend/components.d.ts`）挂入 `SourcesPanel.vue`（来源台账 / 政策巡检与候选池切换），`PoliciesView.vue` 导入弹窗新增 `url`（「官方 URL 抓取」）模式。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -362,4 +370,5 @@ class GateResult:
 | C8.5a | 图形验证码/协议/密码策略、纯 ASGI 流量日志、五分类审计、品牌主题样式接口 | 已冻结（`2a822f5`） |
 | C8.5b | 多类型通知中心、字典管理、用户分组绑定、全站联合搜索接口 | 已冻结（`1a9ae65`） |
 | C9 | 生产编排覆写、动态 `CORS_ORIGINS`、环境预检/初始化/离线打包脚本与部署手册 | 已冻结（`303dbac`） |
-| C9.5 | 侧栏固定、三套主题重构、全链路 Decimal Token 成本统计与环境变量透传收口 | 已实现，待审查复核 |
+| C9.5 | 侧栏固定、三套主题重构、全链路 Decimal Token 成本统计与环境变量透传收口 | 已冻结（`65c0402`） |
+| C9.6a | 重点地区官方栏目巡检、单篇 URL 直抓、统一候选池入库与缓存清理契约 | 已实现，待审查复核 |

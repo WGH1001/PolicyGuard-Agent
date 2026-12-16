@@ -4,8 +4,10 @@ import { ElMessage } from 'element-plus/es/components/message/index'
 import { sourceApi } from '@/api'
 import type { PolicySourceItem, PolicySourceListResponse } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
+import DiscoveryPanel from '@/components/DiscoveryPanel.vue'
 
 const authStore = useAuthStore()
+const activeSubView = ref<'ledger' | 'discovery'>('ledger')
 
 const loading = ref(false)
 const checkingId = ref<string | null>(null)
@@ -171,6 +173,16 @@ onMounted(() => {
 
 <template>
   <div class="sources-panel">
+    <div class="subview-switch">
+      <el-radio-group v-model="activeSubView" size="small">
+        <el-radio-button value="ledger">来源台账</el-radio-button>
+        <el-radio-button value="discovery">政策巡检与候选池</el-radio-button>
+      </el-radio-group>
+    </div>
+
+    <DiscoveryPanel v-if="activeSubView === 'discovery'" />
+
+    <template v-else>
     <el-alert
       type="info"
       :closable="false"
@@ -342,6 +354,7 @@ onMounted(() => {
         <el-button type="primary" :loading="saving" @click="handleSave">保存</el-button>
       </template>
     </el-dialog>
+    </template>
   </div>
 </template>
 

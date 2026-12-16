@@ -1408,3 +1408,168 @@ class LlmUsageLogListOut(BaseModel):
     page: int = 1
     page_size: int = 20
     items: list[LlmUsageLogItemOut] = Field(default_factory=list)
+
+
+# ── C9.6a: 重点地区官方栏目巡检、URL 直抓与候选池入库 ──────────────────────
+
+class DiscoveryChannelOut(BaseModel):
+    channel_id: str
+    source_id: str
+    source_name: str
+    publisher: Optional[str] = None
+    level: str
+    region_code: str
+    region_name: str
+    list_url: str
+    default_policy_type: str
+    link_pattern: Optional[str] = None
+    site_search_url: Optional[str] = None
+    enabled: bool = True
+    source_synced: bool = False
+    last_check_status: Optional[str] = None
+    last_checked_at: Optional[str] = None
+
+
+class DiscoveryChannelListOut(BaseModel):
+    items: list[DiscoveryChannelOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class DiscoveryPatrolIn(BaseModel):
+    channel_ids: Optional[list[str]] = None
+    limit_per_channel: int = Field(default=8, ge=1, le=30)
+
+
+class DiscoveryRunOut(BaseModel):
+    run_id: str
+    run_type: str
+    channel_id: Optional[str] = None
+    query_text: Optional[str] = None
+    status: str
+    fetched_count: int = 0
+    new_candidates_count: int = 0
+    duplicate_count: int = 0
+    error_count: int = 0
+    alerts: list[dict[str, Any]] = Field(default_factory=list)
+    triggered_by: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+
+
+class DiscoveryRunListOut(BaseModel):
+    items: list[DiscoveryRunOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class DiscoveryCandidateOut(BaseModel):
+    candidate_id: str
+    run_id: Optional[str] = None
+    discovery_mode: str
+    channel_id: Optional[str] = None
+    source_id: Optional[str] = None
+    source_url: Optional[str] = None
+    final_url: Optional[str] = None
+    verification_status: str
+    verification_error: Optional[str] = None
+    dup_status: str = 'new'
+    duplicate_policy_id: Optional[str] = None
+    raw_ext: Optional[str] = None
+    file_sha256: Optional[str] = None
+    text_sha256: Optional[str] = None
+    has_cache: bool = False
+    extracted_preview: Optional[str] = None
+    title: Optional[str] = None
+    issuer: Optional[str] = None
+    document_no: Optional[str] = None
+    region_code: Optional[str] = None
+    region_name: Optional[str] = None
+    policy_type: Optional[str] = None
+    industry_codes: list[str] = Field(default_factory=list)
+    published_at: Optional[str] = None
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    deadline: Optional[str] = None
+    status: str = 'pending'
+    imported_policy_id: Optional[str] = None
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[str] = None
+    created_at: Optional[str] = None
+
+
+class DiscoveryCandidateListOut(BaseModel):
+    items: list[DiscoveryCandidateOut] = Field(default_factory=list)
+    total: int = 0
+    page: int = 1
+    page_size: int = 20
+
+
+class DiscoveryPatrolOut(BaseModel):
+    run: DiscoveryRunOut
+    candidates: list[DiscoveryCandidateOut] = Field(default_factory=list)
+
+
+class DiscoveryBatchImportItemIn(BaseModel):
+    candidate_id: str = Field(min_length=1, max_length=64)
+    title: Optional[str] = None
+    source_id: Optional[str] = None
+    region_code: Optional[str] = None
+    policy_type: Optional[str] = None
+    industry_codes: Optional[list[str]] = None
+    issuer: Optional[str] = None
+    document_no: Optional[str] = None
+    published_at: Optional[str] = None
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    deadline: Optional[str] = None
+    status: Optional[str] = None
+
+
+class DiscoveryBatchImportIn(BaseModel):
+    items: list[DiscoveryBatchImportItemIn] = Field(min_length=1, max_length=50)
+
+
+class DiscoveryBatchImportOut(BaseModel):
+    imported_count: int = 0
+    duplicate_count: int = 0
+    error_count: int = 0
+    imported: list[dict[str, Any]] = Field(default_factory=list)
+    duplicates: list[dict[str, Any]] = Field(default_factory=list)
+    errors: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DiscoveryIgnoreIn(BaseModel):
+    status: Literal['ignored', 'rejected'] = 'ignored'
+
+
+class PolicyFetchUrlIn(BaseModel):
+    url: str = Field(min_length=1, max_length=1024)
+    source_id: Optional[str] = None
+    region_code: Optional[str] = None
+    policy_type: Optional[str] = None
+
+
+class PolicyFetchUrlOut(BaseModel):
+    ok: bool
+    candidate_id: str
+    run_id: str
+    verification_status: str
+    verification_error: Optional[str] = None
+    dup_status: str = 'new'
+    duplicate_policy_id: Optional[str] = None
+    candidate: DiscoveryCandidateOut
+
+
+class PolicyImportUrlIn(BaseModel):
+    candidate_id: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=512)
+    source_id: Optional[str] = None
+    region_code: str = Field(min_length=1, max_length=16)
+    policy_type: str = Field(min_length=1, max_length=64)
+    industry_codes: list[str] = Field(default_factory=list)
+    issuer: Optional[str] = None
+    document_no: Optional[str] = None
+    published_at: Optional[str] = None
+    effective_from: Optional[str] = None
+    effective_to: Optional[str] = None
+    deadline: Optional[str] = None
+    status: str = 'active'

@@ -10,16 +10,21 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from backend import auth as auth_mod
 from backend.schemas import (
     PolicyFacetsOut,
+    PolicyFetchUrlIn,
+    PolicyFetchUrlOut,
     PolicyImportResultOut,
+    PolicyImportUrlIn,
     PolicyListItemOut,
     PolicyListResponseOut,
     PolicyVersionsOut,
 )
 from backend.services import policy as pol_svc
+from backend.services import policy_discovery as disc_svc
 from backend.services.enterprise import EnterpriseServiceError
 
 
@@ -219,6 +224,77 @@ def create_policies_router(session_factory) -> APIRouter:
                     source_url=str(fields['source_url']) if fields['source_url'] is not None else None,
                     revision_of=str(fields['revision_of']) if fields['revision_of'] is not None else None,
                     supersedes=str(fields['supersedes']) if fields['supersedes'] is not None else None,
+                    actor=actor,
+                )
+                session.commit()
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/fetch-url', response_model=PolicyFetchUrlOut)
+    async def fetch_policy_url(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_key_tenant_id(raw.keys())
+        try:
+            body = PolicyFetchUrlIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', 'URL 抓取参数格式不合法') from exc
+
+        def _run() -> dict:
+            with session_factory() as session:
+                try:
+                    result = disc_svc.fetch_single_url_preview(
+                        session,
+                        url=body.url,
+                        source_id=body.source_id,
+                        region_code=body.region_code,
+                        policy_type=body.policy_type,
+                        actor=actor,
+                    )
+                    session.commit()
+                    return result
+                except EnterpriseServiceError as exc:
+                    session.rollback()
+                    raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+        return await run_in_threadpool(_run)
+
+    @router.post('/import-url', response_model=PolicyImportResultOut, status_code=201)
+    async def import_policy_from_url(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_key_tenant_id(raw.keys())
+        try:
+            body = PolicyImportUrlIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', 'URL 入库参数不合法') from exc
+
+        with session_factory() as session:
+            try:
+                result = disc_svc.import_url_candidate(
+                    session,
+                    candidate_id=body.candidate_id,
+                    overrides=body.model_dump(exclude={'candidate_id'}),
                     actor=actor,
                 )
                 session.commit()

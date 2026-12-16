@@ -266,6 +266,211 @@ def probe_source_url(
     }
 
 
+def _infer_fetch_ext(url: str, content_type: str) -> str:
+    path = (urlparse(url).path or '').lower()
+    for candidate_ext in ('.pdf', '.docx', '.txt', '.html', '.htm', '.shtml'):
+        if path.endswith(candidate_ext):
+            return '.html' if candidate_ext == '.shtml' else candidate_ext
+    ct = (content_type or '').split(';', 1)[0].strip().lower()
+    if ct == 'application/pdf':
+        return '.pdf'
+    if ct == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+        return '.docx'
+    if ct == 'text/plain':
+        return '.txt'
+    if ct in ('text/html', 'application/xhtml+xml'):
+        return '.html'
+    return '.html'
+
+
+def safe_fetch_url(
+    url: str,
+    *,
+    timeout: float = 15.0,
+    max_bytes: int = 10 * 1024 * 1024,
+    max_redirects: int = 3,
+    resolver: Optional[Callable[[str], list[str]]] = None,
+    http_client_factory: Optional[Callable[..., Any]] = None,
+) -> dict[str, Any]:
+    """C9.6a · 逐跳防 SSRF/Fake-IP 安全抓取官方原文字节（trust_env=False + follow_redirects=False）。"""
+    try:
+        current_url = validate_source_url(url)
+    except SourceGuardError as exc:
+        return {
+            'ok': False,
+            'status': 'ssrf_blocked',
+            'error': exc.message,
+            'http_status': None,
+            'final_url': url,
+            'content_type': '',
+            'ext': '',
+            'raw_bytes': b'',
+        }
+
+    client_factory = http_client_factory or httpx.Client
+    headers = {
+        'User-Agent': (
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+            'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+        ),
+        'Accept': 'text/html,application/xhtml+xml,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain;q=0.9,*/*;q=0.8',
+    }
+
+    for _hop in range(max_redirects + 1):
+        host = (urlparse(current_url).hostname or '').strip().lower()
+        dns_status, dns_err = check_host_dns(host, resolver=resolver)
+        if dns_status != 'ok':
+            return {
+                'ok': False,
+                'status': dns_status,
+                'error': dns_err,
+                'http_status': None,
+                'final_url': current_url,
+                'content_type': '',
+                'ext': '',
+                'raw_bytes': b'',
+            }
+
+        try:
+            with client_factory(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=timeout,
+                headers=headers,
+            ) as client:
+                resp = client.get(current_url)
+        except Exception as exc:
+            return {
+                'ok': False,
+                'status': 'unreachable',
+                'error': f'源站不可达或请求超时：{type(exc).__name__}',
+                'http_status': None,
+                'final_url': current_url,
+                'content_type': '',
+                'ext': '',
+                'raw_bytes': b'',
+            }
+
+        code = int(getattr(resp, 'status_code', 0) or 0)
+        resp_headers = getattr(resp, 'headers', None) or {}
+        if code in (301, 302, 303, 307, 308):
+            location = str(resp_headers.get('location') or resp_headers.get('Location') or '').strip()
+            if not location:
+                return {
+                    'ok': False,
+                    'status': 'http_error',
+                    'error': f'源站返回 HTTP {code} 但缺少重定向 Location',
+                    'http_status': code,
+                    'final_url': current_url,
+                    'content_type': '',
+                    'ext': '',
+                    'raw_bytes': b'',
+                }
+            next_url = urljoin(current_url, location)
+            try:
+                current_url = validate_source_url(next_url)
+            except SourceGuardError as exc:
+                return {
+                    'ok': False,
+                    'status': 'ssrf_blocked',
+                    'error': f'重定向目标被安全拦截：{exc.message}',
+                    'http_status': code,
+                    'final_url': next_url,
+                    'content_type': '',
+                    'ext': '',
+                    'raw_bytes': b'',
+                }
+            continue
+
+        content_type = str(resp_headers.get('content-type') or resp_headers.get('Content-Type') or '').strip()
+        if code in (403, 429):
+            return {
+                'ok': False,
+                'status': 'anti_bot',
+                'error': f'源站返回 HTTP {code}（疑似反爬拦截或访问受限）',
+                'http_status': code,
+                'final_url': current_url,
+                'content_type': content_type,
+                'ext': _infer_fetch_ext(current_url, content_type),
+                'raw_bytes': b'',
+            }
+
+        if not (200 <= code < 300):
+            return {
+                'ok': False,
+                'status': 'http_error',
+                'error': f'源站返回异常状态码 HTTP {code}',
+                'http_status': code,
+                'final_url': current_url,
+                'content_type': content_type,
+                'ext': _infer_fetch_ext(current_url, content_type),
+                'raw_bytes': b'',
+            }
+
+        raw_cl = resp_headers.get('content-length') or resp_headers.get('Content-Length')
+        if raw_cl is not None:
+            try:
+                if int(str(raw_cl).strip()) > max_bytes:
+                    return {
+                        'ok': False,
+                        'status': 'too_large',
+                        'error': f'响应体积超过 {max_bytes // (1024 * 1024)} MB 上限',
+                        'http_status': code,
+                        'final_url': current_url,
+                        'content_type': content_type,
+                        'ext': _infer_fetch_ext(current_url, content_type),
+                        'raw_bytes': b'',
+                    }
+            except ValueError:
+                pass
+
+        raw_bytes = bytes(getattr(resp, 'content', b'') or b'')
+        if len(raw_bytes) > max_bytes:
+            return {
+                'ok': False,
+                'status': 'too_large',
+                'error': f'下载内容超过 {max_bytes // (1024 * 1024)} MB 上限',
+                'http_status': code,
+                'final_url': current_url,
+                'content_type': content_type,
+                'ext': _infer_fetch_ext(current_url, content_type),
+                'raw_bytes': b'',
+            }
+        if not raw_bytes:
+            return {
+                'ok': False,
+                'status': 'empty_body',
+                'error': '源站返回空响应体',
+                'http_status': code,
+                'final_url': current_url,
+                'content_type': content_type,
+                'ext': _infer_fetch_ext(current_url, content_type),
+                'raw_bytes': b'',
+            }
+
+        return {
+            'ok': True,
+            'status': 'ok',
+            'error': None,
+            'http_status': code,
+            'final_url': current_url,
+            'content_type': content_type,
+            'ext': _infer_fetch_ext(current_url, content_type),
+            'raw_bytes': raw_bytes,
+        }
+
+    return {
+        'ok': False,
+        'status': 'http_error',
+        'error': f'重定向次数超过上限（{max_redirects} 次）',
+        'http_status': None,
+        'final_url': current_url,
+        'content_type': '',
+        'ext': '',
+        'raw_bytes': b'',
+    }
+
+
 def split_text_into_clauses(extracted_text: str) -> list[dict[str, Any]]:
     """确定性切分条款坐标，严格保证 extracted_text[char_start:char_end] == text。"""
     clauses: list[dict[str, Any]] = []

@@ -19,6 +19,13 @@ import type {
   DictionaryItem,
   DictionarySummary,
   DictionaryUpdatePayload,
+  DiscoveryBatchImportItemPayload,
+  DiscoveryBatchImportResponse,
+  DiscoveryCandidateItem,
+  DiscoveryCandidateListResponse,
+  DiscoveryChannelListResponse,
+  DiscoveryPatrolResponse,
+  DiscoveryRunListResponse,
   EnterpriseCreatePayload,
   EnterpriseFacets,
   EnterpriseItem,
@@ -43,7 +50,9 @@ import type {
   PolicyDetailResponse,
   PolicyDiffResponse,
   PolicyFacetsResponse,
+  PolicyFetchUrlResponse,
   PolicyImportResult,
+  PolicyImportUrlPayload,
   PolicyListItem,
   PolicyListResponse,
   PolicySourceCheckResponse,
@@ -569,6 +578,17 @@ export const policyLibraryApi = {
   ): Promise<PolicyListItem> {
     return patch<PolicyListItem>(`/policies/${encodeURIComponent(policyId)}/status`, payload)
   },
+  fetchUrl(payload: {
+    url: string
+    source_id?: string | null
+    region_code?: string | null
+    policy_type?: string | null
+  }): Promise<PolicyFetchUrlResponse> {
+    return post<PolicyFetchUrlResponse>('/policies/fetch-url', payload, { timeout: 30000 })
+  },
+  importUrl(payload: PolicyImportUrlPayload): Promise<PolicyImportResult> {
+    return post<PolicyImportResult>('/policies/import-url', payload, { timeout: 60000 })
+  },
 }
 
 export const sourceApi = {
@@ -588,6 +608,38 @@ export const sourceApi = {
   },
   check(sourceId: string): Promise<PolicySourceCheckResponse> {
     return post<PolicySourceCheckResponse>(`/sources/${encodeURIComponent(sourceId)}/check`, {}, { timeout: 25000 })
+  },
+  discoveryChannels(): Promise<DiscoveryChannelListResponse> {
+    return get<DiscoveryChannelListResponse>('/sources/discovery/channels')
+  },
+  runPatrol(payload?: {
+    channel_ids?: string[]
+    limit_per_channel?: number
+  }): Promise<DiscoveryPatrolResponse> {
+    return post<DiscoveryPatrolResponse>('/sources/discovery/patrol', payload || {}, { timeout: 60000 })
+  },
+  discoveryRuns(limit = 20): Promise<DiscoveryRunListResponse> {
+    return get<DiscoveryRunListResponse>('/sources/discovery/runs', { params: { limit } })
+  },
+  discoveryCandidates(params?: {
+    status?: string
+    region_code?: string
+    discovery_mode?: string
+    verification_status?: string
+    dup_status?: string
+    page?: number
+    page_size?: number
+  }): Promise<DiscoveryCandidateListResponse> {
+    return get<DiscoveryCandidateListResponse>('/sources/discovery/candidates', { params })
+  },
+  batchImportCandidates(items: DiscoveryBatchImportItemPayload[]): Promise<DiscoveryBatchImportResponse> {
+    return post<DiscoveryBatchImportResponse>('/sources/discovery/candidates/batch-import', { items }, { timeout: 60000 })
+  },
+  ignoreCandidate(candidateId: string, status: 'ignored' | 'rejected' = 'ignored'): Promise<DiscoveryCandidateItem> {
+    return post<DiscoveryCandidateItem>(
+      `/sources/discovery/candidates/${encodeURIComponent(candidateId)}/ignore`,
+      { status },
+    )
   },
 }
 

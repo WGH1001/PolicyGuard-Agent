@@ -9,11 +9,21 @@ from starlette.concurrency import run_in_threadpool
 
 from backend import auth as auth_mod
 from backend.schemas import (
+    DiscoveryBatchImportIn,
+    DiscoveryBatchImportOut,
+    DiscoveryCandidateListOut,
+    DiscoveryCandidateOut,
+    DiscoveryChannelListOut,
+    DiscoveryIgnoreIn,
+    DiscoveryPatrolIn,
+    DiscoveryPatrolOut,
+    DiscoveryRunListOut,
     PolicySourceCheckOut,
     PolicySourceCreateIn,
     PolicySourceItemOut,
     PolicySourceListOut,
 )
+from backend.services import policy_discovery as disc_svc
 from backend.services import source as src_svc
 from backend.services.enterprise import EnterpriseServiceError
 
@@ -101,6 +111,159 @@ def create_sources_router(session_factory) -> APIRouter:
                     status=body.status,
                     update_frequency=body.update_frequency,
                     notes=body.notes,
+                    actor=actor,
+                )
+                session.commit()
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.get('/discovery/channels', response_model=DiscoveryChannelListOut)
+    def get_discovery_channels(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        with session_factory() as session:
+            return disc_svc.list_discovery_channels(session)
+
+    @router.post('/discovery/patrol', response_model=DiscoveryPatrolOut)
+    async def run_discovery_patrol(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception:
+            raw = {}
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+        try:
+            body = DiscoveryPatrolIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '巡检参数格式不合法') from exc
+
+        def _run() -> dict:
+            with session_factory() as session:
+                try:
+                    result = disc_svc.run_channel_patrol(
+                        session,
+                        channel_ids=body.channel_ids,
+                        limit_per_channel=body.limit_per_channel,
+                        actor=actor,
+                    )
+                    session.commit()
+                    return result
+                except EnterpriseServiceError as exc:
+                    session.rollback()
+                    raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+        return await run_in_threadpool(_run)
+
+    @router.get('/discovery/runs', response_model=DiscoveryRunListOut)
+    def list_discovery_runs(
+        request: Request,
+        limit: int = 20,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        with session_factory() as session:
+            return disc_svc.list_discovery_runs(session, limit=limit)
+
+    @router.get('/discovery/candidates', response_model=DiscoveryCandidateListOut)
+    def list_discovery_candidates(
+        request: Request,
+        status: Optional[str] = None,
+        region_code: Optional[str] = None,
+        discovery_mode: Optional[str] = None,
+        verification_status: Optional[str] = None,
+        dup_status: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 20,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        with session_factory() as session:
+            return disc_svc.list_discovery_candidates(
+                session,
+                status=status,
+                region_code=region_code,
+                discovery_mode=discovery_mode,
+                verification_status=verification_status,
+                dup_status=dup_status,
+                page=page,
+                page_size=page_size,
+            )
+
+    @router.post('/discovery/candidates/batch-import', response_model=DiscoveryBatchImportOut)
+    async def batch_import_discovery_candidates(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+        try:
+            body = DiscoveryBatchImportIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '批量入库参数不合法') from exc
+
+        with session_factory() as session:
+            try:
+                result = disc_svc.batch_import_candidates(
+                    session,
+                    items=[item.model_dump() for item in body.items],
+                    actor=actor,
+                )
+                session.commit()
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/discovery/candidates/{candidate_id}/ignore', response_model=DiscoveryCandidateOut)
+    async def ignore_discovery_candidate(
+        candidate_id: str,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception:
+            raw = {}
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+        try:
+            body = DiscoveryIgnoreIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '忽略参数不合法') from exc
+
+        with session_factory() as session:
+            try:
+                result = disc_svc.ignore_candidate(
+                    session,
+                    candidate_id=candidate_id,
+                    status=body.status,
                     actor=actor,
                 )
                 session.commit()

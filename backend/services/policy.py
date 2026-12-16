@@ -55,6 +55,7 @@ _MIME_BY_EXT = {
     '.htm': 'text/html; charset=utf-8',
     '.txt': 'text/plain; charset=utf-8',
     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.pdf': 'application/pdf',
 }
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -377,13 +378,14 @@ def import_manual_policy(
     revision_of: Optional[str] = None,
     supersedes: Optional[str] = None,
     actor: Optional[dict[str, Any]] = None,
+    allow_verified_pdf: bool = False,
 ) -> dict[str, Any]:
     """手动保底导入单篇官方政策（SHA256 严格去重 + 100% 兼容 C5 检查 11–15）。"""
     if len(raw_bytes) > MAX_IMPORT_BYTES:
         raise EnterpriseServiceError(413, 'file_too_large', '上传文件超过 10 MB 上限')
 
     norm_ext = (ext or '').strip().lower()
-    if norm_ext not in ALLOWED_IMPORT_EXTS:
+    if norm_ext not in ALLOWED_IMPORT_EXTS and not (allow_verified_pdf and norm_ext == '.pdf'):
         raise EnterpriseServiceError(
             422, 'unsupported_import_format',
             '仅支持 .html / .htm / .txt / .docx 格式文件或粘贴正文（不支持 PDF 与扫描件 OCR）',

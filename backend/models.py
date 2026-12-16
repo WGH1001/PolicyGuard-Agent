@@ -709,6 +709,68 @@ class LlmUsageLog(Base):
     tenant = relationship('Tenant')
 
 
+class PolicyDiscoveryRun(Base):
+    """C9.6a · 官方栏目巡检与 URL 抓取批次回执表（全局共享，admin 操作）。"""
+    __tablename__ = 'policy_discovery_runs'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_id = Column(String(64), nullable=False, unique=True)
+    run_type = Column(String(32), nullable=False, index=True)  # channel_patrol | url_fetch | ai_discovery | scheduled_patrol
+    channel_id = Column(String(64), nullable=True, index=True)
+    query_text = Column(String(256), nullable=True)
+    status = Column(String(24), nullable=False, default='running')  # running | completed | partial_failed | failed
+    fetched_count = Column(Integer, nullable=False, default=0)
+    new_candidates_count = Column(Integer, nullable=False, default=0)
+    duplicate_count = Column(Integer, nullable=False, default=0)
+    error_count = Column(Integer, nullable=False, default=0)
+    alerts_json = Column(JSON, nullable=True)
+    triggered_by = Column(String(64), nullable=True)
+    started_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
+    finished_at = Column(DateTime, nullable=True)
+
+
+class PolicyDiscoveryCandidate(Base):
+    """C9.6a · 政策发现候选池（验活抽取 + 查重预填后待管理员勾选入库）。"""
+    __tablename__ = 'policy_discovery_candidates'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    candidate_id = Column(String(64), nullable=False, unique=True)
+    run_id = Column(String(64), ForeignKey('policy_discovery_runs.run_id', ondelete='SET NULL'),
+                    nullable=True, index=True)
+    discovery_mode = Column(String(32), nullable=False, index=True)  # channel_patrol | url_import | ai_discovery
+    channel_id = Column(String(64), nullable=True, index=True)
+    source_id = Column(String(64), ForeignKey('policy_sources.source_id', ondelete='SET NULL'),
+                       nullable=True, index=True)
+    source_url = Column(Text, nullable=True)
+    final_url = Column(Text, nullable=True)
+    verification_status = Column(String(32), nullable=False, default='verified', index=True)
+    verification_error = Column(Text, nullable=True)
+    dup_status = Column(String(32), nullable=False, default='new', index=True)  # new | duplicate_url | duplicate_sha256
+    duplicate_policy_id = Column(String(64), nullable=True)
+    raw_ext = Column(String(16), nullable=True)
+    file_sha256 = Column(String(64), nullable=True, index=True)
+    text_sha256 = Column(String(64), nullable=True, index=True)
+    storage_temp_key = Column(Text, nullable=True)
+    extracted_preview = Column(Text, nullable=True)
+    title = Column(String(512), nullable=True)
+    issuer = Column(String(256), nullable=True)
+    document_no = Column(String(128), nullable=True)
+    region_code = Column(String(16), nullable=True, index=True)
+    region_name = Column(String(128), nullable=True)
+    policy_type = Column(String(64), nullable=True)
+    industry_codes_json = Column(JSON, nullable=True)
+    published_at = Column(String(32), nullable=True)
+    effective_from = Column(String(32), nullable=True)
+    effective_to = Column(String(32), nullable=True)
+    deadline = Column(String(32), nullable=True)
+    status = Column(String(24), nullable=False, default='pending', index=True)  # pending | imported | ignored | rejected
+    imported_policy_id = Column(String(64), nullable=True)
+    reviewed_by = Column(String(64), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
+    updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
+
+
 def get_default_database_url() -> str:
     """优先 DATABASE_URL；否则本地 SQLite（data/policyguard.db），仅开发用。"""
     env_url = os.environ.get('DATABASE_URL')

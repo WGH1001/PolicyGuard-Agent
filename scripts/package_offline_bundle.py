@@ -32,6 +32,7 @@ _FORBIDDEN_PARTS = frozenset({
     '.pytest_cache',
     'pgdata',
     'uploads',
+    'discovery_cache',
     'tests',
 })
 _FLAT_ROOT_SCRIPTS = ('install.sh', 'ctl.sh', 'uninstall.sh')

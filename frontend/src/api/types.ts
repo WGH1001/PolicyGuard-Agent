@@ -1486,3 +1486,156 @@ export function formatCompactTokens(val?: number | null): string {
   if (n >= 1_000) return `${(n / 1_000).toFixed(2)}k`
   return String(n)
 }
+
+// ── C9.6a: 重点地区官方栏目巡检、URL 直抓与候选池入库 ──────────────────────
+
+export interface DiscoveryChannelItem {
+  channel_id: string
+  source_id: string
+  source_name: string
+  publisher: string | null
+  level: string
+  region_code: string
+  region_name: string
+  list_url: string
+  default_policy_type: string
+  link_pattern: string | null
+  site_search_url: string | null
+  enabled: boolean
+  source_synced: boolean
+  last_check_status: string | null
+  last_checked_at: string | null
+}
+
+export interface DiscoveryChannelListResponse {
+  items: DiscoveryChannelItem[]
+  total: number
+}
+
+export interface DiscoveryRunItem {
+  run_id: string
+  run_type: string
+  channel_id: string | null
+  query_text: string | null
+  status: string
+  fetched_count: number
+  new_candidates_count: number
+  duplicate_count: number
+  error_count: number
+  alerts: Array<{
+    channel_id?: string
+    url?: string
+    status?: string
+    error?: string
+  }>
+  triggered_by: string | null
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface DiscoveryRunListResponse {
+  items: DiscoveryRunItem[]
+  total: number
+}
+
+export interface DiscoveryCandidateItem {
+  candidate_id: string
+  run_id: string | null
+  discovery_mode: string
+  channel_id: string | null
+  source_id: string | null
+  source_url: string | null
+  final_url: string | null
+  verification_status: string
+  verification_error: string | null
+  dup_status: string
+  duplicate_policy_id: string | null
+  raw_ext: string | null
+  file_sha256: string | null
+  text_sha256: string | null
+  has_cache: boolean
+  extracted_preview: string | null
+  title: string | null
+  issuer: string | null
+  document_no: string | null
+  region_code: string | null
+  region_name: string | null
+  policy_type: string | null
+  industry_codes: string[]
+  published_at: string | null
+  effective_from: string | null
+  effective_to: string | null
+  deadline: string | null
+  status: string
+  imported_policy_id: string | null
+  reviewed_by: string | null
+  reviewed_at: string | null
+  created_at: string | null
+}
+
+export interface DiscoveryCandidateListResponse {
+  items: DiscoveryCandidateItem[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface DiscoveryPatrolResponse {
+  run: DiscoveryRunItem
+  candidates: DiscoveryCandidateItem[]
+}
+
+export interface DiscoveryBatchImportItemPayload {
+  candidate_id: string
+  title?: string | null
+  source_id?: string | null
+  region_code?: string | null
+  policy_type?: string | null
+  industry_codes?: string[] | null
+  issuer?: string | null
+  document_no?: string | null
+  published_at?: string | null
+  deadline?: string | null
+  status?: string | null
+}
+
+export interface DiscoveryBatchImportResponse {
+  imported_count: number
+  duplicate_count: number
+  error_count: number
+  imported: Array<{
+    candidate_id: string
+    policy_id: string
+    title: string
+    clause_count: number
+  }>
+  duplicates: Array<{ candidate_id: string; code: string; message: string }>
+  errors: Array<{ candidate_id: string; code: string; message: string }>
+}
+
+export interface PolicyFetchUrlResponse {
+  ok: boolean
+  candidate_id: string
+  run_id: string
+  verification_status: string
+  verification_error: string | null
+  dup_status: string
+  duplicate_policy_id: string | null
+  candidate: DiscoveryCandidateItem
+}
+
+export interface PolicyImportUrlPayload {
+  candidate_id: string
+  title: string
+  source_id?: string | null
+  region_code: string
+  policy_type: string
+  industry_codes?: string[]
+  issuer?: string | null
+  document_no?: string | null
+  published_at?: string | null
+  effective_from?: string | null
+  effective_to?: string | null
+  deadline?: string | null
+  status?: string
+}

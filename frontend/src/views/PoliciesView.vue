@@ -46,9 +46,15 @@ const diffPolicyTitle = ref('')
 // 手动导入弹窗（仅 admin）
 const importOpen = ref(false)
 const importing = ref(false)
-const importMode = ref<'file' | 'text'>('file')
+const importMode = ref<'file' | 'text' | 'url'>('file')
 const importFile = ref<File | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const fetchUrlInput = ref('')
+const fetchingUrl = ref(false)
+const fetchedCandidateId = ref<string | null>(null)
+const fetchStatusHint = ref('')
+const fetchPreviewText = ref('')
+const fetchOk = ref(false)
 const impTitle = ref('')
 const impSourceId = ref('')
 const impRegionCode = ref('110000')
@@ -230,7 +236,63 @@ function openImport(): void {
   impSourceUrl.value = ''
   impRawText.value = ''
   impStatus.value = 'active'
+  fetchUrlInput.value = ''
+  fetchedCandidateId.value = null
+  fetchStatusHint.value = ''
+  fetchPreviewText.value = ''
+  fetchOk.value = false
   importOpen.value = true
+}
+
+async function handleFetchUrlPreview(): Promise<void> {
+  const u = fetchUrlInput.value.trim()
+  if (!u) {
+    ElMessage.warning('请先输入官方政策 URL（*.gov.cn）')
+    return
+  }
+  fetchingUrl.value = true
+  fetchedCandidateId.value = null
+  fetchStatusHint.value = ''
+  fetchPreviewText.value = ''
+  fetchOk.value = false
+  try {
+    const res = await policyLibraryApi.fetchUrl({
+      url: u,
+      source_id: impSourceId.value || null,
+      region_code: impRegionCode.value || null,
+      policy_type: impPolicyType.value || null,
+    })
+    if (!res.ok) {
+      fetchStatusHint.value = res.verification_error || `抓取失败：${res.verification_status}`
+      ElMessage.warning(fetchStatusHint.value)
+      return
+    }
+    if (res.dup_status !== 'new') {
+      fetchStatusHint.value = `查重提示：该 URL 或原文与库内政策（${res.duplicate_policy_id || '已有记录'}）重复，禁止重复入库`
+      ElMessage.warning(fetchStatusHint.value)
+      return
+    }
+    const c = res.candidate
+    fetchedCandidateId.value = res.candidate_id
+    fetchOk.value = true
+    fetchStatusHint.value = `验活并抽取成功（${c.raw_ext || '.html'}），请核对元数据后点击确认导入`
+    if (c.title) impTitle.value = c.title
+    if (c.source_id) impSourceId.value = c.source_id
+    if (c.region_code) impRegionCode.value = c.region_code
+    if (c.policy_type) impPolicyType.value = c.policy_type
+    if (c.issuer) impIssuer.value = c.issuer
+    if (c.document_no) impDocumentNo.value = c.document_no
+    if (c.published_at) impPublishedAt.value = c.published_at
+    if (c.deadline) impDeadline.value = c.deadline
+    impSourceUrl.value = c.final_url || c.source_url || u
+    fetchPreviewText.value = c.extracted_preview || ''
+    ElMessage.success('官方 URL 抓取预览成功')
+  } catch (err) {
+    fetchStatusHint.value = extractError(err, '官方 URL 抓取失败')
+    ElMessage.error(fetchStatusHint.value)
+  } finally {
+    fetchingUrl.value = false
+  }
 }
 
 function handleFileChange(ev: Event): void {
@@ -257,6 +319,42 @@ function handleFileChange(ev: Event): void {
 }
 
 async function submitImport(): Promise<void> {
+  if (importMode.value === 'url') {
+    if (!fetchedCandidateId.value || !fetchOk.value) {
+      ElMessage.warning('请先点击「抓取预览」并确保验活通过且非重复')
+      return
+    }
+    if (!impTitle.value.trim() || !impRegionCode.value || !impPolicyType.value) {
+      ElMessage.warning('请填写政策标题、地区与政策类型')
+      return
+    }
+    importing.value = true
+    try {
+      const res = await policyLibraryApi.importUrl({
+        candidate_id: fetchedCandidateId.value,
+        title: impTitle.value.trim(),
+        source_id: impSourceId.value || null,
+        region_code: impRegionCode.value,
+        policy_type: impPolicyType.value,
+        industry_codes: impIndustries.value,
+        issuer: impIssuer.value.trim() || null,
+        document_no: impDocumentNo.value.trim() || null,
+        published_at: impPublishedAt.value || null,
+        deadline: impDeadline.value || null,
+        status: impStatus.value,
+      })
+      importOpen.value = false
+      ElMessage.success(`URL 抓取入库成功，已切分 ${res.clause_count} 段原文条款`)
+      await fetchFacets()
+      await fetchList(true)
+    } catch (err) {
+      ElMessage.error(extractError(err, 'URL 抓取入库失败'))
+    } finally {
+      importing.value = false
+    }
+    return
+  }
+
   if (!impTitle.value.trim() || !impSourceId.value || !impRegionCode.value || !impPolicyType.value) {
     ElMessage.warning('请填写政策标题、官方来源、地区与政策类型')
     return
@@ -661,6 +759,7 @@ onMounted(() => {
           <el-radio-group v-model="importMode" size="small">
             <el-radio-button value="file">上传文件</el-radio-button>
             <el-radio-button value="text">粘贴正文</el-radio-button>
+            <el-radio-button value="url">官方 URL 抓取</el-radio-button>
           </el-radio-group>
         </el-form-item>
 
@@ -676,7 +775,7 @@ onMounted(() => {
           </div>
         </el-form-item>
 
-        <el-form-item v-else label="政策正文" required>
+        <el-form-item v-else-if="importMode === 'text'" label="政策正文" required>
           <el-input
             v-model="impRawText"
             type="textarea"
@@ -685,11 +784,32 @@ onMounted(() => {
           />
         </el-form-item>
 
+        <template v-else>
+          <el-form-item label="官方 URL" required>
+            <div style="display: flex; gap: 8px; width: 100%">
+              <el-input
+                v-model="fetchUrlInput"
+                placeholder="输入 *.gov.cn 政策详情页或文本型 PDF 链接"
+                @keyup.enter="handleFetchUrlPreview"
+              />
+              <el-button type="primary" plain :loading="fetchingUrl" @click="handleFetchUrlPreview">
+                抓取预览
+              </el-button>
+            </div>
+          </el-form-item>
+          <el-form-item v-if="fetchStatusHint" label="验活状态">
+            <el-tag :type="fetchOk ? 'success' : 'warning'" effect="plain">{{ fetchStatusHint }}</el-tag>
+          </el-form-item>
+          <el-form-item v-if="fetchPreviewText" label="正文摘要">
+            <el-input :model-value="fetchPreviewText" type="textarea" :rows="4" readonly />
+          </el-form-item>
+        </template>
+
         <el-form-item label="政策标题" required>
           <el-input v-model="impTitle" placeholder="填写官方完整标题" />
         </el-form-item>
-        <el-form-item label="官方来源" required>
-          <el-select v-model="impSourceId" filterable style="width: 100%" placeholder="选择已登记的启用来源">
+        <el-form-item label="官方来源" :required="importMode !== 'url'">
+          <el-select v-model="impSourceId" filterable clearable style="width: 100%" placeholder="选择已登记的启用来源（URL 抓取可留空自动按域名建源）">
             <el-option v-for="s in activeSources" :key="s.source_id" :label="s.source_name" :value="s.source_id" />
           </el-select>
         </el-form-item>
