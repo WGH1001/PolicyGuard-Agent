@@ -34,6 +34,7 @@ const MODULE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'interpretation', label: '五段式政策解读' },
   { value: 'qa', label: '可溯源政策问答' },
   { value: 'enterprise_intake', label: '企业智能建档' },
+  { value: 'policy_discovery', label: 'AI 政策发现' },
   { value: 'other', label: '其他模块' },
 ]
 

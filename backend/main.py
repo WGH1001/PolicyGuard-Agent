@@ -6,6 +6,8 @@ C0 只保留基座：登录/用户/租户/审计/改密/模型配置 + 健康检
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import re
 import uuid
@@ -65,7 +67,43 @@ def create_app(session_factory=None, worker=None, auto_init_db: bool = True) -> 
     async def lifespan(_app: FastAPI):
         if auto_init_db:
             init_db()
-        yield
+
+        stop_event = asyncio.Event()
+        sched_task: asyncio.Task | None = None
+        sched_enabled = os.environ.get('DISCOVERY_SCHEDULE_ENABLED', '0').strip().lower() in (
+            '1', 'true', 'yes',
+        )
+        if sched_enabled:
+            from backend.services.policy_discovery import run_scheduled_patrol
+
+            try:
+                hours = float(os.environ.get('DISCOVERY_SCHEDULE_INTERVAL_HOURS', '24') or '24')
+            except (TypeError, ValueError):
+                hours = 24.0
+            wait_secs = max(60.0, hours * 3600.0)
+            sched_logger = logging.getLogger(__name__)
+
+            async def _patrol_loop() -> None:
+                while not stop_event.is_set():
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=wait_secs)
+                        break
+                    except asyncio.TimeoutError:
+                        pass
+                    try:
+                        await asyncio.to_thread(run_scheduled_patrol, session_factory)
+                    except Exception as exc:
+                        sched_logger.warning('scheduled discovery patrol error: %s', type(exc).__name__)
+
+            sched_task = asyncio.create_task(_patrol_loop())
+
+        try:
+            yield
+        finally:
+            stop_event.set()
+            if sched_task is not None and not sched_task.done():
+                sched_task.cancel()
+                await asyncio.gather(sched_task, return_exceptions=True)
 
     app = FastAPI(
         title='策衡 PolicyGuard API',

@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from sqlalchemy import or_
+from sqlalchemy import event, or_
 from sqlalchemy.orm import Session
 import yaml
 
@@ -99,10 +99,51 @@ def _delete_temp_file(storage_temp_key: Optional[str]) -> bool:
     return False
 
 
-def cleanup_stale_discovery_cache(session: Session, *, days: int = _CACHE_RETENTION_DAYS) -> int:
-    """清理超过保留期（默认 7 天）的非 pending 候选缓存与孤立临时文件。"""
+_PENDING_DELETE_INFO_KEY = 'discovery_pending_deletes'
+_PENDING_HOOK_INFO_KEY = 'discovery_delete_hook_installed'
+
+
+def _ensure_commit_delete_hook(session: Session) -> None:
+    if session.info.get(_PENDING_HOOK_INFO_KEY):
+        return
+
+    def _on_after_commit(sess: Session) -> None:
+        flush_pending_cache_deletes(sess)
+
+    def _on_after_rollback(sess: Session) -> None:
+        sess.info.pop(_PENDING_DELETE_INFO_KEY, None)
+
+    event.listen(session, 'after_commit', _on_after_commit)
+    event.listen(session, 'after_rollback', _on_after_rollback)
+    session.info[_PENDING_HOOK_INFO_KEY] = True
+
+
+def _queue_temp_file_delete(session: Session, storage_temp_key: Optional[str]) -> None:
+    """将待删除缓存文件登记到事务队列，严格延后至 commit 成功后物理删除。"""
+    if not storage_temp_key or not str(storage_temp_key).strip():
+        return
+    _ensure_commit_delete_hook(session)
+    pending: list[str] = session.info.setdefault(_PENDING_DELETE_INFO_KEY, [])
+    clean_key = str(storage_temp_key).strip()
+    if clean_key not in pending:
+        pending.append(clean_key)
+
+
+def flush_pending_cache_deletes(session: Session) -> int:
+    """在事务提交后统一物理清理登记的临时缓存文件。"""
+    pending = session.info.pop(_PENDING_DELETE_INFO_KEY, None) or []
     removed = 0
-    cutoff = _utc_now() - timedelta(days=max(1, int(days)))
+    for key in pending:
+        if _delete_temp_file(key):
+            removed += 1
+    return removed
+
+
+def cleanup_stale_discovery_cache(session: Session, *, days: int = _CACHE_RETENTION_DAYS) -> int:
+    """清理超过保留期（默认 7 天）的非 pending 候选缓存与孤立临时文件（UTC 口径）。"""
+    removed = 0
+    cutoff_utc = datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
+    cutoff = cutoff_utc.replace(tzinfo=None)
     stale_rows = (
         session.query(PolicyDiscoveryCandidate)
         .filter(
@@ -128,7 +169,7 @@ def cleanup_stale_discovery_cache(session: Session, *, days: int = _CACHE_RETENT
         .all()
         if r[0]
     }
-    cutoff_ts = cutoff.timestamp()
+    cutoff_ts = cutoff_utc.timestamp()
     for p in cache_root.iterdir():
         if not p.is_file():
             continue
@@ -432,6 +473,7 @@ def run_channel_patrol(
     resolver: Optional[Callable[[str], list[str]]] = None,
     http_client_factory: Optional[Callable[..., Any]] = None,
     channels_override: Optional[list[dict[str, Any]]] = None,
+    run_type: str = 'channel_patrol',
 ) -> dict[str, Any]:
     """执行重点地区官方栏目巡检：安全抓列表 -> 抽详情链接 -> 验活抽正文 -> 查重 -> 入候选池。"""
     cleanup_stale_discovery_cache(session)
@@ -451,10 +493,11 @@ def run_channel_patrol(
 
     eff_limit = max(1, min(30, int(limit_per_channel or 8)))
     now = _utc_now()
+    eff_run_type = 'scheduled_patrol' if run_type == 'scheduled_patrol' else 'channel_patrol'
     run_id = f'DRUN-{now.strftime("%Y%m%d%H%M%S")}-{uuid4().hex[:6].upper()}'
     run = PolicyDiscoveryRun(
         run_id=run_id,
-        run_type='channel_patrol',
+        run_type=eff_run_type,
         channel_id=(selected[0]['channel_id'] if len(selected) == 1 else None),
         status='running',
         triggered_by=str((actor or {}).get('sub') or 'admin'),
@@ -470,16 +513,31 @@ def run_channel_patrol(
     err_cnt = 0
     created_candidates: list[dict[str, Any]] = []
 
-    pending_urls = {
-        str(r[0]).strip()
-        for r in session.query(PolicyDiscoveryCandidate.source_url)
+    skip_urls: set[str] = set()
+    for s_url, f_url in (
+        session.query(PolicyDiscoveryCandidate.source_url, PolicyDiscoveryCandidate.final_url)
         .filter(
-            PolicyDiscoveryCandidate.status == 'pending',
-            PolicyDiscoveryCandidate.source_url.is_not(None),
+            or_(
+                PolicyDiscoveryCandidate.status.in_(('pending', 'ignored', 'rejected')),
+                PolicyDiscoveryCandidate.verification_status.in_(
+                    ('anti_bot', 'ssrf_blocked', 'fake_ip', 'unsupported_mime')
+                ),
+            )
         )
         .all()
-        if r[0]
-    }
+    ):
+        if s_url and str(s_url).strip():
+            skip_urls.add(str(s_url).strip())
+        if f_url and str(f_url).strip():
+            skip_urls.add(str(f_url).strip())
+    for r in session.query(Policy.source_url).filter(Policy.source_url.is_not(None)).all():
+        if r[0] and str(r[0]).strip():
+            skip_urls.add(str(r[0]).strip())
+    for r in session.query(PolicyFile.source_url).filter(PolicyFile.source_url.is_not(None)).all():
+        if r[0] and str(r[0]).strip():
+            skip_urls.add(str(r[0]).strip())
+
+    pending_urls = set(skip_urls)
     pending_shas = {
         str(r[0]).strip()
         for r in session.query(PolicyDiscoveryCandidate.file_sha256)
@@ -851,6 +909,18 @@ def fetch_single_url_preview(
             'candidate': _serialize_candidate(cand),
         }
 
+    existing_pending = (
+        session.query(PolicyDiscoveryCandidate)
+        .filter(
+            PolicyDiscoveryCandidate.status == 'pending',
+            or_(
+                PolicyDiscoveryCandidate.source_url == clean_url,
+                PolicyDiscoveryCandidate.final_url == clean_url,
+            ),
+        )
+        .order_by(PolicyDiscoveryCandidate.id.desc())
+        .first()
+    )
     dup_status, dup_pid = _check_duplicate(
         session,
         source_url=clean_url,
@@ -859,51 +929,83 @@ def fetch_single_url_preview(
         text_sha256=res['text_sha256'],
     )
     meta = res['metadata']
+    target_cid = existing_pending.candidate_id if existing_pending is not None else cid
+    old_key = existing_pending.storage_temp_key if existing_pending is not None else None
+
     if dup_status != 'new':
         temp_key = None
         cand_status = 'ignored'
         run.duplicate_count = 1
+        if old_key:
+            _queue_temp_file_delete(session, old_key)
     else:
-        temp_key = _save_temp_file(cid, res['raw_ext'], res['raw_bytes'])
+        temp_key = _save_temp_file(target_cid, res['raw_ext'], res['raw_bytes'])
         cand_status = 'pending'
         run.new_candidates_count = 1
+        if old_key and old_key != temp_key:
+            _queue_temp_file_delete(session, old_key)
 
     run.fetched_count = 1
     run.status = 'completed'
     run.finished_at = _utc_now()
 
-    cand = PolicyDiscoveryCandidate(
-        candidate_id=cid,
-        run_id=run_id,
-        discovery_mode='url_import',
-        source_id=matched_src.source_id if matched_src else None,
-        source_url=clean_url,
-        final_url=res['final_url'],
-        verification_status='verified',
-        dup_status=dup_status,
-        duplicate_policy_id=dup_pid,
-        raw_ext=res['raw_ext'],
-        file_sha256=res['file_sha256'],
-        text_sha256=res['text_sha256'],
-        storage_temp_key=temp_key,
-        extracted_preview=res['extracted_preview'],
-        title=meta.get('title'),
-        issuer=meta.get('issuer') or (matched_src.publisher if matched_src else None),
-        document_no=meta.get('document_no'),
-        region_code=meta.get('region_code') or eff_rc or '000000',
-        region_name=meta.get('region_name') or eff_rname,
-        policy_type=meta.get('policy_type') or eff_pt or '产业扶持',
-        published_at=meta.get('published_at'),
-        deadline=meta.get('deadline'),
-        status=cand_status,
-        created_at=now,
-        updated_at=now,
-    )
-    session.add(cand)
+    if existing_pending is not None:
+        existing_pending.run_id = run_id
+        existing_pending.source_id = matched_src.source_id if matched_src else existing_pending.source_id
+        existing_pending.source_url = clean_url
+        existing_pending.final_url = res['final_url']
+        existing_pending.verification_status = 'verified'
+        existing_pending.dup_status = dup_status
+        existing_pending.duplicate_policy_id = dup_pid
+        existing_pending.raw_ext = res['raw_ext']
+        existing_pending.file_sha256 = res['file_sha256']
+        existing_pending.text_sha256 = res['text_sha256']
+        existing_pending.storage_temp_key = temp_key
+        existing_pending.extracted_preview = res['extracted_preview']
+        existing_pending.title = meta.get('title')
+        existing_pending.issuer = meta.get('issuer') or (matched_src.publisher if matched_src else None)
+        existing_pending.document_no = meta.get('document_no')
+        existing_pending.region_code = meta.get('region_code') or eff_rc or '000000'
+        existing_pending.region_name = meta.get('region_name') or eff_rname
+        existing_pending.policy_type = meta.get('policy_type') or eff_pt or '产业扶持'
+        existing_pending.published_at = meta.get('published_at')
+        existing_pending.deadline = meta.get('deadline')
+        existing_pending.status = cand_status
+        existing_pending.updated_at = _utc_now()
+        cand = existing_pending
+    else:
+        cand = PolicyDiscoveryCandidate(
+            candidate_id=target_cid,
+            run_id=run_id,
+            discovery_mode='url_import',
+            source_id=matched_src.source_id if matched_src else None,
+            source_url=clean_url,
+            final_url=res['final_url'],
+            verification_status='verified',
+            dup_status=dup_status,
+            duplicate_policy_id=dup_pid,
+            raw_ext=res['raw_ext'],
+            file_sha256=res['file_sha256'],
+            text_sha256=res['text_sha256'],
+            storage_temp_key=temp_key,
+            extracted_preview=res['extracted_preview'],
+            title=meta.get('title'),
+            issuer=meta.get('issuer') or (matched_src.publisher if matched_src else None),
+            document_no=meta.get('document_no'),
+            region_code=meta.get('region_code') or eff_rc or '000000',
+            region_name=meta.get('region_name') or eff_rname,
+            policy_type=meta.get('policy_type') or eff_pt or '产业扶持',
+            published_at=meta.get('published_at'),
+            deadline=meta.get('deadline'),
+            status=cand_status,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(cand)
     session.flush()
     return {
         'ok': True,
-        'candidate_id': cid,
+        'candidate_id': target_cid,
         'run_id': run_id,
         'verification_status': 'verified',
         'verification_error': None,
@@ -969,18 +1071,21 @@ def _import_single_candidate(
 
     now = _utc_now()
     old_key = cand.storage_temp_key
+    reg_row = session.get(Region, region_code) if region_code else None
     cand.status = 'imported'
     cand.imported_policy_id = res['policy']['policy_id']
     cand.source_id = src.source_id
     cand.title = title
     cand.region_code = region_code
+    if reg_row is not None:
+        cand.region_name = reg_row.region_name
     cand.policy_type = policy_type
     cand.reviewed_by = str((actor or {}).get('sub') or 'admin')
     cand.reviewed_at = now
     cand.updated_at = now
     cand.storage_temp_key = None
     session.flush()
-    _delete_temp_file(old_key)
+    _queue_temp_file_delete(session, old_key)
     return res
 
 
@@ -1047,7 +1152,7 @@ def batch_import_candidates(
                 cand.reviewed_at = _utc_now()
                 cand.updated_at = _utc_now()
                 session.flush()
-                _delete_temp_file(old_key)
+                _queue_temp_file_delete(session, old_key)
                 duplicates.append({'candidate_id': cid, 'code': exc.code, 'message': exc.message})
             else:
                 errors.append({'candidate_id': cid, 'code': exc.code, 'message': exc.message})
@@ -1098,5 +1203,79 @@ def ignore_candidate(
         created_at=now,
     ))
     session.flush()
-    _delete_temp_file(old_key)
+    _queue_temp_file_delete(session, old_key)
     return _serialize_candidate(cand)
+
+
+def _acquire_scheduler_redis_lock(ttl_seconds: int) -> bool:
+    """可选 Redis 分布式防重入锁；未配置或连接失败时不阻断单实例 DB 锁。"""
+    redis_url = (os.environ.get('REDIS_URL') or '').strip()
+    if not redis_url:
+        return True
+    try:
+        import redis  # type: ignore
+        client = redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2)
+        try:
+            return bool(client.set('policyguard:discovery:scheduled_patrol', '1', nx=True, ex=max(60, int(ttl_seconds))))
+        finally:
+            client.close()
+    except Exception:
+        return True
+
+
+def run_scheduled_patrol(
+    session_factory: Any,
+    *,
+    interval_hours: Optional[float] = None,
+    limit_per_channel: int = 8,
+    resolver: Optional[Callable[[str], list[str]]] = None,
+    http_client_factory: Optional[Callable[..., Any]] = None,
+) -> dict[str, Any]:
+    """C9.6b · 轻量定时栏目巡检（DB 周期防重入 + 可选 Redis 分布式锁）。"""
+    raw_hours = os.environ.get('DISCOVERY_SCHEDULE_INTERVAL_HOURS', '24')
+    try:
+        eff_hours = float(interval_hours if interval_hours is not None else raw_hours)
+    except (TypeError, ValueError):
+        eff_hours = 24.0
+    eff_hours = max(0.05, eff_hours)
+    interval_delta = timedelta(hours=eff_hours)
+
+    with session_factory() as session:
+        now = _utc_now()
+        running_row = (
+            session.query(PolicyDiscoveryRun)
+            .filter(
+                PolicyDiscoveryRun.run_type == 'scheduled_patrol',
+                PolicyDiscoveryRun.status == 'running',
+                PolicyDiscoveryRun.started_at >= (now - timedelta(hours=2)),
+            )
+            .order_by(PolicyDiscoveryRun.id.desc())
+            .first()
+        )
+        if running_row is not None:
+            return {'skipped': True, 'reason': 'already_running', 'run_id': running_row.run_id}
+
+        latest_row = (
+            session.query(PolicyDiscoveryRun)
+            .filter(PolicyDiscoveryRun.run_type == 'scheduled_patrol')
+            .order_by(PolicyDiscoveryRun.id.desc())
+            .first()
+        )
+        if latest_row is not None and latest_row.started_at is not None:
+            if (now - latest_row.started_at) < interval_delta:
+                return {'skipped': True, 'reason': 'within_interval', 'run_id': latest_row.run_id}
+
+        if not _acquire_scheduler_redis_lock(max(60, int(eff_hours * 1800))):
+            return {'skipped': True, 'reason': 'redis_locked'}
+
+        res = run_channel_patrol(
+            session,
+            limit_per_channel=limit_per_channel,
+            actor={'sub': 'scheduler', 'role': 'admin'},
+            resolver=resolver,
+            http_client_factory=http_client_factory,
+            run_type='scheduled_patrol',
+        )
+        session.commit()
+        flush_pending_cache_deletes(session)
+        return {'skipped': False, 'run': res['run']}

@@ -263,6 +263,7 @@ def create_policies_router(session_factory) -> APIRouter:
                         actor=actor,
                     )
                     session.commit()
+                    disc_svc.flush_pending_cache_deletes(session)
                     return result
                 except EnterpriseServiceError as exc:
                     session.rollback()
@@ -298,6 +299,7 @@ def create_policies_router(session_factory) -> APIRouter:
                     actor=actor,
                 )
                 session.commit()
+                disc_svc.flush_pending_cache_deletes(session)
                 return result
             except EnterpriseServiceError as exc:
                 session.rollback()

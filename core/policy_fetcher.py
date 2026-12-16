@@ -192,7 +192,7 @@ def detect_anti_bot_or_empty(
 
     if norm_ext in ('.html', '.htm'):
         raw_head = _decode_bytes_bj27(raw_bytes[:16384]) if raw_bytes else ''
-        if _ANTI_BOT_RE.search(clean_txt) or _ANTI_BOT_RE.search(raw_head):
+        if len(clean_txt) < 300 and (_ANTI_BOT_RE.search(clean_txt) or _ANTI_BOT_RE.search(raw_head)):
             return 'anti_bot', '页面命中验证码/WAF/反爬拦截特征'
         if len(clean_txt) < 120:
             if _JS_REDIRECT_RE.search(raw_head):
@@ -295,10 +295,10 @@ def fetch_and_extract_policy(
     )
     if not fetched['ok']:
         st = fetched['status']
-        if st in ('fake_ip', 'ssrf_blocked', 'anti_bot', 'unreachable'):
+        if st in ('fake_ip', 'ssrf_blocked', 'anti_bot', 'unreachable', 'unsupported_mime'):
             v_status = st
         else:
-            v_status = 'parse_failed' if st == 'empty_body' else 'unreachable'
+            v_status = 'parse_failed' if st in ('empty_body', 'too_large') else 'unreachable'
         return {
             'ok': False,
             'verification_status': v_status,
@@ -366,6 +366,7 @@ def fetch_and_extract_policy(
         default_region_name=default_region_name,
         default_policy_type=default_policy_type,
     )
+    clean_preview = re.sub(r'\n{3,}', '\n\n', (extracted or '')).strip()[:1500]
     return {
         'ok': True,
         'verification_status': 'verified',
@@ -376,7 +377,7 @@ def fetch_and_extract_policy(
         'raw_ext': ext,
         'raw_bytes': raw_bytes,
         'extracted_text': extracted,
-        'extracted_preview': extracted[:500],
+        'extracted_preview': clean_preview,
         'file_sha256': file_sha,
         'text_sha256': text_sha,
         'metadata': meta,

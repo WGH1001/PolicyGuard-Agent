@@ -9,6 +9,8 @@ from starlette.concurrency import run_in_threadpool
 
 from backend import auth as auth_mod
 from backend.schemas import (
+    DiscoveryAiSearchIn,
+    DiscoveryAiSearchOut,
     DiscoveryBatchImportIn,
     DiscoveryBatchImportOut,
     DiscoveryCandidateListOut,
@@ -24,6 +26,7 @@ from backend.schemas import (
     PolicySourceListOut,
 )
 from backend.services import policy_discovery as disc_svc
+from backend.services import policy_discovery_agent as agent_svc
 from backend.services import source as src_svc
 from backend.services.enterprise import EnterpriseServiceError
 
@@ -160,6 +163,45 @@ def create_sources_router(session_factory) -> APIRouter:
                         actor=actor,
                     )
                     session.commit()
+                    disc_svc.flush_pending_cache_deletes(session)
+                    return result
+                except EnterpriseServiceError as exc:
+                    session.rollback()
+                    raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+        return await run_in_threadpool(_run)
+
+    @router.post('/discovery/ai-search', response_model=DiscoveryAiSearchOut)
+    async def run_ai_discovery_search(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+        try:
+            body = DiscoveryAiSearchIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', 'AI 政策发现请求参数不合法') from exc
+
+        def _run() -> dict:
+            with session_factory() as session:
+                try:
+                    result = agent_svc.run_ai_policy_discovery(
+                        session,
+                        query=body.query,
+                        region_codes=body.region_codes,
+                        max_candidates=body.max_candidates,
+                        actor=actor,
+                    )
+                    session.commit()
+                    disc_svc.flush_pending_cache_deletes(session)
                     return result
                 except EnterpriseServiceError as exc:
                     session.rollback()
@@ -231,6 +273,7 @@ def create_sources_router(session_factory) -> APIRouter:
                     actor=actor,
                 )
                 session.commit()
+                disc_svc.flush_pending_cache_deletes(session)
                 return result
             except EnterpriseServiceError as exc:
                 session.rollback()
@@ -267,6 +310,7 @@ def create_sources_router(session_factory) -> APIRouter:
                     actor=actor,
                 )
                 session.commit()
+                disc_svc.flush_pending_cache_deletes(session)
                 return result
             except EnterpriseServiceError as exc:
                 session.rollback()

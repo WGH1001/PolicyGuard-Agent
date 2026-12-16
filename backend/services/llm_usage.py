@@ -16,11 +16,14 @@ from core.llm_gateway import _resolve_model_pricing
 
 _logger = logging.getLogger(__name__)
 
-VALID_USAGE_MODULES = frozenset({'interpretation', 'qa', 'enterprise_intake', 'other'})
+VALID_USAGE_MODULES = frozenset({
+    'interpretation', 'qa', 'enterprise_intake', 'policy_discovery', 'other',
+})
 USAGE_MODULE_LABELS: dict[str, str] = {
     'interpretation': '五段式政策解读',
     'qa': '可溯源政策问答',
     'enterprise_intake': '企业智能建档',
+    'policy_discovery': 'AI 政策发现',
     'other': '其他模块',
 }
 USAGE_PRICING_DISCLAIMER = (

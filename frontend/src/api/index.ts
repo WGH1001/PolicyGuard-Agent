@@ -19,6 +19,8 @@ import type {
   DictionaryItem,
   DictionarySummary,
   DictionaryUpdatePayload,
+  DiscoveryAiSearchPayload,
+  DiscoveryAiSearchResponse,
   DiscoveryBatchImportItemPayload,
   DiscoveryBatchImportResponse,
   DiscoveryCandidateItem,
@@ -616,7 +618,7 @@ export const sourceApi = {
     channel_ids?: string[]
     limit_per_channel?: number
   }): Promise<DiscoveryPatrolResponse> {
-    return post<DiscoveryPatrolResponse>('/sources/discovery/patrol', payload || {}, { timeout: 60000 })
+    return post<DiscoveryPatrolResponse>('/sources/discovery/patrol', payload || {}, { timeout: 150000 })
   },
   discoveryRuns(limit = 20): Promise<DiscoveryRunListResponse> {
     return get<DiscoveryRunListResponse>('/sources/discovery/runs', { params: { limit } })
@@ -634,6 +636,9 @@ export const sourceApi = {
   },
   batchImportCandidates(items: DiscoveryBatchImportItemPayload[]): Promise<DiscoveryBatchImportResponse> {
     return post<DiscoveryBatchImportResponse>('/sources/discovery/candidates/batch-import', { items }, { timeout: 60000 })
+  },
+  aiSearch(payload: DiscoveryAiSearchPayload): Promise<DiscoveryAiSearchResponse> {
+    return post<DiscoveryAiSearchResponse>('/sources/discovery/ai-search', payload, { timeout: 150000 })
   },
   ignoreCandidate(candidateId: string, status: 'ignored' | 'rejected' = 'ignored'): Promise<DiscoveryCandidateItem> {
     return post<DiscoveryCandidateItem>(

@@ -158,3 +158,24 @@ def test_live_docs_have_no_209_or_vpn_and_scripts_hygiene():
         txt = p.read_text(encoding='utf-8')
         assert '209' not in txt, f'{rel} still contains 209'
         assert 'vpn' not in txt.lower(), f'{rel} still contains VPN'
+
+
+def test_discovery_env_templates_and_compose_passthrough():
+    required_vars = (
+        'DISCOVERY_SEARCH_ENDPOINT',
+        'DISCOVERY_SCHEDULE_ENABLED',
+        'DISCOVERY_SCHEDULE_INTERVAL_HOURS',
+    )
+    for rel in ('.env.example', 'deploy/.env.prod.example', 'docker-compose.yml', 'docker-compose.prod.yml'):
+        p = ROOT / rel
+        if not p.is_file():
+            continue
+        txt = p.read_text(encoding='utf-8')
+        for var in required_vars:
+            assert var in txt, f'{rel} 缺少环境变量透传或定义：{var}'
+        if rel in ('.env.example', 'deploy/.env.prod.example'):
+            assert 'DISCOVERY_SCHEDULE_ENABLED=0' in txt, f'{rel} 默认须设 DISCOVERY_SCHEDULE_ENABLED=0'
+            assert 'DISCOVERY_SCHEDULE_INTERVAL_HOURS=24' in txt, f'{rel} 默认须设 DISCOVERY_SCHEDULE_INTERVAL_HOURS=24'
+        if rel in ('docker-compose.yml', 'docker-compose.prod.yml'):
+            assert 'DISCOVERY_SCHEDULE_ENABLED:-0' in txt, f'{rel} 默认须锁 0'
+            assert 'DISCOVERY_SCHEDULE_INTERVAL_HOURS:-24' in txt, f'{rel} 默认须设 24'

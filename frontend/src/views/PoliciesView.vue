@@ -268,7 +268,7 @@ async function handleFetchUrlPreview(): Promise<void> {
       return
     }
     if (res.dup_status !== 'new') {
-      fetchStatusHint.value = `查重提示：该 URL 或原文与库内政策（${res.duplicate_policy_id || '已有记录'}）重复，禁止重复入库`
+      fetchStatusHint.value = '该网址或正文与政策库已有记录重复，禁止重复入库'
       ElMessage.warning(fetchStatusHint.value)
       return
     }

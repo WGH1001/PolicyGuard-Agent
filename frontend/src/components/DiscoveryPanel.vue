@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { policyLibraryApi, sourceApi } from '@/api'
 import type {
+  DiscoveryAiSearchPlan,
   DiscoveryCandidateItem,
   DiscoveryCandidateListResponse,
   DiscoveryChannelItem,
@@ -17,6 +18,7 @@ const authStore = useAuthStore()
 
 const loadingChannels = ref(false)
 const patrolling = ref(false)
+const aiSearching = ref(false)
 const loadingCandidates = ref(false)
 const batchImporting = ref(false)
 
@@ -24,6 +26,13 @@ const channels = ref<DiscoveryChannelItem[]>([])
 const runs = ref<DiscoveryRunItem[]>([])
 const candData = ref<DiscoveryCandidateListResponse | null>(null)
 const facets = ref<PolicyFacetsResponse | null>(null)
+
+const aiQuery = ref('')
+const aiRegions = ref<string[]>([])
+const aiMaxCandidates = ref<number>(5)
+const latestAiPlan = ref<DiscoveryAiSearchPlan | null>(null)
+const latestAiNotice = ref('')
+const batchErrorSummary = ref('')
 
 const selectedChannelIds = ref<string[]>([])
 const regionTab = ref<string>('')
@@ -41,17 +50,18 @@ const previewCandidate = ref<DiscoveryCandidateItem | null>(null)
 
 const VERIFY_LABELS: Record<string, { label: string; type: 'success' | 'warning' | 'danger' | 'info' }> = {
   verified: { label: '验活通过', type: 'success' },
-  anti_bot: { label: '反爬/限流', type: 'warning' },
-  fake_ip: { label: 'Fake-IP拦截', type: 'warning' },
-  ssrf_blocked: { label: 'SSRF拦截', type: 'danger' },
+  anti_bot: { label: '访问受限', type: 'warning' },
+  fake_ip: { label: '内网地址拦截', type: 'warning' },
+  ssrf_blocked: { label: '非官方地址拦截', type: 'danger' },
+  unsupported_mime: { label: '非文档类型拦截', type: 'warning' },
   unreachable: { label: '源站不可达', type: 'danger' },
   parse_failed: { label: '解析/扫描件拒收', type: 'danger' },
 }
 
 const DUP_LABELS: Record<string, { label: string; type: 'success' | 'warning' | 'info' }> = {
   new: { label: '全新政策', type: 'success' },
-  duplicate_url: { label: 'URL重复', type: 'info' },
-  duplicate_sha256: { label: 'SHA256重复', type: 'warning' },
+  duplicate_url: { label: '网址重复', type: 'info' },
+  duplicate_sha256: { label: '正文内容重复', type: 'warning' },
 }
 
 const STATUS_LABELS: Record<string, { label: string; type: 'primary' | 'success' | 'info' | 'danger' }> = {
@@ -61,10 +71,38 @@ const STATUS_LABELS: Record<string, { label: string; type: 'primary' | 'success'
   rejected: { label: '已拦截', type: 'danger' },
 }
 
+const RUN_STATUS_LABELS: Record<string, string> = {
+  running: '执行中',
+  completed: '已完成',
+  partial_failed: '部分告警',
+  failed: '抓取失败',
+}
+
+const CHANNEL_CHECK_LABELS: Record<string, string> = {
+  ok: '正常',
+  anti_bot: '访问受限',
+  http_error: '访问异常',
+  unreachable: '不可达',
+  fake_ip: '地址异常',
+  ssrf_blocked: '地址受限',
+}
+
+const REGION_NAME_MAP: Record<string, string> = {
+  '000000': '全国',
+  '110000': '北京市',
+  '210000': '辽宁省',
+  '210100': '沈阳市',
+}
+
 const MODE_LABELS: Record<string, string> = {
   channel_patrol: '栏目巡检',
-  url_import: 'URL直抓',
-  ai_discovery: 'AI发现',
+  url_import: '网址直抓',
+  ai_discovery: 'AI 政策发现',
+}
+
+function formatRunTime(iso?: string | null): string {
+  if (!iso) return '刚刚'
+  return iso.replace('T', ' ').slice(0, 19)
 }
 
 const filteredChannels = computed(() => {
@@ -161,7 +199,7 @@ async function handleRunPatrol(onlySelected: boolean): Promise<void> {
     })
     const r = res.run
     ElMessage.success(
-      `巡检完成（${r.run_id}）：新候选 ${r.new_candidates_count} 条，重复 ${r.duplicate_count} 条，告警 ${r.error_count} 条`,
+      `巡检完成：新候选 ${r.new_candidates_count} 条，重复 ${r.duplicate_count} 条，告警 ${r.error_count} 条`,
     )
     await fetchChannelsAndRuns()
     await fetchCandidates(true)
@@ -169,6 +207,37 @@ async function handleRunPatrol(onlySelected: boolean): Promise<void> {
     ElMessage.error(extractError(err, '执行官方栏目巡检失败'))
   } finally {
     patrolling.value = false
+  }
+}
+
+async function handleAiSearch(): Promise<void> {
+  const q = aiQuery.value.trim()
+  if (q.length < 2) {
+    ElMessage.warning('请输入至少 2 个字的政策检索需求')
+    return
+  }
+  if (!authStore.isAdmin || aiSearching.value) return
+  aiSearching.value = true
+  latestAiNotice.value = ''
+  try {
+    const res = await sourceApi.aiSearch({
+      query: q,
+      region_codes: aiRegions.value.length > 0 ? aiRegions.value : undefined,
+      max_candidates: aiMaxCandidates.value,
+    })
+    latestAiPlan.value = res.plan
+    const r = res.run
+    const msg = `AI 发现完成：新增待确认 ${r.new_candidates_count} 条，重复跳过 ${r.duplicate_count} 条，异常 ${r.error_count} 条`
+    latestAiNotice.value = res.truncated ? `${msg}（已达安全预算上限自动截断）` : msg
+    ElMessage.success(latestAiNotice.value)
+    modeFilter.value = 'ai_discovery'
+    statusFilter.value = 'pending'
+    await fetchChannelsAndRuns()
+    await fetchCandidates(true)
+  } catch (err) {
+    ElMessage.error(extractError(err, 'AI 政策发现执行失败'))
+  } finally {
+    aiSearching.value = false
   }
 }
 
@@ -187,6 +256,7 @@ async function handleBatchImport(): Promise<void> {
     return
   }
   batchImporting.value = true
+  batchErrorSummary.value = ''
   try {
     const res = await sourceApi.batchImportCandidates(
       eligible.map((row) => ({
@@ -201,9 +271,17 @@ async function handleBatchImport(): Promise<void> {
         deadline: row.deadline,
       })),
     )
-    ElMessage.success(
-      `批量入库完成：成功 ${res.imported_count} 条，重复跳过 ${res.duplicate_count} 条，失败 ${res.error_count} 条`,
-    )
+    if (res.error_count > 0) {
+      const reasons = (res.errors || []).map((e) => e.message).filter(Boolean).slice(0, 3).join('；')
+      batchErrorSummary.value = `部分入库失败（${res.error_count} 条）：${reasons || '请核对必填字段'}`
+      ElMessage.warning(
+        `批量入库完成：成功 ${res.imported_count} 条，重复 ${res.duplicate_count} 条，失败 ${res.error_count} 条`,
+      )
+    } else {
+      ElMessage.success(
+        `批量入库完成：成功 ${res.imported_count} 条，重复跳过 ${res.duplicate_count} 条`,
+      )
+    }
     await fetchCandidates()
   } catch (err) {
     ElMessage.error(extractError(err, '批量入库失败'))
@@ -243,8 +321,56 @@ onMounted(() => {
     <section class="disc-card">
       <div class="card-hd">
         <div>
+          <h4>AI 智能政策发现</h4>
+          <p>输入自然语言需求，系统自动拆解检索维度并在官方政务网站内实抓验真与查重，绝不采信未验真链接。</p>
+        </div>
+      </div>
+      <div class="ai-search-row">
+        <el-input
+          v-model="aiQuery"
+          placeholder="例如：北京市软件信息与网络安全企业研发补贴及高企认定最新通知"
+          clearable
+          style="flex: 1; min-width: 260px"
+          @keyup.enter="handleAiSearch"
+        />
+        <el-select
+          v-model="aiRegions"
+          multiple
+          collapse-tags
+          clearable
+          placeholder="限定地区（可选）"
+          style="width: 180px"
+        >
+          <el-option label="全国" value="000000" />
+          <el-option label="北京市" value="110000" />
+          <el-option label="辽宁省" value="210000" />
+          <el-option label="沈阳市" value="210100" />
+        </el-select>
+        <el-select v-model="aiMaxCandidates" style="width: 110px">
+          <el-option label="最多 3 条" :value="3" />
+          <el-option label="最多 5 条" :value="5" />
+          <el-option label="最多 8 条" :value="8" />
+          <el-option label="最多 10 条" :value="10" />
+        </el-select>
+        <el-button type="primary" :loading="aiSearching" @click="handleAiSearch">
+          AI 发现政策
+        </el-button>
+      </div>
+      <div v-if="latestAiPlan" class="run-banner">
+        <span>
+          检索维度：地区
+          <strong>{{ latestAiPlan.region_codes.map((c) => REGION_NAME_MAP[c] || c).join('、') }}</strong>
+          · 关键词「{{ latestAiPlan.keywords.join('、') }}」
+        </span>
+        <span v-if="latestAiNotice" class="ai-notice">{{ latestAiNotice }}</span>
+      </div>
+    </section>
+
+    <section class="disc-card">
+      <div class="card-hd">
+        <div>
           <h4>重点地区官方栏目巡检（国家级 / 北京 / 辽宁 / 沈阳 · {{ channels.length }} 个白名单栏目）</h4>
-          <p>严格限定 *.gov.cn 域名，trust_env=False 逐跳校验重定向与 Fake-IP，先验活抽正文并查重后再人工勾选入库。</p>
+          <p>严格限定官方政务网站，逐跳核验访问安全性并先完成正文抽取与查重，确认后再人工勾选入库。</p>
         </div>
         <div class="hd-actions">
           <el-button
@@ -291,7 +417,9 @@ onMounted(() => {
           </div>
           <div class="ch-meta">
             <span>{{ ch.default_policy_type }}</span>
-            <span v-if="ch.last_check_status" class="ch-status">上次：{{ ch.last_check_status }}</span>
+            <span v-if="ch.last_check_status" class="ch-status">
+              上次：{{ CHANNEL_CHECK_LABELS[ch.last_check_status] || '已检查' }}
+            </span>
             <a
               v-if="safeExternalUrl(ch.list_url)"
               :href="safeExternalUrl(ch.list_url)!"
@@ -308,12 +436,12 @@ onMounted(() => {
 
       <div v-if="latestRun" class="run-banner">
         <span>
-          最近批次：<strong>{{ latestRun.run_id }}</strong>（{{ latestRun.status }}）
+          最近巡检批次：{{ formatRunTime(latestRun.started_at) }}（{{ RUN_STATUS_LABELS[latestRun.status] || '已结束' }}）
           · 抓取 {{ latestRun.fetched_count }} 篇 · 新候选 <strong>{{ latestRun.new_candidates_count }}</strong> 条
           · 重复 {{ latestRun.duplicate_count }} 条 · 告警 {{ latestRun.error_count }} 条
         </span>
         <span v-if="latestRun.alerts.length > 0" class="alert-hint">
-          首条告警：{{ latestRun.alerts[0]?.error || latestRun.alerts[0]?.status }}
+          首条告警：{{ latestRun.alerts[0]?.error || VERIFY_LABELS[latestRun.alerts[0]?.status || '']?.label || '抓取受限' }}
         </span>
       </div>
     </section>
@@ -337,6 +465,15 @@ onMounted(() => {
         </div>
       </div>
 
+      <el-alert
+        v-if="batchErrorSummary"
+        type="warning"
+        :title="batchErrorSummary"
+        show-icon
+        closable
+        @close="batchErrorSummary = ''"
+      />
+
       <div class="cand-filters">
         <el-select v-model="statusFilter" size="small" clearable placeholder="处理状态" style="width: 120px" @change="fetchCandidates(true)">
           <el-option label="待确认" value="pending" />
@@ -350,21 +487,23 @@ onMounted(() => {
           <el-option label="辽宁省" value="210000" />
           <el-option label="沈阳市" value="210100" />
         </el-select>
-        <el-select v-model="modeFilter" size="small" clearable placeholder="来源模式" style="width: 120px" @change="fetchCandidates(true)">
+        <el-select v-model="modeFilter" size="small" clearable placeholder="来源模式" style="width: 130px" @change="fetchCandidates(true)">
           <el-option label="栏目巡检" value="channel_patrol" />
-          <el-option label="URL直抓" value="url_import" />
+          <el-option label="网址直抓" value="url_import" />
+          <el-option label="AI 政策发现" value="ai_discovery" />
         </el-select>
-        <el-select v-model="verifyFilter" size="small" clearable placeholder="验活状态" style="width: 130px" @change="fetchCandidates(true)">
+        <el-select v-model="verifyFilter" size="small" clearable placeholder="验活状态" style="width: 140px" @change="fetchCandidates(true)">
           <el-option label="验活通过" value="verified" />
-          <el-option label="反爬/限流" value="anti_bot" />
+          <el-option label="访问受限" value="anti_bot" />
           <el-option label="解析/扫描件拒收" value="parse_failed" />
-          <el-option label="Fake-IP拦截" value="fake_ip" />
-          <el-option label="SSRF拦截" value="ssrf_blocked" />
+          <el-option label="内网地址拦截" value="fake_ip" />
+          <el-option label="非官方地址拦截" value="ssrf_blocked" />
+          <el-option label="非文档类型拦截" value="unsupported_mime" />
         </el-select>
-        <el-select v-model="dupFilter" size="small" clearable placeholder="查重状态" style="width: 120px" @change="fetchCandidates(true)">
+        <el-select v-model="dupFilter" size="small" clearable placeholder="查重状态" style="width: 130px" @change="fetchCandidates(true)">
           <el-option label="全新政策" value="new" />
-          <el-option label="URL重复" value="duplicate_url" />
-          <el-option label="SHA256重复" value="duplicate_sha256" />
+          <el-option label="网址重复" value="duplicate_url" />
+          <el-option label="正文内容重复" value="duplicate_sha256" />
         </el-select>
         <el-button size="small" @click="fetchCandidates()">刷新</el-button>
       </div>
@@ -518,11 +657,17 @@ onMounted(() => {
 
 .hd-actions,
 .region-pills,
-.cand-filters {
+.cand-filters,
+.ai-search-row {
   display: flex;
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.ai-notice {
+  color: var(--blue);
+  font-weight: 600;
 }
 
 .channel-grid {

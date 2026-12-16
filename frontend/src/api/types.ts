@@ -1639,3 +1639,25 @@ export interface PolicyImportUrlPayload {
   deadline?: string | null
   status?: string
 }
+
+export interface DiscoveryAiSearchPayload {
+  query: string
+  region_codes?: string[]
+  max_candidates?: number
+}
+
+export interface DiscoveryAiSearchPlan {
+  region_codes: string[]
+  keywords: string[]
+  policy_types: string[]
+  search_queries: string[]
+  used_tools: string[]
+}
+
+export interface DiscoveryAiSearchResponse {
+  run: DiscoveryRunItem
+  plan: DiscoveryAiSearchPlan
+  candidates: DiscoveryCandidateItem[]
+  truncated: boolean
+  skipped_llm_extract: boolean
+}

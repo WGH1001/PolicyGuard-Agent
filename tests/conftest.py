@@ -18,9 +18,10 @@ os.environ.setdefault('MODEL_ENV', 'prod')
 os.environ.setdefault('POLICYGUARD_ADMIN_PASSWORD', 'AdminPass123!')
 os.environ.setdefault('POLICYGUARD_REVIEWER_PASSWORD', 'ReviewPass123!')
 os.environ.setdefault('POLICYGUARD_READER_PASSWORD', 'ReaderPass123!')
-# C8.5a 测试环境隔离：强制关闭环境级验证码/协议要求（覆盖 compose 默认 1），专项用例通过 monkeypatch 强验
+# C8.5a / C9.6b 测试环境隔离：强制关闭环境级验证码/协议要求及后台定时巡检
 os.environ['LOGIN_CAPTCHA_REQUIRED'] = '0'
 os.environ['LOGIN_AGREEMENT_REQUIRED'] = '0'
+os.environ['DISCOVERY_SCHEDULE_ENABLED'] = '0'
 os.environ.pop('REDIS_URL', None)
 
 

@@ -1573,3 +1573,25 @@ class PolicyImportUrlIn(BaseModel):
     effective_to: Optional[str] = None
     deadline: Optional[str] = None
     status: str = 'active'
+
+
+class DiscoveryAiSearchIn(BaseModel):
+    query: str = Field(min_length=2, max_length=300)
+    region_codes: Optional[list[str]] = None
+    max_candidates: int = Field(default=5, ge=1, le=10)
+
+
+class DiscoveryAiSearchPlanOut(BaseModel):
+    region_codes: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    policy_types: list[str] = Field(default_factory=list)
+    search_queries: list[str] = Field(default_factory=list)
+    used_tools: list[str] = Field(default_factory=list)
+
+
+class DiscoveryAiSearchOut(BaseModel):
+    run: DiscoveryRunOut
+    plan: DiscoveryAiSearchPlanOut
+    candidates: list[DiscoveryCandidateOut] = Field(default_factory=list)
+    truncated: bool = False
+    skipped_llm_extract: bool = False

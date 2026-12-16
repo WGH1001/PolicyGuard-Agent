@@ -1,0 +1,918 @@
+# -*- coding: utf-8 -*-
+"""C9.6b · AI 政策发现 Agent 编排引擎（规划 + 三路收集 + 硬验真 + 先查重后抽取）。
+
+硬约束：
+1. Step 1 与 Step 4 统一通过 core/llm_gateway.get_llm_client() 传 reasoning_effort='low' 调用，
+   并传入登录管理员 actor.tenant_id / actor.uid 记入 module='policy_discovery' 用量账单；
+2. 绝不采信模型编造 URL，所有 URL 必须经严格 *.gov.cn 后缀校验 + safe_fetch_url 真实抓取非空正文；
+3. DISCOVERY_SEARCH_ENDPOINT 仅从环境变量读取（严禁前端覆盖），不对其自身调用 check_host_dns()，
+   对其返回每条 URL 强制严格 *.gov.cn 校验（拒绝 .edu.cn / .org.cn / 商业域名）；
+4. Step 3 硬验真后立即查重，仅 dup_status == 'new' 全新条目进入 Step 4，否则跳过 Step 4；
+5. 硬上限：max_candidates 默认 5（上限 10）、最多扫描 6 个启用栏目、总预算 50s（超时截断入 alerts）。
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import os
+import re
+import time
+from typing import Any, Callable, Optional
+from urllib.parse import quote_plus, urlparse
+from uuid import uuid4
+
+import httpx
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from backend.models import (
+    AuditLog,
+    Policy,
+    PolicyDiscoveryCandidate,
+    PolicyDiscoveryRun,
+    PolicyFile,
+    Region,
+)
+from backend.services.dictionary import ALLOWED_POLICY_TYPES
+from backend.services.enterprise import EnterpriseServiceError
+from backend.services.llm_usage import attach_llm_usage_hook, record_usage_fallback
+from backend.services.policy_discovery import (
+    _check_duplicate,
+    _notify_admins_new_candidates,
+    _save_temp_file,
+    _serialize_candidate,
+    _serialize_run,
+    _utc_now,
+    cleanup_stale_discovery_cache,
+    load_discovery_channels,
+    sync_discovery_channel_sources,
+)
+from core.llm_gateway import get_llm_client
+from core.policy_fetcher import extract_channel_links, fetch_and_extract_policy
+from core.privacy_sanitizer import sanitize_chat_messages, sanitize_text
+from core.source_guard import (
+    SourceGuardError,
+    check_host_dns,
+    safe_fetch_url,
+    validate_source_url,
+)
+
+ALLOWED_DISCOVERY_REGIONS = ('000000', '110000', '210000', '210100')
+_REGION_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ('北京', '110000'),
+    ('中关村', '110000'),
+    ('京津冀', '110000'),
+    ('沈阳', '210100'),
+    ('辽宁', '210000'),
+    ('国家', '000000'),
+    ('全国', '000000'),
+    ('工信部', '000000'),
+    ('科技部', '000000'),
+)
+_ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+_JSON_FENCE_RE = re.compile(r'```(?:json)?\s*([\s\S]*?)```', re.IGNORECASE)
+
+_DEFAULT_MAX_CANDIDATES = 5
+_HARD_MAX_CANDIDATES = 10
+_HARD_MAX_CHANNELS = 6
+_DEFAULT_BUDGET_SECONDS = 50.0
+_PROXY_MAX_BYTES = 2 * 1024 * 1024
+_PROXY_TIMEOUT_SECONDS = 10.0
+
+
+def validate_strict_gov_url(url: str) -> str:
+    """严格 *.gov.cn 官方政务域名白名单校验（拒绝 .edu.cn / .org.cn / 商业站点）。"""
+    safe_url = validate_source_url(url)
+    host = (urlparse(safe_url).hostname or '').strip().lower()
+    if not (host == 'gov.cn' or host.endswith('.gov.cn')):
+        raise SourceGuardError(
+            422,
+            'non_gov_domain_rejected',
+            f'AI 政策发现仅允许 *.gov.cn 官方政务域名：{host}',
+        )
+    return safe_url
+
+
+def _resolve_llm_client(llm_client: Any = None) -> tuple[Any, Optional[str]]:
+    if llm_client is not None:
+        return llm_client, 'mock_client'
+    try:
+        client = get_llm_client()
+        models_dict = getattr(client, 'models', None)
+        model_name = (
+            str(models_dict.get('flash') or models_dict.get('flagship') or '')
+            if isinstance(models_dict, dict)
+            else None
+        )
+        return client, model_name
+    except RuntimeError as exc:
+        msg = str(exc)
+        if 'STRICT_INNER_MODEL_ONLY' in msg:
+            raise EnterpriseServiceError(503, 'strict_inner_policy_blocked', msg) from exc
+        raise EnterpriseServiceError(
+            503,
+            'llm_not_configured',
+            '内网模型服务未配置（缺少 PRIVATE_API_KEY），无法启用 AI 政策发现。',
+        ) from exc
+    except ValueError as exc:
+        raise EnterpriseServiceError(503, 'llm_not_configured', str(exc)) from exc
+
+
+def _extract_json_dict(raw_text: str) -> dict[str, Any]:
+    text = (raw_text or '').strip()
+    if not text:
+        return {}
+    fence = _JSON_FENCE_RE.search(text)
+    if fence:
+        text = fence.group(1).strip()
+    start = text.find('{')
+    end = text.rfind('}')
+    if start == -1 or end == -1 or end <= start:
+        return {}
+    try:
+        parsed = json.loads(text[start:end + 1])
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _call_llm_json(
+    client: Any,
+    session: Session,
+    *,
+    messages: list[dict[str, str]],
+    actor: Optional[dict[str, Any]],
+    run_id: str,
+    model_name: Optional[str],
+    model_tier: str = 'flash',
+) -> dict[str, Any]:
+    sanitized_messages, _ = sanitize_chat_messages(messages)
+    tenant_id = (actor or {}).get('tenant_id')
+    user_id = (actor or {}).get('uid')
+    hook_attached = False
+    if tenant_id is not None:
+        hook_attached = attach_llm_usage_hook(
+            client,
+            session,
+            tenant_id=int(tenant_id),
+            user_id=user_id,
+            module='policy_discovery',
+            target_id=run_id,
+        )
+
+    try:
+        llm_resp = client.chat(
+            sanitized_messages,
+            model_tier=model_tier,
+            reasoning_effort='low',
+            temperature=0.1,
+        )
+    except Exception as exc:
+        raise EnterpriseServiceError(502, 'llm_call_failed', f'模型调用失败：{type(exc).__name__}') from exc
+    finally:
+        if hook_attached and callable(getattr(client, 'set_usage_hook', None)):
+            try:
+                client.set_usage_hook(None)
+            except Exception:
+                pass
+
+    if not hook_attached and tenant_id is not None:
+        record_usage_fallback(
+            session,
+            llm_resp,
+            tenant_id=int(tenant_id),
+            user_id=user_id,
+            module='policy_discovery',
+            target_id=run_id,
+            model_name=model_name,
+            call_type='chat',
+        )
+
+    raw_content = getattr(llm_resp, 'content', None)
+    if raw_content is None:
+        if isinstance(llm_resp, dict):
+            raw_content = llm_resp.get('content', '')
+        elif isinstance(llm_resp, str):
+            raw_content = llm_resp
+        else:
+            raw_content = ''
+    return _extract_json_dict(str(raw_content or ''))
+
+
+def _normalize_plan(
+    raw_plan: dict[str, Any],
+    clean_query: str,
+    requested_regions: Optional[list[str]],
+) -> dict[str, Any]:
+    allowed_set = set(ALLOWED_DISCOVERY_REGIONS)
+    req_regions = [str(r).strip() for r in (requested_regions or []) if str(r).strip() in allowed_set]
+    plan_regions = [
+        str(r).strip()
+        for r in (raw_plan.get('region_codes') or [])
+        if str(r).strip() in allowed_set
+    ]
+    if req_regions:
+        regions = req_regions
+    elif plan_regions:
+        regions = list(dict.fromkeys(plan_regions))
+    else:
+        inferred = [code for kw, code in _REGION_KEYWORDS if kw in clean_query]
+        regions = list(dict.fromkeys(inferred)) if inferred else ['000000', '110000']
+
+    raw_kws = raw_plan.get('keywords') or []
+    keywords: list[str] = []
+    if isinstance(raw_kws, list):
+        for kw in raw_kws:
+            s = str(kw or '').strip()
+            if len(s) >= 2 and s not in keywords:
+                keywords.append(s[:32])
+    if not keywords:
+        tokens = [t.strip() for t in re.split(r'[\s,，、;；]+', clean_query) if len(t.strip()) >= 2]
+        keywords = tokens[:6] or [clean_query[:24]]
+
+    raw_pts = raw_plan.get('policy_types') or []
+    policy_types: list[str] = []
+    if isinstance(raw_pts, list):
+        for pt in raw_pts:
+            s = str(pt or '').strip()
+            if s in ALLOWED_POLICY_TYPES and s not in policy_types:
+                policy_types.append(s)
+
+    raw_queries = raw_plan.get('search_queries') or []
+    search_queries: list[str] = []
+    if isinstance(raw_queries, list):
+        for sq in raw_queries:
+            s = str(sq or '').strip()
+            if len(s) >= 2 and s not in search_queries:
+                search_queries.append(s[:80])
+    if not search_queries:
+        search_queries = [clean_query[:80]]
+
+    return {
+        'region_codes': regions[:4],
+        'keywords': keywords[:8],
+        'policy_types': policy_types[:4],
+        'search_queries': search_queries[:3],
+    }
+
+
+def _match_score(text: str, keywords: list[str]) -> int:
+    if not text or not keywords:
+        return 0
+    low = text.lower()
+    return sum(1 for kw in keywords if kw.lower() in low)
+
+
+def run_site_search_tool(
+    channel: dict[str, Any],
+    search_query: str,
+    *,
+    resolver: Optional[Callable[[str], list[str]]] = None,
+    http_client_factory: Optional[Callable[..., Any]] = None,
+    timeout: float = _PROXY_TIMEOUT_SECONDS,
+) -> tuple[list[dict[str, str]], Optional[str]]:
+    """工具 B：解析 {query}（quote_plus 编码）官方站内搜索模板，兼容 HTML 与 JSON 返回。"""
+    tmpl = str(channel.get('site_search_url') or '').strip()
+    if not tmpl:
+        return [], None
+
+    encoded_q = quote_plus(search_query.strip())
+    if '{query}' in tmpl:
+        target_url = tmpl.replace('{query}', encoded_q)
+    else:
+        sep = '&' if '?' in tmpl else '?'
+        target_url = f'{tmpl}{sep}q={encoded_q}'
+
+    try:
+        validate_strict_gov_url(target_url)
+    except SourceGuardError as exc:
+        return [], exc.message
+
+    res = safe_fetch_url(
+        target_url,
+        timeout=timeout,
+        max_bytes=_PROXY_MAX_BYTES,
+        resolver=resolver,
+        http_client_factory=http_client_factory,
+    )
+    if not res['ok']:
+        return [], res['error']
+
+    raw_bytes: bytes = res['raw_bytes']
+    ct = str(res.get('content_type') or '').lower()
+    items: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    stripped = raw_bytes.lstrip()
+    if 'json' in ct or stripped.startswith((b'{', b'[')):
+        try:
+            payload = json.loads(raw_bytes.decode('utf-8', errors='replace'))
+            rows = []
+            if isinstance(payload, list):
+                rows = payload
+            elif isinstance(payload, dict):
+                for key in ('results', 'items', 'data', 'records', 'list'):
+                    val = payload.get(key)
+                    if isinstance(val, list):
+                        rows = val
+                        break
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                u = str(row.get('url') or row.get('link') or row.get('href') or '').strip()
+                t = str(row.get('title') or row.get('name') or '').strip()
+                if not u:
+                    continue
+                try:
+                    safe_u = validate_strict_gov_url(u)
+                except SourceGuardError:
+                    continue
+                if safe_u not in seen:
+                    seen.add(safe_u)
+                    items.append({'url': safe_u, 'anchor_text': t[:256]})
+            return items, None
+        except Exception:
+            pass
+
+    links = extract_channel_links(
+        raw_bytes,
+        res['final_url'],
+        link_pattern=channel.get('link_pattern'),
+        limit=15,
+    )
+    for lk in links:
+        try:
+            safe_u = validate_strict_gov_url(lk['url'])
+        except SourceGuardError:
+            continue
+        if safe_u not in seen:
+            seen.add(safe_u)
+            items.append({'url': safe_u, 'anchor_text': (lk.get('anchor_text') or '')[:256]})
+    return items, None
+
+
+def fetch_search_proxy_results(
+    search_query: str,
+    *,
+    limit: int = 10,
+    http_client_factory: Optional[Callable[..., Any]] = None,
+) -> tuple[list[dict[str, str]], Optional[str]]:
+    """工具 C：调用环境变量配置的 DISCOVERY_SEARCH_ENDPOINT（如内网 SearXNG），结果强验 *.gov.cn。"""
+    endpoint = (os.environ.get('DISCOVERY_SEARCH_ENDPOINT') or '').strip()
+    if not endpoint:
+        return [], None
+
+    parsed = urlparse(endpoint)
+    if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
+        return [], 'DISCOVERY_SEARCH_ENDPOINT 格式不合法'
+
+    q_str = search_query.strip()
+    if '{query}' in endpoint:
+        req_url = endpoint.replace('{query}', quote_plus(q_str))
+        params = None
+    else:
+        req_url = endpoint
+        params = {'q': q_str, 'format': 'json'}
+
+    client_factory = http_client_factory or httpx.Client
+    raw_bytes = b''
+    try:
+        with client_factory(
+            trust_env=False,
+            follow_redirects=False,
+            timeout=_PROXY_TIMEOUT_SECONDS,
+            headers={'Accept': 'application/json'},
+        ) as client:
+            stream_fn = getattr(client, 'stream', None)
+            if callable(stream_fn):
+                with stream_fn('GET', req_url, params=params) if params is not None else stream_fn('GET', req_url) as resp:
+                    code = int(getattr(resp, 'status_code', 0) or 0)
+                    if not (200 <= code < 300):
+                        return [], f'搜索扩展口返回 HTTP {code}'
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > _PROXY_MAX_BYTES:
+                            return [], '搜索扩展口返回体超过 2 MB 上限'
+                        chunks.append(chunk)
+                    raw_bytes = b''.join(chunks)
+            else:
+                try:
+                    resp = client.get(req_url, params=params) if params is not None else client.get(req_url)
+                except TypeError:
+                    full_u = f'{req_url}{"&" if "?" in req_url else "?"}q={quote_plus(q_str)}&format=json' if params else req_url
+                    resp = client.get(full_u)
+                code = int(getattr(resp, 'status_code', 0) or 0)
+                if not (200 <= code < 300):
+                    return [], f'搜索扩展口返回 HTTP {code}'
+                raw_bytes = bytes(getattr(resp, 'content', b'') or b'')
+                if len(raw_bytes) > _PROXY_MAX_BYTES:
+                    return [], '搜索扩展口返回体超过 2 MB 上限'
+    except Exception as exc:
+        return [], f'搜索扩展口请求失败：{type(exc).__name__}'
+
+    try:
+        data = json.loads(raw_bytes.decode('utf-8', errors='replace'))
+    except Exception:
+        return [], '搜索扩展口返回非合法 JSON'
+
+    rows = data.get('results') if isinstance(data, dict) else []
+    if not isinstance(rows, list):
+        return [], None
+
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        cand_url = str(row.get('url') or '').strip()
+        cand_title = str(row.get('title') or '').strip()
+        if not cand_url:
+            continue
+        try:
+            safe_url = validate_strict_gov_url(cand_url)
+        except SourceGuardError:
+            continue
+        if safe_url not in seen:
+            seen.add(safe_url)
+            out.append({'url': safe_url, 'anchor_text': cand_title[:256]})
+        if len(out) >= max(1, int(limit)):
+            break
+    return out, None
+
+
+def _build_skip_urls(session: Session) -> set[str]:
+    skip: set[str] = set()
+    for s_url, f_url in (
+        session.query(PolicyDiscoveryCandidate.source_url, PolicyDiscoveryCandidate.final_url)
+        .filter(
+            or_(
+                PolicyDiscoveryCandidate.status.in_(('pending', 'ignored', 'rejected')),
+                PolicyDiscoveryCandidate.verification_status.in_(
+                    ('anti_bot', 'ssrf_blocked', 'fake_ip', 'unsupported_mime')
+                ),
+            )
+        )
+        .all()
+    ):
+        if s_url and str(s_url).strip():
+            skip.add(str(s_url).strip())
+        if f_url and str(f_url).strip():
+            skip.add(str(f_url).strip())
+    for r in session.query(Policy.source_url).filter(Policy.source_url.is_not(None)).all():
+        if r[0] and str(r[0]).strip():
+            skip.add(str(r[0]).strip())
+    for r in session.query(PolicyFile.source_url).filter(PolicyFile.source_url.is_not(None)).all():
+        if r[0] and str(r[0]).strip():
+            skip.add(str(r[0]).strip())
+    return skip
+
+
+def run_ai_policy_discovery(
+    session: Session,
+    *,
+    query: str,
+    region_codes: Optional[list[str]] = None,
+    max_candidates: int = _DEFAULT_MAX_CANDIDATES,
+    actor: Optional[dict[str, Any]] = None,
+    llm_client: Any = None,
+    resolver: Optional[Callable[[str], list[str]]] = None,
+    http_client_factory: Optional[Callable[..., Any]] = None,
+    proxy_http_client_factory: Optional[Callable[..., Any]] = None,
+    budget_seconds: float = _DEFAULT_BUDGET_SECONDS,
+    time_fn: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """执行 AI 政策发现 Agent 四步闭环（规划 -> 收集 -> 验真查重 -> 按需 LLM 抽取）。"""
+    clean_query, _ = sanitize_text((query or '').strip())
+    if len(clean_query) < 2:
+        raise EnterpriseServiceError(422, 'invalid_query', '请输入至少 2 个字的政策检索需求')
+
+    client, model_name = _resolve_llm_client(llm_client)
+    eff_max = max(1, min(_HARD_MAX_CANDIDATES, int(max_candidates or _DEFAULT_MAX_CANDIDATES)))
+    eff_budget = max(0.05, float(budget_seconds or _DEFAULT_BUDGET_SECONDS))
+    t_start = time_fn()
+
+    cleanup_stale_discovery_cache(session)
+    all_channels = load_discovery_channels()
+    sync_discovery_channel_sources(session, channels=all_channels)
+
+    now = _utc_now()
+    run_id = f'DRUN-AI-{now.strftime("%Y%m%d%H%M%S")}-{uuid4().hex[:6].upper()}'
+    run = PolicyDiscoveryRun(
+        run_id=run_id,
+        run_type='ai_discovery',
+        query_text=clean_query[:250],
+        status='running',
+        triggered_by=str((actor or {}).get('sub') or 'admin'),
+        started_at=now,
+    )
+    session.add(run)
+    # 提前释放写锁，避免 SQLite 下后续 Step 1 / Step 4 独立短会话写入 LlmUsageLog 时锁冲突
+    session.commit()
+
+    # Step 1: 自然语言检索规划
+    plan_messages = [
+        {
+            'role': 'system',
+            'content': (
+                '你是企业政策发现规划助手。请把用户需求拆解为严格 JSON：'
+                '{"region_codes":["000000"|"110000"|"210000"|"210100"],'
+                '"keywords":["关键词1","关键词2"],'
+                '"policy_types":["资质认定"|"财政补贴"|"税收优惠"|"研发创新"|"人才支持"|"合规义务"|"融资支持"|"产业扶持"],'
+                '"search_queries":["精简检索词"]}。仅输出 JSON 对象，禁止编造具体网址。'
+            ),
+        },
+        {'role': 'user', 'content': clean_query},
+    ]
+    try:
+        raw_plan = _call_llm_json(
+            client,
+            session,
+            messages=plan_messages,
+            actor=actor,
+            run_id=run_id,
+            model_name=model_name,
+            model_tier='flash',
+        )
+    except EnterpriseServiceError as exc:
+        run.status = 'failed'
+        run.error_count = 1
+        run.alerts_json = [{'status': exc.code, 'error': exc.message}]
+        run.finished_at = _utc_now()
+        session.commit()
+        raise
+    plan = _normalize_plan(raw_plan, clean_query, region_codes)
+    used_tools: list[str] = []
+    alerts: list[dict[str, Any]] = []
+    truncated = False
+
+    # Step 2: 三路确定性工具收集候选 URL
+    enabled_channels = [ch for ch in all_channels if ch.get('enabled', True)]
+    selected_channels = [
+        ch for ch in enabled_channels
+        if ch.get('region_code') in set(plan['region_codes'])
+    ]
+    if not selected_channels:
+        selected_channels = enabled_channels
+    selected_channels = selected_channels[:_HARD_MAX_CHANNELS]
+
+    collected: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    def _add_candidate_link(item: dict[str, Any]) -> None:
+        raw_u = str(item.get('url') or '').strip()
+        if not raw_u:
+            return
+        try:
+            safe_u = validate_strict_gov_url(raw_u)
+        except SourceGuardError as exc:
+            alerts.append({'url': raw_u, 'status': 'non_gov_domain_rejected', 'error': exc.message})
+            return
+        if safe_u not in seen_urls:
+            seen_urls.add(safe_u)
+            item_copy = dict(item)
+            item_copy['url'] = safe_u
+            collected.append(item_copy)
+
+    # 工具 A：白名单栏目精准巡检（最多 6 个）
+    if selected_channels:
+        used_tools.append('channel_filter')
+    for ch in selected_channels:
+        if (time_fn() - t_start) >= eff_budget:
+            truncated = True
+            alerts.append({'channel_id': ch['channel_id'], 'status': 'budget_exceeded', 'error': '达到总时间预算，已截断剩余栏目扫描'})
+            break
+        list_res = safe_fetch_url(
+            ch['list_url'],
+            resolver=resolver,
+            http_client_factory=http_client_factory,
+        )
+        if not list_res['ok']:
+            alerts.append({
+                'channel_id': ch['channel_id'],
+                'url': ch['list_url'],
+                'status': list_res['status'],
+                'error': list_res['error'],
+            })
+            continue
+        links = extract_channel_links(
+            list_res['raw_bytes'],
+            list_res['final_url'],
+            link_pattern=ch.get('link_pattern'),
+            limit=20,
+        )
+        scored: list[tuple[int, dict[str, str]]] = []
+        for lk in links:
+            sc = _match_score(lk.get('anchor_text') or '', plan['keywords'])
+            scored.append((sc, lk))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        matched_only = [lk for sc, lk in scored if sc > 0]
+        picked = matched_only if matched_only else [lk for _, lk in scored[:3]]
+        for lk in picked:
+            _add_candidate_link({
+                'url': lk['url'],
+                'anchor_text': lk.get('anchor_text') or '',
+                'channel_id': ch['channel_id'],
+                'source_id': ch['source_id'],
+                'region_code': ch['region_code'],
+                'region_name': ch['region_name'],
+                'policy_type': ch['default_policy_type'],
+            })
+
+    # 工具 B：{query} 站内搜索模板（若栏目配了 site_search_url）
+    for ch in selected_channels:
+        if not ch.get('site_search_url'):
+            continue
+        if 'site_search' not in used_tools:
+            used_tools.append('site_search')
+        if (time_fn() - t_start) >= eff_budget:
+            truncated = True
+            break
+        for sq in plan['search_queries'][:1]:
+            b_links, b_err = run_site_search_tool(
+                ch,
+                sq,
+                resolver=resolver,
+                http_client_factory=http_client_factory,
+            )
+            if b_err:
+                alerts.append({'channel_id': ch['channel_id'], 'status': 'site_search_error', 'error': b_err})
+            for lk in b_links:
+                _add_candidate_link({
+                    'url': lk['url'],
+                    'anchor_text': lk.get('anchor_text') or '',
+                    'channel_id': ch['channel_id'],
+                    'source_id': ch['source_id'],
+                    'region_code': ch['region_code'],
+                    'region_name': ch['region_name'],
+                    'policy_type': ch['default_policy_type'],
+                })
+
+    # 工具 C：可配置内网搜索代理 DISCOVERY_SEARCH_ENDPOINT
+    if (os.environ.get('DISCOVERY_SEARCH_ENDPOINT') or '').strip():
+        used_tools.append('search_proxy')
+        for sq in plan['search_queries'][:2]:
+            if (time_fn() - t_start) >= eff_budget:
+                truncated = True
+                break
+            c_links, c_err = fetch_search_proxy_results(
+                sq,
+                limit=eff_max * 2,
+                http_client_factory=proxy_http_client_factory or http_client_factory,
+            )
+            if c_err:
+                alerts.append({'status': 'search_proxy_error', 'error': c_err})
+            for lk in c_links:
+                _add_candidate_link({
+                    'url': lk['url'],
+                    'anchor_text': lk.get('anchor_text') or '',
+                    'channel_id': None,
+                    'source_id': None,
+                    'region_code': plan['region_codes'][0] if plan['region_codes'] else '000000',
+                    'region_name': None,
+                    'policy_type': plan['policy_types'][0] if plan['policy_types'] else '产业扶持',
+                })
+
+    # Step 3: 硬上限控制 + 硬验真抓正文 + 立即查重（仅 new 有效条目进 Step 4）
+    skip_urls = _build_skip_urls(session)
+    pending_shas = {
+        str(r[0]).strip()
+        for r in session.query(PolicyDiscoveryCandidate.file_sha256)
+        .filter(
+            PolicyDiscoveryCandidate.status == 'pending',
+            PolicyDiscoveryCandidate.file_sha256.is_not(None),
+        )
+        .all()
+        if r[0]
+    }
+
+    fetched_count = 0
+    dup_cnt = 0
+    err_cnt = 0
+    verified_new_items: list[dict[str, Any]] = []
+
+    for item in collected:
+        if len(verified_new_items) >= eff_max:
+            break
+        if (time_fn() - t_start) >= eff_budget:
+            truncated = True
+            alerts.append({'status': 'budget_exceeded', 'error': '达到发现总时间预算（50s），已截断剩余链接抓捕'})
+            break
+        detail_url = item['url']
+        if detail_url in skip_urls:
+            dup_cnt += 1
+            continue
+
+        fetched_count += 1
+        res = fetch_and_extract_policy(
+            detail_url,
+            anchor_text=item.get('anchor_text') or '',
+            default_region_code=item.get('region_code'),
+            default_region_name=item.get('region_name'),
+            default_policy_type=item.get('policy_type'),
+            resolver=resolver,
+            http_client_factory=http_client_factory,
+        )
+        if not res['ok']:
+            err_cnt += 1
+            alerts.append({
+                'url': detail_url,
+                'status': res['verification_status'],
+                'error': res['verification_error'],
+            })
+            continue
+
+        file_sha = res['file_sha256']
+        text_sha = res['text_sha256']
+        if file_sha and file_sha in pending_shas:
+            dup_cnt += 1
+            continue
+
+        dup_status, _dup_pid = _check_duplicate(
+            session,
+            source_url=detail_url,
+            final_url=res['final_url'],
+            file_sha256=file_sha,
+            text_sha256=text_sha,
+        )
+        if dup_status != 'new':
+            dup_cnt += 1
+            continue
+
+        skip_urls.add(detail_url)
+        if res.get('final_url'):
+            skip_urls.add(str(res['final_url']))
+        if file_sha:
+            pending_shas.add(file_sha)
+        verified_new_items.append({'item': item, 'fetch': res})
+
+    # Step 4: 仅针对全新有效条目调用 LLM 抽取元数据（无全新条目则彻底跳过）
+    skipped_llm_extract = len(verified_new_items) == 0
+    prepared_candidates: list[dict[str, Any]] = []
+    region_map = {r.region_code: r.region_name for r in session.query(Region).all()}
+
+    for entry in verified_new_items:
+        item = entry['item']
+        res = entry['fetch']
+        meta = dict(res['metadata'] or {})
+
+        if (time_fn() - t_start) < eff_budget:
+            excerpt, _ = sanitize_text((res['extracted_text'] or '')[:3000])
+            extract_messages = [
+                {
+                    'role': 'system',
+                    'content': (
+                        '你是政策结构化抽取助手。请仅依据下面已验证的官方政策原文前段提取严格 JSON：'
+                        '{"title":"政策标题","issuer":"发文机关或null","document_no":"发文字号或null",'
+                        '"region_code":"000000|110000|210000|210100","policy_type":"标准类型",'
+                        '"published_at":"YYYY-MM-DD或null","deadline":"YYYY-MM-DD或null"}。'
+                        '不得编造原文不存在的信息。'
+                    ),
+                },
+                {'role': 'user', 'content': excerpt},
+            ]
+            try:
+                llm_meta = _call_llm_json(
+                    client,
+                    session,
+                    messages=extract_messages,
+                    actor=actor,
+                    run_id=run_id,
+                    model_name=model_name,
+                    model_tier='flash',
+                )
+            except EnterpriseServiceError as exc:
+                llm_meta = {}
+                alerts.append({'url': item['url'], 'status': exc.code, 'error': exc.message})
+        else:
+            truncated = True
+            llm_meta = {}
+            alerts.append({'url': item['url'], 'status': 'budget_exceeded', 'error': '达到总时间预算，元数据采用确定性规则兜底'})
+
+        # 确定性核验 LLM 抽取字段，非法值回退规则提取
+        llm_title = str(llm_meta.get('title') or '').strip()
+        final_title = (llm_title if len(llm_title) >= 4 else (meta.get('title') or item.get('anchor_text') or '未命名官方政策'))[:500]
+        llm_issuer = str(llm_meta.get('issuer') or '').strip() or None
+        final_issuer = (llm_issuer or meta.get('issuer') or None)
+        if final_issuer:
+            final_issuer = final_issuer[:250]
+        llm_doc = str(llm_meta.get('document_no') or '').strip() or None
+        final_doc = (llm_doc or meta.get('document_no') or None)
+        if final_doc:
+            final_doc = final_doc[:120]
+
+        llm_rc = str(llm_meta.get('region_code') or '').strip()
+        fallback_rc = str(meta.get('region_code') or item.get('region_code') or '000000').strip()
+        final_rc = llm_rc if llm_rc in ALLOWED_DISCOVERY_REGIONS else fallback_rc
+        if final_rc not in ALLOWED_DISCOVERY_REGIONS:
+            final_rc = '000000'
+        final_rname = region_map.get(final_rc) or meta.get('region_name') or item.get('region_name')
+
+        llm_pt = str(llm_meta.get('policy_type') or '').strip()
+        fallback_pt = str(meta.get('policy_type') or item.get('policy_type') or '产业扶持').strip()
+        final_pt = llm_pt if llm_pt in ALLOWED_POLICY_TYPES else (
+            fallback_pt if fallback_pt in ALLOWED_POLICY_TYPES else '产业扶持'
+        )
+
+        llm_pub = str(llm_meta.get('published_at') or '').strip()
+        final_pub = llm_pub if _ISO_DATE_RE.match(llm_pub) else meta.get('published_at')
+        llm_ddl = str(llm_meta.get('deadline') or '').strip()
+        final_ddl = llm_ddl if _ISO_DATE_RE.match(llm_ddl) else meta.get('deadline')
+
+        prepared_candidates.append({
+            'item': item,
+            'res': res,
+            'title': final_title,
+            'issuer': final_issuer,
+            'document_no': final_doc,
+            'region_code': final_rc,
+            'region_name': final_rname,
+            'policy_type': final_pt,
+            'published_at': final_pub,
+            'deadline': final_ddl,
+        })
+
+    created_candidates: list[dict[str, Any]] = []
+    for prep in prepared_candidates:
+        item = prep['item']
+        res = prep['res']
+        cid = f'DCAND-{uuid4().hex[:12].upper()}'
+        temp_key = _save_temp_file(cid, res['raw_ext'], res['raw_bytes'])
+        cand_now = _utc_now()
+        cand = PolicyDiscoveryCandidate(
+            candidate_id=cid,
+            run_id=run_id,
+            discovery_mode='ai_discovery',
+            channel_id=item.get('channel_id'),
+            source_id=item.get('source_id'),
+            source_url=item['url'],
+            final_url=res['final_url'],
+            verification_status='verified',
+            dup_status='new',
+            raw_ext=res['raw_ext'],
+            file_sha256=res['file_sha256'],
+            text_sha256=res['text_sha256'],
+            storage_temp_key=temp_key,
+            extracted_preview=res['extracted_preview'],
+            title=prep['title'],
+            issuer=prep['issuer'],
+            document_no=prep['document_no'],
+            region_code=prep['region_code'],
+            region_name=prep['region_name'],
+            policy_type=prep['policy_type'],
+            published_at=prep['published_at'],
+            deadline=prep['deadline'],
+            status='pending',
+            created_at=cand_now,
+            updated_at=cand_now,
+        )
+        session.add(cand)
+        created_candidates.append(_serialize_candidate(cand))
+
+    new_cnt = len(created_candidates)
+    run.fetched_count = fetched_count
+    run.new_candidates_count = new_cnt
+    run.duplicate_count = dup_cnt
+    run.error_count = err_cnt
+    run.alerts_json = alerts
+    if err_cnt == 0 and not truncated:
+        run.status = 'completed'
+    elif new_cnt > 0 or dup_cnt > 0 or not alerts:
+        run.status = 'partial_failed' if err_cnt > 0 else 'completed'
+    else:
+        run.status = 'failed'
+    run.finished_at = _utc_now()
+
+    session.add(AuditLog(
+        user_name=str((actor or {}).get('sub') or 'admin'),
+        role=str((actor or {}).get('role') or 'admin'),
+        tenant_id=(actor or {}).get('tenant_id'),
+        action='policy_discovery_ai_search',
+        target=f'discovery_run:{run_id}',
+        detail=json.dumps({
+            'used_tools': used_tools,
+            'fetched': fetched_count,
+            'new_candidates': new_cnt,
+            'duplicates': dup_cnt,
+            'errors': err_cnt,
+            'truncated': truncated,
+            'skipped_llm_extract': skipped_llm_extract,
+        }, ensure_ascii=False),
+        created_at=run.finished_at,
+    ))
+    session.flush()
+    _notify_admins_new_candidates(session, count=new_cnt, run_id=run_id)
+
+    return {
+        'run': _serialize_run(run),
+        'plan': {
+            **plan,
+            'used_tools': used_tools,
+        },
+        'candidates': created_candidates,
+        'truncated': truncated,
+        'skipped_llm_extract': skipped_llm_extract,
+    }

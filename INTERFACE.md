@@ -350,6 +350,12 @@ class GateResult:
   - 路由（全部强制 `require_admin`，非管理员 `403`，注册在动态参数路由之前）：`GET /api/sources/discovery/channels`、`POST /api/sources/discovery/patrol`、`GET /api/sources/discovery/runs`、`GET /api/sources/discovery/candidates`、`POST /api/sources/discovery/candidates/batch-import`、`POST /api/sources/discovery/candidates/{candidate_id}/ignore`、`POST /api/policies/fetch-url`、`POST /api/policies/import-url`；
   - `scripts/migrate_c9_6_discovery.py::migrate(engine=None)`（支持 `Engine | str | None`）：SQLite / PG16 幂等创建 `policy_discovery_runs` 与 `policy_discovery_candidates` 表并同步缺失的官方栏目来源至 `policy_sources`（已接入 `scripts/init_prod.py`）；`scripts/package_offline_bundle.py::_FORBIDDEN_PARTS` 包含 `'discovery_cache'`；
   - 前端：`DiscoveryPanel.vue`（预列 `frontend/components.d.ts`）挂入 `SourcesPanel.vue`（来源台账 / 政策巡检与候选池切换），`PoliciesView.vue` 导入弹窗新增 `url`（「官方 URL 抓取」）模式。
+- C9.6b AI 政策发现 Agent、扩展口、轻量定时巡检与 C9.6a 底座热修契约：
+  - `core/source_guard.py::safe_fetch_url`：改用 `client.stream('GET', ...)` 分块累计并在超 `max_bytes` 时立即中断（兼容无 `stream()` 方法的 Mock 客户端）；显式拒绝 `image/*`/`video/*`/`audio/*`/`application/zip`/`application/x-rar-compressed` 与无文档后缀的 `application/octet-stream`，返回 `status='unsupported_mime'`；
+  - `core/policy_fetcher.py`：长正文（`len >= 300`）且非 `403/429` 时不再套用 `_ANTI_BOT_RE`，`extracted_preview` 统一截断至前 `1500` 字；
+  - `backend/services/policy_discovery.py` + `sources.py` / `policies.py`：待删缓存登记 `session.info` 并由 SQLAlchemy `after_commit` 钩子及路由 `flush_pending_cache_deletes(session)` 在提交后物理删除（回滚保留）；`region_code` 微调同步回写 `region_name`；`cleanup_stale_discovery_cache` 修复 UTC 时区偏移；巡检跳过已忽略/拦截 URL 与 `PolicyFile.source_url`；同 URL `pending` 预览原地刷新复用；新增 `run_scheduled_patrol(session_factory)`（DB 周期防重入 + 可选 Redis `SET NX EX` 锁）；
+  - `backend/services/policy_discovery_agent.py`：`run_ai_policy_discovery`、`run_site_search_tool`（`{query}` `quote_plus` 编码）、`fetch_search_proxy_results`（读取环境变量 `DISCOVERY_SEARCH_ENDPOINT`，`trust_env=False`、`follow_redirects=False`、不对其自身调用 `check_host_dns()`，结果强验 `*.gov.cn`）；Step 1 / Step 4 统一走 `get_llm_client()` 透传 `reasoning_effort='low'`，传入 `actor.tenant_id` 与 `actor.uid` 记入 `module='policy_discovery'`；`max_candidates` 上限 `10`（默认 `5`）、最多扫 `6` 栏目、总预算 `50s`；Step 3 硬验真后立即查重，无 `new` 条目彻底跳过 Step 4；
+  - `POST /api/sources/discovery/ai-search`（强制 `require_admin`）；`backend/services/llm_usage.py` 与 `UsageCostPanel.vue` 增补 `policy_discovery`（`AI 政策发现`）；`frontend/src/api/index.ts` 为 `aiSearch`/`runPatrol` 配置 `timeout: 150000`；`backend/main.py` `lifespan` 仅在 `DISCOVERY_SCHEDULE_ENABLED=1` 时延迟等待周期后以 `asyncio.to_thread` 非阻塞调度并在关闭时取消退出；`.env.example` / `deploy/.env.prod.example` / `docker-compose*.yml` 透传 `DISCOVERY_SEARCH_ENDPOINT`、`DISCOVERY_SCHEDULE_ENABLED`（默认 `0`）、`DISCOVERY_SCHEDULE_INTERVAL_HOURS`（默认 `24`）。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -371,4 +377,5 @@ class GateResult:
 | C8.5b | 多类型通知中心、字典管理、用户分组绑定、全站联合搜索接口 | 已冻结（`1a9ae65`） |
 | C9 | 生产编排覆写、动态 `CORS_ORIGINS`、环境预检/初始化/离线打包脚本与部署手册 | 已冻结（`303dbac`） |
 | C9.5 | 侧栏固定、三套主题重构、全链路 Decimal Token 成本统计与环境变量透传收口 | 已冻结（`65c0402`） |
-| C9.6a | 重点地区官方栏目巡检、单篇 URL 直抓、统一候选池入库与缓存清理契约 | 已实现，待审查复核 |
+| C9.6a | 重点地区官方栏目巡检、单篇 URL 直抓、统一候选池入库与缓存清理契约 | 已冻结（`d678613`） |
+| C9.6b | AI 政策发现 Agent、站内/搜索扩展口、轻量定时巡检与 C9.6a 底座热修 | 已实现，待审查复核 |

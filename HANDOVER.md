@@ -1,7 +1,7 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.5（2026-12-16）
-> 状态：**C0–C9.5 已全部提交（最新 `65c0402`）；C9.6a（重点地区栏目巡检、单篇 URL 直抓与统一候选池入库）已全量实施并通过 130 项测试，待审查侧复核。**
+> 版本：v1.6（2026-12-16）
+> 状态：**C0–C9.6a 已全部提交（最新 `d678613`）；C9.6b（AI 政策发现 Agent + 站内/搜索扩展口 + 轻量定时巡检 + C9.6a 底座热修）已全量实施待审查侧复核。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
@@ -15,7 +15,7 @@
 |---|---|
 | 仓库 | `E:\agent\PolicyGuard-Agent` |
 | 分支 | `main` |
-| 最新 commit | 本轮待复核 C9.6a（前序 `65c0402` C9.5 / `303dbac` C9 / `1a9ae65` C8.5b / `2a822f5` C8.5a） |
+| 最新 commit | 本轮待复核 C9.6b（前序 `d678613` C9.6a / `65c0402` C9.5 / `303dbac` C9 / `1a9ae65` C8.5b） |
 | C1 状态 | **已提交 `966adad`**（13 个文件） |
 | C2 状态 | **已提交 `fbe0237`** + **`f971b4c`** + **`976ee01`**（解除单租户 20 户上限）+ **`92dbb74`**（双湃默认 4 类偏好幂等种子） |
 | C3 状态 | **已提交 `2cf63a6`**；`core/source_guard.py` + `backend/services/{policy,source}.py` + `backend/routers/{policies,sources}.py` + `SourcesPanel.vue` + `PoliciesView.vue` + `AdminSettingsView.vue` + `migrate_c3_sources.py` + `citation_gate.py` 单行兼容 |
@@ -28,18 +28,19 @@
 | C8.5b 状态 | **已提交 `1a9ae65`**；`backend/services/{notifications,dictionaries,search}.py` + `backend/routers/{notifications,dictionaries,search}.py` + `NotificationDrawer.vue`/`DictionaryPanel.vue`/`SearchView.vue` + `migrate_c8_5b_notify_dict_search.py` + 4 类业务钩子与用户分组强校验 |
 | C9 状态 | **已提交 `303dbac`**；`docker-compose.prod.yml` + `deploy/{.env.prod.example,install.sh,ctl.sh,uninstall.sh}` + `scripts/{check_prod_env,init_prod,package_offline_bundle}.py` + `docs/ops/内网生产部署手册.md` + 动态 `CORS_ORIGINS` |
 | C9.5 状态 | **已提交 `65c0402`**；`App.vue` 侧栏 `sticky` 固定 + 顶栏三色主题切换器 + `main.css`/`branding.ts` 三套主题重构 + `core/llm_gateway.py` Decimal 计价/`usage_hook` + `LlmUsageLog`/`llm_usage.py`/`UsageCostPanel.vue` + 3 链路零明文落库 + 隐私/主机环境变量透传收口 |
-| C9.6a 状态 | **已实现待复核**；`config/discovery_channels.yaml`（18 条全国/北京/辽宁/沈阳 `*.gov.cn` 官方栏目）+ `core/source_guard.py::safe_fetch_url`（per-hop SSRF/Fake-IP 重定向校验）+ `core/policy_fetcher.py` + `backend/services/policy_discovery.py` + `PolicyDiscoveryRun`/`PolicyDiscoveryCandidate` + `/api/sources/discovery/*` & `/api/policies/{fetch-url,import-url}` + `DiscoveryPanel.vue`/`SourcesPanel.vue`/`PoliciesView.vue` + `migrate_c9_6_discovery.py` |
+| C9.6a 状态 | **已提交 `d678613`**；`config/discovery_channels.yaml`（18 条全国/北京/辽宁/沈阳 `*.gov.cn` 官方栏目）+ `core/source_guard.py::safe_fetch_url`（per-hop 重定向校验）+ `core/policy_fetcher.py` + `backend/services/policy_discovery.py` + `PolicyDiscoveryRun`/`PolicyDiscoveryCandidate` + `/api/sources/discovery/*` & `/api/policies/{fetch-url,import-url}` + `DiscoveryPanel.vue`/`SourcesPanel.vue`/`PoliciesView.vue` + `migrate_c9_6_discovery.py` |
+| C9.6b 状态 | **已实现待复核**；C9.6a 底座热修（`safe_fetch_url` 流式 `max_bytes` 截断与非文档 MIME `unsupported_mime` 拦截、`<300` 字长正文防误杀与 1500 字预览、`after_commit` 延时删缓存/`region_name` 同步/UTC 时区修复/跳过已忽略及 `PolicyFile.source_url`、前端零内部 ID 与技术术语）+ `backend/services/policy_discovery_agent.py`（Step 1 规划 + 工具 A/B/C + `*.gov.cn` 硬验真 + 先查重后 Step 4 + `policy_discovery` 记账 + 50s 预算截断）+ `lifespan` 非阻塞防重入定时巡检 + `DISCOVERY_*` 环境变量透传 |
 | 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，`PRIVATE_API_KEY` 已配置）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
-| C4–C9.6a 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`C9`（`303dbac`）；`C9.5`（`65c0402`）；`docs/cards/C9.6a-重点地区栏目巡检与URL直抓卡.md`（待随本轮提交；`C9.6b` 未立项未改动） |
+| C4–C9.6b 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`C9`（`303dbac`）；`C9.5`（`65c0402`）；`C9.6a`（`d678613`）；`docs/cards/C9.6b-AI政策发现Agent与定时巡检卡.md`（待随本轮提交） |
 | PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
-| 下一 AI 首条纪律 | **C0–C9.5 已全部完成入库（`65c0402`）；C9.6a 已实现并通过 130 项测试，待审查侧复核提交（严禁混入 `C9.6b` 卡）；随后按需推进 C9.6b 或 C10。未确认前不得 commit/amend。** |
+| 下一 AI 首条纪律 | **C0–C9.6a 已全部完成入库（`d678613`）；C9.6b 已实现待审查侧复核提交，随后推进 C10（验收材料与演示视频）。未确认前不得 commit/amend。** |
 
 ### 0.2 实测快照（2026-12-16）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | 容器化 `pytest tests/ -q` → **130 项全绿**（`130 passed in 153.91s`，含 `tests/test_c9_6a_discovery.py` 5 项，0 warnings） |
-| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 6.71s`（`index-BbwmcWaw.js` / `index-BgnEwnF6.css`，`vendor-element-plus` `433.40 kB`） |
+| Python 测试 | 容器化 `pytest tests/ -q` → 待本轮收尾命令复跑确认（此前 C9.6b+C9.6a 专项 9 项已全绿，0 warnings） |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，`built in 6.42s`（`index-BygmGvTg.js` / `index-C-eQPQwA.css`，`vendor-element-plus` `433.40 kB`） |
 | 四容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy |
 | Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（`http://127.0.0.1:8084/` 200，`/api/health/ready` 200） |
 | PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `migrate_c2_enterprise` 至 `migrate_c9_6_discovery` 全部迁移及 `init_prod.py --skip-import`（均二次执行幂等无新增） |
@@ -55,7 +56,8 @@
 | C8.5b 实测 | 已提交 `1a9ae65`；`migrate_c8_5b_notify_dict_search.py` PG16 双跑幂等；`nginx -> app` 实库冒烟全通 |
 | C9 实测 | `docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet` 通过；`policyguard-agent:0.1.0` 已构建，四容器 healthy；`bash -n` 通过；PG16 `scripts/init_prod.py --skip-import` 双跑幂等；`package_offline_bundle.py --skip-images --dry-run`（428 项白名单）通过；`tests/test_c9_deploy.py` **6 passed** |
 | C9.5 实测 | 已提交 `65c0402`；容器化 `pytest tests/ -q` **125 passed**（0 warnings）；`vue-tsc --noEmit && vite build` 绿；PG16 `migrate_c9_5_llm_usage.py` 双跑与 `init_prod.py --skip-import` 幂等 |
-| C9.6a 实测 | 容器化 `pytest tests/test_c9_6a_discovery.py -v` **5 passed**、全量 `pytest tests/ -q` **130 passed**（100% 离线，0 warnings）；`vue-tsc --noEmit && vite build` 绿；PG16 `migrate_c9_6_discovery.py`（补齐 18 条 `*.gov.cn` 官方栏目来源、`policy_sources=54`）与 `init_prod.py --skip-import` 二次运行完全幂等；`package_offline_bundle.py --skip-images --dry-run`（431 项白名单，`excluded_patterns` 含 `discovery_cache`）通过；`8084` 重建四容器 healthy，`/api/sources/discovery/channels` 与 `/api/policies/fetch-url` 未登录均拦 `401` |
+| C9.6a 实测 | 已提交 `d678613`；`pytest tests/ -q` **130 passed**（0 warnings）；PG16 `migrate_c9_6_discovery.py`（18 条栏目来源、`policy_sources=54`）与 `init_prod.py --skip-import` 二次幂等 |
+| C9.6b 实测 | `tests/test_c9_6b_discovery_agent.py` + `tests/test_c9_6a_discovery.py` 离线 **9 passed**（0 warnings）；`vue-tsc --noEmit && vite build` 绿（`built in 6.42s`）；`docker compose --env-file deploy/.env.prod.example -f docker-compose.yml -f docker-compose.prod.yml config --quiet` 通过；`policyguard-app` 重建四容器 healthy，全量 `pytest` 与 `8084` 实测见本轮验收回报 |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
 
 **容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**
@@ -182,9 +184,8 @@ docker compose run --rm --no-deps `
 
 ## 3. 下一步
 
-1. 复核提交 **C9.6a**（重点地区栏目巡检、单篇 URL 直抓与统一候选池入库；commit 时仅含 C9.6a 白名单，不混入 `C9.6b` 卡）。
-2. 按需评估立项 **C9.6b**（AI 政策发现 Agent 与定时巡检）。
-3. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），使 `/handout` 实库可直接演示已发布 A4 速递，并推进 C10（验收材料与演示视频）。
+1. 复核提交 **C9.6b**（AI 政策发现 Agent、站内/搜索扩展口、轻量定时巡检与 C9.6a 底座热修）。
+2. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），使 `/handout` 实库可直接演示已发布 A4 速递，并推进 C10（验收材料与演示视频）。
 
 ## 4. 当前风险
 
