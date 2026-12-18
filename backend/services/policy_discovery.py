@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from sqlalchemy import event, or_
+from sqlalchemy import and_, event, or_
 from sqlalchemy.orm import Session
 import yaml
 
@@ -518,7 +518,11 @@ def run_channel_patrol(
         session.query(PolicyDiscoveryCandidate.source_url, PolicyDiscoveryCandidate.final_url)
         .filter(
             or_(
-                PolicyDiscoveryCandidate.status.in_(('pending', 'ignored', 'rejected')),
+                PolicyDiscoveryCandidate.status.in_(('ignored', 'rejected')),
+                and_(
+                    PolicyDiscoveryCandidate.status == 'pending',
+                    PolicyDiscoveryCandidate.discovery_mode != 'ai_discovery',
+                ),
                 PolicyDiscoveryCandidate.verification_status.in_(
                     ('anti_bot', 'ssrf_blocked', 'fake_ip', 'unsupported_mime')
                 ),
@@ -543,6 +547,7 @@ def run_channel_patrol(
         for r in session.query(PolicyDiscoveryCandidate.file_sha256)
         .filter(
             PolicyDiscoveryCandidate.status == 'pending',
+            PolicyDiscoveryCandidate.discovery_mode != 'ai_discovery',
             PolicyDiscoveryCandidate.file_sha256.is_not(None),
         )
         .all()
@@ -769,6 +774,47 @@ def list_discovery_runs(session: Session, *, limit: int = 20) -> dict[str, Any]:
     return {'items': [_serialize_run(r) for r in rows], 'total': len(rows)}
 
 
+def _get_own_ai_run_ids(session: Session, owner_sub: str) -> list[str]:
+    clean = (owner_sub or '').strip()
+    if not clean:
+        return []
+    return [
+        str(r[0])
+        for r in session.query(PolicyDiscoveryRun.run_id)
+        .filter(
+            PolicyDiscoveryRun.run_type == 'ai_discovery',
+            PolicyDiscoveryRun.triggered_by == clean,
+        )
+        .all()
+        if r[0]
+    ]
+
+
+def clear_ai_pending_candidates(session: Session, *, owner_sub: Optional[str]) -> int:
+    """按发起管理员归属清理未入库 AI 临时候选（不自行 commit；缓存在 commit 后物理删除）。"""
+    clean_owner = (owner_sub or '').strip()
+    if not clean_owner:
+        return 0
+    own_run_ids = _get_own_ai_run_ids(session, clean_owner)
+    if not own_run_ids:
+        return 0
+    rows = (
+        session.query(PolicyDiscoveryCandidate)
+        .filter(
+            PolicyDiscoveryCandidate.discovery_mode == 'ai_discovery',
+            PolicyDiscoveryCandidate.status == 'pending',
+            PolicyDiscoveryCandidate.run_id.in_(own_run_ids),
+        )
+        .all()
+    )
+    for row in rows:
+        _queue_temp_file_delete(session, row.storage_temp_key)
+        session.delete(row)
+    if rows:
+        session.flush()
+    return len(rows)
+
+
 def list_discovery_candidates(
     session: Session,
     *,
@@ -777,12 +823,32 @@ def list_discovery_candidates(
     discovery_mode: Optional[str] = None,
     verification_status: Optional[str] = None,
     dup_status: Optional[str] = None,
+    current_user_sub: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
     eff_page = max(1, int(page or 1))
     eff_size = max(1, min(100, int(page_size or 20)))
+    clean_sub = (current_user_sub or '').strip() or None
+    own_ai_run_ids = _get_own_ai_run_ids(session, clean_sub) if clean_sub else []
+
     query = session.query(PolicyDiscoveryCandidate)
+    if clean_sub:
+        if own_ai_run_ids:
+            query = query.filter(
+                or_(
+                    PolicyDiscoveryCandidate.discovery_mode != 'ai_discovery',
+                    PolicyDiscoveryCandidate.status != 'pending',
+                    PolicyDiscoveryCandidate.run_id.in_(own_ai_run_ids),
+                )
+            )
+        else:
+            query = query.filter(
+                or_(
+                    PolicyDiscoveryCandidate.discovery_mode != 'ai_discovery',
+                    PolicyDiscoveryCandidate.status != 'pending',
+                )
+            )
     if status and status.strip():
         query = query.filter(PolicyDiscoveryCandidate.status == status.strip())
     if region_code and region_code.strip():
@@ -802,11 +868,34 @@ def list_discovery_candidates(
         .limit(eff_size)
         .all()
     )
+    ignored_count = int(
+        session.query(PolicyDiscoveryCandidate)
+        .filter(
+            PolicyDiscoveryCandidate.status == 'ignored',
+            PolicyDiscoveryCandidate.dup_status == 'new',
+        )
+        .count()
+    )
+    if clean_sub and own_ai_run_ids:
+        ai_pending_count = int(
+            session.query(PolicyDiscoveryCandidate)
+            .filter(
+                PolicyDiscoveryCandidate.discovery_mode == 'ai_discovery',
+                PolicyDiscoveryCandidate.status == 'pending',
+                PolicyDiscoveryCandidate.run_id.in_(own_ai_run_ids),
+            )
+            .count()
+        )
+    else:
+        ai_pending_count = 0
+
     return {
         'items': [_serialize_candidate(r) for r in rows],
         'total': total,
         'page': eff_page,
         'page_size': eff_size,
+        'ignored_count': ignored_count,
+        'ai_pending_count': ai_pending_count,
     }
 
 
@@ -1205,6 +1294,164 @@ def ignore_candidate(
     session.flush()
     _queue_temp_file_delete(session, old_key)
     return _serialize_candidate(cand)
+
+
+def batch_ignore_candidates(
+    session: Session,
+    *,
+    candidate_ids: list[str],
+    status: str = 'ignored',
+    actor: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """批量标记候选为「不再推荐（ignored）」或「rejected」，已入库或缺失记录自动跳过。"""
+    target_status = 'rejected' if status == 'rejected' else 'ignored'
+    now = _utc_now()
+    actor_name = str((actor or {}).get('sub') or 'admin')
+    actor_role = str((actor or {}).get('role') or 'admin')
+    actor_tid = (actor or {}).get('tenant_id')
+
+    seen: set[str] = set()
+    clean_ids: list[str] = []
+    for raw_id in candidate_ids or []:
+        cid = str(raw_id or '').strip()
+        if cid and cid not in seen:
+            seen.add(cid)
+            clean_ids.append(cid)
+
+    items: list[dict[str, Any]] = []
+    skipped = 0
+    for cid in clean_ids:
+        cand = (
+            session.query(PolicyDiscoveryCandidate)
+            .filter(PolicyDiscoveryCandidate.candidate_id == cid)
+            .first()
+        )
+        if cand is None or cand.status == 'imported':
+            skipped += 1
+            continue
+        old_key = cand.storage_temp_key
+        cand.status = target_status
+        cand.storage_temp_key = None
+        cand.reviewed_by = actor_name
+        cand.reviewed_at = now
+        cand.updated_at = now
+        _queue_temp_file_delete(session, old_key)
+        items.append(_serialize_candidate(cand))
+
+    session.add(AuditLog(
+        user_name=actor_name,
+        role=actor_role,
+        tenant_id=actor_tid,
+        action='policy_discovery_batch_ignore',
+        target='discovery_candidates:batch',
+        detail=json.dumps({
+            'status': target_status,
+            'ignored_count': len(items),
+            'skipped_count': skipped,
+            'candidate_ids': [i['candidate_id'] for i in items],
+        }, ensure_ascii=False),
+        created_at=now,
+    ))
+    session.flush()
+    return {
+        'ignored_count': len(items),
+        'skipped_count': skipped,
+        'items': items,
+    }
+
+
+def restore_candidate(
+    session: Session,
+    *,
+    candidate_id: str,
+    actor: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """撤回单条「不再推荐」记录：物理移除屏蔽行并写 policy_discovery_unblock 审计。"""
+    clean_cid = (candidate_id or '').strip()
+    cand = (
+        session.query(PolicyDiscoveryCandidate)
+        .filter(PolicyDiscoveryCandidate.candidate_id == clean_cid)
+        .first()
+    )
+    if cand is None:
+        raise EnterpriseServiceError(404, 'candidate_not_found', '未找到指定的候选记录')
+    if cand.status != 'ignored':
+        raise EnterpriseServiceError(409, 'candidate_not_ignored', '仅支持撤回「已不再推荐」状态的记录')
+
+    now = _utc_now()
+    old_key = cand.storage_temp_key
+    src_url = cand.source_url
+    title = cand.title
+    session.add(AuditLog(
+        user_name=str((actor or {}).get('sub') or 'admin'),
+        role=str((actor or {}).get('role') or 'admin'),
+        tenant_id=(actor or {}).get('tenant_id'),
+        action='policy_discovery_unblock',
+        target=f'candidate:{clean_cid}',
+        detail=json.dumps({'source_url': src_url, 'title': title}, ensure_ascii=False),
+        created_at=now,
+    ))
+    _queue_temp_file_delete(session, old_key)
+    session.delete(cand)
+    session.flush()
+    return {
+        'ok': True,
+        'candidate_id': clean_cid,
+        'source_url': src_url,
+        'title': title,
+    }
+
+
+def batch_restore_candidates(
+    session: Session,
+    *,
+    candidate_ids: list[str],
+    actor: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """批量撤回「不再推荐」记录：物理移除屏蔽行并逐条写 policy_discovery_unblock 审计。"""
+    now = _utc_now()
+    actor_name = str((actor or {}).get('sub') or 'admin')
+    actor_role = str((actor or {}).get('role') or 'admin')
+    actor_tid = (actor or {}).get('tenant_id')
+
+    seen: set[str] = set()
+    clean_ids: list[str] = []
+    for raw_id in candidate_ids or []:
+        cid = str(raw_id or '').strip()
+        if cid and cid not in seen:
+            seen.add(cid)
+            clean_ids.append(cid)
+
+    restored_ids: list[str] = []
+    skipped = 0
+    for cid in clean_ids:
+        cand = (
+            session.query(PolicyDiscoveryCandidate)
+            .filter(PolicyDiscoveryCandidate.candidate_id == cid)
+            .first()
+        )
+        if cand is None or cand.status != 'ignored':
+            skipped += 1
+            continue
+        session.add(AuditLog(
+            user_name=actor_name,
+            role=actor_role,
+            tenant_id=actor_tid,
+            action='policy_discovery_unblock',
+            target=f'candidate:{cid}',
+            detail=json.dumps({'source_url': cand.source_url, 'title': cand.title}, ensure_ascii=False),
+            created_at=now,
+        ))
+        _queue_temp_file_delete(session, cand.storage_temp_key)
+        session.delete(cand)
+        restored_ids.append(cid)
+
+    session.flush()
+    return {
+        'restored_count': len(restored_ids),
+        'skipped_count': skipped,
+        'restored_ids': restored_ids,
+    }
 
 
 def _acquire_scheduler_redis_lock(ttl_seconds: int) -> bool:

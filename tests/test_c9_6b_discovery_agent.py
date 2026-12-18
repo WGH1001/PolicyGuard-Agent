@@ -546,6 +546,7 @@ def test_ai_policy_discovery_agent_tools_dedup_before_step4_and_usage_billing(
             session,
             query='再次查北京市软件研发补贴',
             max_candidates=5,
+            clear_previous_pending=False,
             actor={'sub': 'admin', 'role': 'admin', 'uid': admin_user_id, 'tenant_id': admin_tid},
             llm_client=llm_dup,
             resolver=lambda h: ['114.114.114.114'],

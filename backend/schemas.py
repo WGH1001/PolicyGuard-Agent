@@ -1506,6 +1506,41 @@ class DiscoveryCandidateListOut(BaseModel):
     total: int = 0
     page: int = 1
     page_size: int = 20
+    ignored_count: int = 0
+    ai_pending_count: int = 0
+
+
+class DiscoveryClearAiOut(BaseModel):
+    ok: bool = True
+    cleared_count: int = 0
+
+
+class DiscoveryBatchIgnoreIn(BaseModel):
+    candidate_ids: list[str] = Field(min_length=1, max_length=100)
+    status: Literal['ignored', 'rejected'] = 'ignored'
+
+
+class DiscoveryBatchIgnoreOut(BaseModel):
+    ignored_count: int = 0
+    skipped_count: int = 0
+    items: list[DiscoveryCandidateOut] = Field(default_factory=list)
+
+
+class DiscoveryRestoreOut(BaseModel):
+    ok: bool = True
+    candidate_id: str
+    source_url: Optional[str] = None
+    title: Optional[str] = None
+
+
+class DiscoveryBatchRestoreIn(BaseModel):
+    candidate_ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class DiscoveryBatchRestoreOut(BaseModel):
+    restored_count: int = 0
+    skipped_count: int = 0
+    restored_ids: list[str] = Field(default_factory=list)
 
 
 class DiscoveryPatrolOut(BaseModel):
@@ -1583,7 +1618,7 @@ class PolicyImportUrlIn(BaseModel):
 class DiscoveryAiSearchIn(BaseModel):
     query: str = Field(min_length=2, max_length=300)
     region_codes: Optional[list[str]] = None
-    max_candidates: int = Field(default=5, ge=1, le=10)
+    max_candidates: int = Field(default=10, ge=1, le=50)
 
 
 class DiscoveryAiSearchPlanOut(BaseModel):

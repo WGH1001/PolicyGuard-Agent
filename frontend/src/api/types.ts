@@ -1607,6 +1607,32 @@ export interface DiscoveryCandidateListResponse {
   total: number
   page: number
   page_size: number
+  ignored_count?: number
+  ai_pending_count?: number
+}
+
+export interface DiscoveryClearAiResponse {
+  ok: boolean
+  cleared_count: number
+}
+
+export interface DiscoveryBatchIgnoreResponse {
+  ignored_count: number
+  skipped_count: number
+  items: DiscoveryCandidateItem[]
+}
+
+export interface DiscoveryRestoreResponse {
+  ok: boolean
+  candidate_id: string
+  source_url: string | null
+  title: string | null
+}
+
+export interface DiscoveryBatchRestoreResponse {
+  restored_count: number
+  skipped_count: number
+  restored_ids: string[]
 }
 
 export interface DiscoveryPatrolResponse {

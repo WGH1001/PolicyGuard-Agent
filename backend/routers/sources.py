@@ -11,14 +11,20 @@ from backend import auth as auth_mod
 from backend.schemas import (
     DiscoveryAiSearchIn,
     DiscoveryAiSearchOut,
+    DiscoveryBatchIgnoreIn,
+    DiscoveryBatchIgnoreOut,
     DiscoveryBatchImportIn,
     DiscoveryBatchImportOut,
+    DiscoveryBatchRestoreIn,
+    DiscoveryBatchRestoreOut,
     DiscoveryCandidateListOut,
     DiscoveryCandidateOut,
     DiscoveryChannelListOut,
+    DiscoveryClearAiOut,
     DiscoveryIgnoreIn,
     DiscoveryPatrolIn,
     DiscoveryPatrolOut,
+    DiscoveryRestoreOut,
     DiscoveryRunListOut,
     PolicySourceCheckOut,
     PolicySourceCreateIn,
@@ -198,6 +204,7 @@ def create_sources_router(session_factory) -> APIRouter:
                         query=body.query,
                         region_codes=body.region_codes,
                         max_candidates=body.max_candidates,
+                        clear_previous_pending=True,
                         actor=actor,
                     )
                     session.commit()
@@ -232,7 +239,7 @@ def create_sources_router(session_factory) -> APIRouter:
         page_size: int = 20,
         user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
     ):
-        _require_admin_actor(user_payload)
+        actor = _require_admin_actor(user_payload)
         _assert_no_query_tenant_id(request)
         with session_factory() as session:
             return disc_svc.list_discovery_candidates(
@@ -242,9 +249,48 @@ def create_sources_router(session_factory) -> APIRouter:
                 discovery_mode=discovery_mode,
                 verification_status=verification_status,
                 dup_status=dup_status,
+                current_user_sub=actor.get('sub'),
                 page=page,
                 page_size=page_size,
             )
+
+    @router.post('/discovery/candidates/clear-ai', response_model=DiscoveryClearAiOut)
+    async def clear_ai_discovery_candidates(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception:
+            raw = {}
+        if raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+
+        with session_factory() as session:
+            try:
+                cleared = disc_svc.clear_ai_pending_candidates(session, owner_sub=actor.get('sub'))
+                from backend.models import AuditLog
+                import json as _json
+                session.add(AuditLog(
+                    user_name=str(actor.get('sub') or 'admin'),
+                    role=str(actor.get('role') or 'admin'),
+                    tenant_id=actor.get('tenant_id'),
+                    action='policy_discovery_clear_ai',
+                    target='discovery_candidates:ai_pending',
+                    detail=_json.dumps({'cleared_count': cleared}, ensure_ascii=False),
+                    created_at=disc_svc._utc_now(),
+                ))
+                session.commit()
+                disc_svc.flush_pending_cache_deletes(session)
+                return {'ok': True, 'cleared_count': cleared}
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
 
     @router.post('/discovery/candidates/batch-import', response_model=DiscoveryBatchImportOut)
     async def batch_import_discovery_candidates(
@@ -270,6 +316,95 @@ def create_sources_router(session_factory) -> APIRouter:
                 result = disc_svc.batch_import_candidates(
                     session,
                     items=[item.model_dump() for item in body.items],
+                    actor=actor,
+                )
+                session.commit()
+                disc_svc.flush_pending_cache_deletes(session)
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/discovery/candidates/batch-ignore', response_model=DiscoveryBatchIgnoreOut)
+    async def batch_ignore_discovery_candidates(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+        try:
+            body = DiscoveryBatchIgnoreIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '批量不再推荐参数不合法') from exc
+
+        with session_factory() as session:
+            try:
+                result = disc_svc.batch_ignore_candidates(
+                    session,
+                    candidate_ids=body.candidate_ids,
+                    status=body.status,
+                    actor=actor,
+                )
+                session.commit()
+                disc_svc.flush_pending_cache_deletes(session)
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/discovery/candidates/batch-restore', response_model=DiscoveryBatchRestoreOut)
+    async def batch_restore_discovery_candidates(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        _assert_no_body_tenant_id(raw)
+        try:
+            body = DiscoveryBatchRestoreIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '批量撤回参数不合法') from exc
+
+        with session_factory() as session:
+            try:
+                result = disc_svc.batch_restore_candidates(
+                    session,
+                    candidate_ids=body.candidate_ids,
+                    actor=actor,
+                )
+                session.commit()
+                disc_svc.flush_pending_cache_deletes(session)
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/discovery/candidates/{candidate_id}/restore', response_model=DiscoveryRestoreOut)
+    async def restore_discovery_candidate(
+        candidate_id: str,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        with session_factory() as session:
+            try:
+                result = disc_svc.restore_candidate(
+                    session,
+                    candidate_id=candidate_id,
                     actor=actor,
                 )
                 session.commit()

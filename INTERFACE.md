@@ -373,6 +373,12 @@ class GateResult:
   - `docker-compose.yml` 移除 `searxng` 的 `profiles: ["search"]`，默认拉起五容器（`nginx`/`app`/`postgres`/`redis`/`searxng`）；镜像引用统一为 `docker.io/searxng/searxng:latest`，仅 `expose: ["8080"]`（不映射宿主机端口），保留 `./deploy/searxng:/etc/searxng:rw`，新增内网自探活 `healthcheck`（`wget` / `python3 urllib` 双兜底）；`app.depends_on` 严禁依赖 `searxng`；
   - 环境变量默认口径：`docker-compose.yml`、`docker-compose.prod.yml`、`.env.example`（清理末尾重复键）与 `deploy/.env.prod.example` 统一 `DISCOVERY_SEARCH_PROVIDER=auto`、`DISCOVERY_SEARCH_ENDPOINT=http://searxng:8080/search`（改用商业 API 可配 `DISCOVERY_SEARCH_API_KEY`，置空且无 Key 关闭工具 C）；
   - `scripts/package_offline_bundle.py` 的 `images_spec` 补入第 5 项 `('docker.io/searxng/searxng:latest', 'searxng-latest.tar.gz')`，随包携带 `deploy/searxng/settings.yml`；`deploy/install.sh` 与 `deploy/uninstall.sh` 更新五容器文案并在启动前安全放权 `deploy/searxng`。
+- C9.9 政策发现全国地区与搜索体验优化契约：
+  - 会话级 AI 临时结果与多管理员归属隔离：`clear_ai_pending_candidates(session, *, owner_sub)`（不自行 `commit`，走 `after_commit` 延后删盘）严格限定 `discovery_mode='ai_discovery' AND status='pending'` 且所属 `PolicyDiscoveryRun.triggered_by == owner_sub`；`run_ai_policy_discovery(..., clear_previous_pending=True)` 在 Step 1 规划成功后清理本人旧 AI `pending` 并立即 `session.commit()` 释放写锁与删盘；`_build_skip_urls` / `_build_pending_shas` 不再跨管理员跳过他人 `ai_discovery + pending`；`list_discovery_candidates(..., current_user_sub=...)` 仅返回共享记录 + 本人 AI `pending`，并返回 `ignored_count`（严格 `status='ignored' AND dup_status='new'`）与 `ai_pending_count`；
+  - 登出清理与可逆「不再推荐清单」：新增 `POST /api/auth/logout`（`get_optional_user`，仅对有效 `admin` 清理本人 AI `pending`，对非管理员/匿名恒 `200`）；`POST /api/sources/discovery/candidates/{clear-ai,batch-ignore,batch-restore}`（静态路由在 `{candidate_id}` 之前）与 `POST /api/sources/discovery/candidates/{candidate_id}/restore`（全部强制 `require_admin`、禁传 `tenant_id`，撤回写 `policy_discovery_unblock` 审计并物理删除屏蔽行解除跳过）；
+  - 超时/条数/精准度：`_PROXY_TIMEOUT_SECONDS=30.0`、`_DEFAULT_BUDGET_SECONDS=240.0`（告警动态展示 `int(eff_budget)`）、`_DEFAULT_MAX_CANDIDATES=10`、`_HARD_MAX_CANDIDATES=50`（`DiscoveryAiSearchIn.max_candidates` 上限 `50`，前端 `aiSearch`/`runPatrol` 超时 `300000ms`）；工具 A 仅保留 `sc > 0` 命中链接；`core/policy_fetcher.py::_is_index_page` 拦截纯政务导航/索引页（`parse_failed / index_page_rejected`）并扩展全国站点标题后缀正则；`deploy/searxng/settings.yml` 默认仅启用 `bing`（禁用 `baidu`/`sogou`/`360search`）；
+  - 全国标准地区库：`config/china_regions.json`（365 条：`000000` + 31 省/直辖市/自治区 + 333 地级市/州/盟）+ `scripts/migrate_c9_9_regions.py`（仅补缺不覆写，接入 `scripts/init_prod.py`，不改 `init_db()`）；`policy_discovery_agent.py` 解除 4 地区硬锁，支持标准编码/别名/自定义区县园区词注入 `search_queries`（跨省无本地栏目仅搭国家级 `000000` 栏目）；
+  - 前端：`DiscoveryPanel.vue` 升级「不再推荐」+ `ElPopconfirm`、批量不再推荐、「不再推荐清单 (N)」与单条/批量撤回、「清空本次结果」、动态 `facets.regions` + `filterable` + `allow-create` + `:persistent="false"`、拆分为 `isImportable` / `isRowCheckable`；`App.vue` 主动点击退出且 `isAdmin` 时先 `await authApi.logout().catch(() => {})`；`frontend/components.d.ts` 预列 `ElPopconfirm`。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -398,4 +404,5 @@ class GateResult:
 | C9.6b | AI 政策发现 Agent、站内/搜索扩展口、轻量定时巡检与 C9.6a 底座热修 | 已冻结（`9dba3ce`） |
 | C9.7a | 侧栏瘦身、一级菜单拆出、可插拔搜索/SearXNG、文件魔数校验、核心字典明细与一页纸优化 | 已冻结（`a25c3db`） |
 | C9.7b | 按政策分会话流式多轮问答、停止生成、重新生成与 `chat_stream` 连接释放 | 已冻结（`9aa30e5`） |
-| C9.8 | 五容器默认编排、`DISCOVERY_SEARCH_ENDPOINT` 默认直连 SearXNG 与离线 5 镜像打包 | 已冻结（随本轮提交） |
+| C9.8 | 五容器默认编排、`DISCOVERY_SEARCH_ENDPOINT` 默认直连 SearXNG 与离线 5 镜像打包 | 已冻结（`5104f31`） |
+| C9.9 | 政策发现会话级临时结果、可逆不再推荐清单、全国 GB/T 2260 地区库与精准度优化 | 已冻结（随本轮提交） |

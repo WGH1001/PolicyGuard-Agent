@@ -1088,4 +1088,30 @@ def create_auth_router(session_factory) -> APIRouter:
         )
         return {'ok': True, 'message': f'已重置账号「{target_uname}」的登录密码'}
 
+    @router.post('/logout')
+    def logout(user_payload: Optional[dict] = Depends(auth_mod.get_optional_user)):
+        """幂等退出登录：仅对有效管理员清理本人未入库 AI 临时候选与缓存，绝不阻塞退出。"""
+        cleared = 0
+        if (
+            user_payload is not None
+            and user_payload.get('role') == 'admin'
+            and str(user_payload.get('sub') or '').strip()
+        ):
+            from backend.services.policy_discovery import (
+                clear_ai_pending_candidates,
+                flush_pending_cache_deletes,
+            )
+            owner_sub = str(user_payload['sub']).strip()
+            session = session_factory()
+            try:
+                cleared = clear_ai_pending_candidates(session, owner_sub=owner_sub)
+                session.commit()
+                flush_pending_cache_deletes(session)
+            except Exception:
+                session.rollback()
+                cleared = 0
+            finally:
+                session.close()
+        return {'ok': True, 'cleared_ai_candidates': cleared}
+
     return router

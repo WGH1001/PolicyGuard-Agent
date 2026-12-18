@@ -24,12 +24,16 @@ import type {
   CoreDictionaryDetailOut,
   DiscoveryAiSearchPayload,
   DiscoveryAiSearchResponse,
+  DiscoveryBatchIgnoreResponse,
   DiscoveryBatchImportItemPayload,
   DiscoveryBatchImportResponse,
+  DiscoveryBatchRestoreResponse,
   DiscoveryCandidateItem,
   DiscoveryCandidateListResponse,
   DiscoveryChannelListResponse,
+  DiscoveryClearAiResponse,
   DiscoveryPatrolResponse,
+  DiscoveryRestoreResponse,
   DiscoveryRunListResponse,
   EnterpriseCreatePayload,
   EnterpriseFacets,
@@ -117,6 +121,9 @@ export const authApi = {
   },
   me(): Promise<MeResponse> {
     return get<MeResponse>('/auth/me')
+  },
+  logout(): Promise<{ ok: boolean; cleared_ai_candidates: number }> {
+    return post<{ ok: boolean; cleared_ai_candidates: number }>('/auth/logout')
   },
   async changePassword(payload: ChangePasswordRequest): Promise<ChangePasswordResponse> {
     return post<ChangePasswordResponse>('/auth/password', payload)
@@ -670,7 +677,7 @@ export const sourceApi = {
     channel_ids?: string[]
     limit_per_channel?: number
   }): Promise<DiscoveryPatrolResponse> {
-    return post<DiscoveryPatrolResponse>('/sources/discovery/patrol', payload || {}, { timeout: 150000 })
+    return post<DiscoveryPatrolResponse>('/sources/discovery/patrol', payload || {}, { timeout: 300000 })
   },
   discoveryRuns(limit = 20): Promise<DiscoveryRunListResponse> {
     return get<DiscoveryRunListResponse>('/sources/discovery/runs', { params: { limit } })
@@ -689,8 +696,31 @@ export const sourceApi = {
   batchImportCandidates(items: DiscoveryBatchImportItemPayload[]): Promise<DiscoveryBatchImportResponse> {
     return post<DiscoveryBatchImportResponse>('/sources/discovery/candidates/batch-import', { items }, { timeout: 60000 })
   },
+  clearAiCandidates(): Promise<DiscoveryClearAiResponse> {
+    return post<DiscoveryClearAiResponse>('/sources/discovery/candidates/clear-ai', {})
+  },
+  batchIgnoreCandidates(
+    candidateIds: string[],
+    status: 'ignored' | 'rejected' = 'ignored',
+  ): Promise<DiscoveryBatchIgnoreResponse> {
+    return post<DiscoveryBatchIgnoreResponse>('/sources/discovery/candidates/batch-ignore', {
+      candidate_ids: candidateIds,
+      status,
+    })
+  },
+  restoreCandidate(candidateId: string): Promise<DiscoveryRestoreResponse> {
+    return post<DiscoveryRestoreResponse>(
+      `/sources/discovery/candidates/${encodeURIComponent(candidateId)}/restore`,
+      {},
+    )
+  },
+  batchRestoreCandidates(candidateIds: string[]): Promise<DiscoveryBatchRestoreResponse> {
+    return post<DiscoveryBatchRestoreResponse>('/sources/discovery/candidates/batch-restore', {
+      candidate_ids: candidateIds,
+    })
+  },
   aiSearch(payload: DiscoveryAiSearchPayload): Promise<DiscoveryAiSearchResponse> {
-    return post<DiscoveryAiSearchResponse>('/sources/discovery/ai-search', payload, { timeout: 150000 })
+    return post<DiscoveryAiSearchResponse>('/sources/discovery/ai-search', payload, { timeout: 300000 })
   },
   ignoreCandidate(candidateId: string, status: 'ignored' | 'rejected' = 'ignored'): Promise<DiscoveryCandidateItem> {
     return post<DiscoveryCandidateItem>(

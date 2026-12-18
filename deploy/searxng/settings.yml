@@ -23,9 +23,10 @@ search:
 engines:
   - name: bing
     disabled: false
+  # 易触发验证码/超时，按需开启
   - name: baidu
-    disabled: false
+    disabled: true
   - name: sogou
-    disabled: false
+    disabled: true
   - name: 360search
-    disabled: false
+    disabled: true

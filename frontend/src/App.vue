@@ -19,6 +19,7 @@ import {
   Star,
   User,
 } from '@element-plus/icons-vue'
+import { authApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { BRAND_THEME_OPTIONS, useBrandingStore } from '@/stores/branding'
@@ -80,7 +81,7 @@ function switchPersonalTheme(theme: BrandTheme | null): void {
   ElMessage.success(theme ? '已切换本地预览主题' : '已恢复跟随平台默认主题')
 }
 
-function handleUserCommand(cmd: string): void {
+async function handleUserCommand(cmd: string): Promise<void> {
   if (cmd === 'model-config') {
     modelConfigDialogVisible.value = true
     return
@@ -98,6 +99,9 @@ function handleUserCommand(cmd: string): void {
     return
   }
   if (cmd === 'logout') {
+    if (authStore.isAdmin) {
+      await authApi.logout().catch(() => {})
+    }
     profileStore.clear()
     authStore.logout()
     ElMessage.info('已安全退出登录')

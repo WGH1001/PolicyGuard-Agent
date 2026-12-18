@@ -1,7 +1,7 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.9（2026-12-18）
-> 状态：**C0–C9.8 已全部验收（C9.8 随本轮提交；前序最新 `9aa30e5`）。**
+> 版本：v2.0（2026-12-18）
+> 状态：**C0–C9.9 已全部验收（C9.9 随本轮提交；前序最新 `5104f31`）。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
@@ -15,7 +15,7 @@
 |---|---|
 | 仓库 | `E:\agent\PolicyGuard-Agent` |
 | 分支 | `main` |
-| 最新 commit | 本轮提交 C9.8（前序 `9aa30e5` C9.7b / `a25c3db` C9.7a / `9dba3ce` C9.6b / `d678613` C9.6a / `65c0402` C9.5 / `303dbac` C9） |
+| 最新 commit | 本轮提交 C9.9（前序 `5104f31` C9.8 / `9aa30e5` C9.7b / `a25c3db` C9.7a / `9dba3ce` C9.6b / `d678613` C9.6a / `65c0402` C9.5 / `303dbac` C9） |
 | C1 状态 | **已提交 `966adad`**（13 个文件） |
 | C2 状态 | **已提交 `fbe0237`** + **`f971b4c`** + **`976ee01`**（解除单租户 20 户上限）+ **`92dbb74`**（双湃默认 4 类偏好幂等种子） |
 | C3 状态 | **已提交 `2cf63a6`**；`core/source_guard.py` + `backend/services/{policy,source}.py` + `backend/routers/{policies,sources}.py` + `SourcesPanel.vue` + `PoliciesView.vue` + `AdminSettingsView.vue` + `migrate_c3_sources.py` + `citation_gate.py` 单行兼容 |
@@ -32,21 +32,22 @@
 | C9.6b 状态 | **已提交 `9dba3ce`**；C9.6a 底座热修 + `policy_discovery_agent.py` + `lifespan` 非阻塞防重入定时巡检 + `DISCOVERY_*` 环境变量透传 |
 | C9.7a 状态 | **已提交 `a25c3db`**；`App.vue` 移除 `.sidebar-footer` 并将 `/admin/{discovery,usage,audit}` 升格为一级菜单 + `AdminSettingsView.vue` 精简 4 Tab 及旧 `?tab=` 重定向 + `policy_discovery_agent.py` 可插拔搜索（`auto`/`searxng`/`bocha`/`zhipu`/`qianfan`）+ `deploy/searxng/settings.yml`（`--profile search`）+ `core/policy_fetcher.py` `.pdf`/`.docx` 魔数校验 + `GET /api/dictionaries/core/{kind}` + `DictionaryPanel.vue` 明细展开 + `HandoutView.vue` A4 紧凑去重 |
 | C9.7b 状态 | **已提交 `9aa30e5`**；`core/llm_gateway.py::chat_stream` 补充 `finally` 关闭上游 `stream_iter` + `QaAskIn`/`QaAskStreamIn.history_turns`（`0..5`，流式默认 `3`）+ `backend/services/qa.py`（`_load_qa_history`、`_StreamDelimiterFilter`、`ask_policy_qa_stream`、三道 0-Token 拦截与引用闸门覆盖落库规范拒答、单次记账）+ `POST /api/qa/ask/stream`（线程队列桥接 + 断连检测不落库）+ `frontend/src/api/sse.ts` + `QaView.vue` 双栏按政策分会话流式重构（停止生成/重新生成） |
-| C9.8 状态 | **已验收随本轮提交**；`docker-compose.yml` 移除 `searxng` `profiles` 默认拉起五容器（`nginx`/`app`/`postgres`/`redis`/`searxng`），仅 `expose: ["8080"]`、增加内网 `healthcheck` 且 `app` 不依赖 `searxng`；`docker-compose*.yml`、`.env.example`（清理末尾重复 `DISCOVERY_SEARCH_*`）与 `deploy/.env.prod.example` 默认 `DISCOVERY_SEARCH_ENDPOINT=http://searxng:8080/search`、`DISCOVERY_SEARCH_PROVIDER=auto`；`package_offline_bundle.py` 增补第 5 镜像 `docker.io/searxng/searxng:latest` -> `searxng-latest.tar.gz`；同步 `install.sh`（含 `deploy/searxng` 权限保障）/`uninstall.sh`/部署手册/`test_c9_deploy.py` |
+| C9.8 状态 | **已提交 `5104f31`**；`docker-compose.yml` 移除 `searxng` `profiles` 默认拉起五容器（`nginx`/`app`/`postgres`/`redis`/`searxng`），仅 `expose: ["8080"]`、增加内网 `healthcheck` 且 `app` 不依赖 `searxng`；`docker-compose*.yml`、`.env.example` 与 `deploy/.env.prod.example` 默认 `DISCOVERY_SEARCH_ENDPOINT=http://searxng:8080/search`、`DISCOVERY_SEARCH_PROVIDER=auto`；`package_offline_bundle.py` 增补第 5 镜像 `docker.io/searxng/searxng:latest` -> `searxng-latest.tar.gz`；同步 `install.sh`/`uninstall.sh`/部署手册/`test_c9_deploy.py` |
+| C9.9 状态 | **已验收随本轮提交**；`clear_ai_pending_candidates` 按 `triggered_by` 隔离与先提交后删盘 + `run_ai_policy_discovery(clear_previous_pending=True)` Step 1 后即时提交 + 不跨管理员跳过他人 AI `pending` + `POST /api/auth/logout` + `clear-ai`/`batch-ignore`/`batch-restore`/`restore` + `policy_discovery_unblock` 审计 + `30s/240s/10/50` 上限 + 工具 A 严控 `sc > 0` + 导航索引页拦截 + `searxng` 仅留 `bing` + `config/china_regions.json`（365 条）与 `migrate_c9_9_regions.py` + `DiscoveryPanel.vue` 重构（不再推荐清单/撤回/`ElPopconfirm`/动态全量地区/`:persistent="false"`） |
 | 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，`PRIVATE_API_KEY` 已配置）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
-| C4–C9.8 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`C9`（`303dbac`）；`C9.5`（`65c0402`）；`C9.6a`（`d678613`）；`C9.6b`（`9dba3ce`）；`C9.7a`（`a25c3db`）；`C9.7b`（`9aa30e5`）；`C9.8`（随本轮提交） |
+| C4–C9.9 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`C9`（`303dbac`）；`C9.5`（`65c0402`）；`C9.6a`（`d678613`）；`C9.6b`（`9dba3ce`）；`C9.7a`（`a25c3db`）；`C9.7b`（`9aa30e5`）；`C9.8`（`5104f31`）；`C9.9`（随本轮提交） |
 | PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
-| 下一 AI 首条纪律 | **C0–C9.8 已全部完成入库；随后按需推进人工复核发布解读、C9.5 旧断言/SearXNG 上游引擎调优及 C10 验收交付。未确认前不得 commit/amend。** |
+| 下一 AI 首条纪律 | **C0–C9.8 已全部完成入库（`5104f31`）；C9.9 已实现待审查侧复核提交；随后按需推进人工复核发布解读、C9.5 旧断言/SearXNG `duckduckgo` 引擎调优及 C10 验收交付。未确认前不得 commit/amend。** |
 
 ### 0.2 实测快照（2026-12-18）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | 标准容器化 `pytest tests/ -q`（带 `-e ENABLE_DEMO_QUICK_LOGIN=0` 与 C9.8 实时文件挂载）→ **144 passed in 167.47s**（0 warnings，含 `test_c9_deploy.py` 7 项与 `test_qa.py` 50 题评测） |
-| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，本地 `built in 6.67s`、容器镜像构建 `built in 7.71s`（`index-CFR-Bs4y.js` `310.13 kB` / `index-ML0FJ0lQ.css` `87.19 kB` / `vendor-element-plus` `434.98 kB`） |
+| Python 测试 | 容器化全量 `pytest tests/ -q`（带 `-e ENABLE_DEMO_QUICK_LOGIN=0` 与 `deploy:ro`）→ **149 passed in 171.13s**（0 warnings）；挂载 `frontend/src:ro` 与 `components.d.ts:ro` 定向跑 `test_c9_9_discovery_experience.py` → **5 passed in 7.14s** |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，本地 `built in 7.79s`、容器镜像构建 `built in 8.90s`（`index-BROvvPtS.js` `315.20 kB` / `index-M6ekMQ50.css` `87.20 kB` / `vendor-element-plus-BW0pD211.js` `438.68 kB`） |
 | 五容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx` healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy、`policyguard-searxng`（`docker.io/searxng/searxng:latest`，仅内网 `8080/tcp`）healthy |
 | Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（`http://127.0.0.1:8084/` 200，`/api/health/ready` 200） |
-| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `migrate_c2_enterprise` 至 `migrate_c9_6_discovery` 全部迁移及 `init_prod.py --skip-import`（均二次执行幂等无新增） |
+| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `migrate_c2_enterprise` 至 `migrate_c9_9_regions`（`regions` 共 **366 行**，含 365 条标准区划及 1 条既有行）及 `init_prod.py --skip-import`（均二次执行幂等无新增） |
 | 本地裸跑后端 | 约定端口 `8020`；当前未启动。需要时：`uvicorn backend.main:app --host 127.0.0.1 --port 8020` |
 | 健康检查 | `http://127.0.0.1:8084/api/health/ready` → `{"status":"ready","checks":{"database":"ok","redis":"ok"},"version":"0.1.0"}` |
 | 容器数据 | 全局政策库：**188 政策**（基线 `pi_export_20261211` 167 篇未动，含 36 `link_only`；增量 `beijing_2027_batch` **21/21 篇** / 21 文件 / 1,424 条款 / 57 `policy_industries` / 6 `application_windows`，`sha_bad=0`/`slice_bad=0`/`cl_sha_bad=0`）；演示企业：`北京双湃智安`（`110000` / `I65` / `confirmed` / `is_active=true` / 默认 4 类 `policy_types=['资质认定','财政补贴','税收优惠','研发创新']`，`strong=9`/`possible=10`/`closed_excluded=9`） |
@@ -63,7 +64,8 @@
 | C9.6b 实测 | 已提交 `9dba3ce`；`pytest tests/ -q` **135 passed**（0 warnings）；`test_c9_deploy.py` **7 passed**；`8084` 四容器 healthy |
 | C9.7a 实测 | 已提交 `a25c3db`；`pytest tests/ -q` **139 passed**；前端构建绿 |
 | C9.7b 实测 | 已提交 `9aa30e5`；标准容器化 `pytest tests/ -q` **144 passed in 159.85s**（0 warnings）；挂载 `frontend/src:ro` 定向 `test_c9_7b_qa_stream.py + test_qa.py` **9 passed in 10.30s**；`8084` 健康检查 `200`、Nginx `proxy_buffering off` 与未登录 `401` 校验通过 |
-| C9.8 实测 | 开发与生产 `docker compose config --quiet` 均通过；容器内 Debian `bash -n deploy/{install,ctl,uninstall}.sh` 通过；`package_offline_bundle.py --dry-run` 返回 5 镜像（含 `images/searxng-latest.tar.gz`）与 `deploy/searxng/settings.yml`（432 项）；实机拉取 `docker.io/searxng/searxng:latest` 后五容器全部 `healthy`，`policyguard-app -> http://searxng:8080/search?q=site:gov.cn&format=json` 返回 `200`（`37` 条结果）；重启 `nginx` 刷新上游 IP 后 `8084` 恢复 `200 ready` |
+| C9.8 实测 | 已提交 `5104f31`；`pytest tests/ -q` **144 passed in 167.47s**（0 warnings）；开发与生产 Compose 校验、`bash -n`、5 镜像 `dry-run`（432 项）与五容器 `healthy` 均通过 |
+| C9.9 实测 | 容器化全量 `pytest tests/ -q` **149 passed in 171.13s**（0 warnings）；挂载 `frontend/src:ro` + `components.d.ts:ro` 跑 `test_c9_9_discovery_experience.py` **5 passed in 7.14s**；`vue-tsc --noEmit && vite build` 绿（`built in 7.79s`）；PG16 `migrate_c9_9_regions.py` 双跑（`inserted: 360 -> 0, skipped: 5 -> 365, total_after: 366`）与 `init_prod.py --skip-import` 双跑幂等；`package_offline_bundle.py --skip-images --dry-run`（434 项）含 `config/china_regions.json` 与 `scripts/migrate_c9_9_regions.py`；五容器全部 `healthy`，`8084` 返回 `200 ready` 并提供新包 `index-BROvvPtS.js`，精简后 `app -> searxng` 返回 `200`（`30` 条结果，无 `baidu`/`sogou`/`360search` 报错） |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
 
 **容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**
@@ -190,8 +192,8 @@ docker compose run --rm --no-deps `
 
 ## 3. 下一步
 
-1. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），推进 C10（验收材料与演示视频）；另可按需评估是否清理 `tests/test_c9_5_usage_theme.py:409` 中 C9.7a 迁移遗留的 `UsageCostPanel` 旧断言，以及排查 `deploy/searxng/settings.yml` 中 `baidu`/`sogou` 上游解析异常日志。
-2. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），推进 C10（验收材料与演示视频）。
+1. 复核提交 **C9.9**（政策发现会话级临时结果、可逆不再推荐清单、全国 GB/T 2260 地区库与精准度优化）。
+2. 人工在 `/admin/review` 复核发布 `POL-BJ27-001`（或预生成 20–30 条北京政策解读），推进 C10（验收材料与演示视频）；另可按需评估清理 `tests/test_c9_5_usage_theme.py:409` 中 C9.7a 迁移遗留的 `UsageCostPanel` 旧断言及在 `deploy/searxng/settings.yml` 显式禁用偶发超时的 `duckduckgo`。
 
 ## 4. 当前风险
 

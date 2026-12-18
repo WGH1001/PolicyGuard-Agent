@@ -48,7 +48,18 @@ _H1_RE = re.compile(r'<h1[^>]*>([\s\S]*?)</h1>', re.IGNORECASE)
 _TAG_STRIP_RE = re.compile(r'<[^>]+>')
 _SITE_SUFFIX_RE = re.compile(
     r'[\s\-_|—]+(?:首都之窗|中国政府网|中华人民共和国[\u4e00-\u9fff]+|北京市[\u4e00-\u9fff]+'
-    r'|辽宁省[\u4e00-\u9fff]+|沈阳市[\u4e00-\u9fff]+|政务公开|政策法规|门户网站).*$'
+    r'|辽宁省[\u4e00-\u9fff]+|沈阳市[\u4e00-\u9fff]+'
+    r'|[\u4e00-\u9fff]{2,20}(?:人民政府|政务服务网|政府门户网站|门户网站|政务公开|政策法规)'
+    r'|政务公开|政策法规|门户网站).*$'
+)
+_INDEX_PAGE_TITLES = frozenset({
+    '政务公开', '政策文件', '其他政策文件', '通知公告', '政策法规', '政府信息公开',
+    '信息公开', '规范性文件', '部门文件', '政策解读', '工作动态', '专栏首页',
+    '法规文件', '文件通知', '政策列表', '首页',
+})
+_SUBSTANTIVE_POLICY_MARKERS = (
+    '第一条', '一、', '（一）', '各有关单位', '现印发', '印发给你们',
+    '申报条件', '申报指南', '申报时间', '补贴标准', '资助金额',
 )
 _ISSUER_RE = re.compile(r'(?:发文机关|发布机构|发布单位)\s*[:：]\s*([^\n\r|；;]{2,64})')
 _PUB_DATE_HINT_RE = re.compile(
@@ -287,6 +298,32 @@ def _validate_file_magic(raw_bytes: bytes, ext: str) -> Optional[str]:
     return None
 
 
+def _is_index_page(raw_bytes: bytes, ext: str, meta: dict[str, Any], extracted_text: str) -> bool:
+    """确定性识别疑似政务栏目导航/索引页（非具体政策正文）。"""
+    if (ext or '').lower() not in ('.html', '.htm'):
+        return False
+    if meta.get('document_no'):
+        return False
+    body = extracted_text or ''
+    if any(mk in body for mk in _SUBSTANTIVE_POLICY_MARKERS):
+        return False
+
+    candidates: list[str] = []
+    meta_title = str(meta.get('title') or '').strip()
+    if meta_title:
+        candidates.append(_SITE_SUFFIX_RE.sub('', meta_title).strip())
+    if raw_bytes:
+        html_head = _decode_bytes_bj27(raw_bytes[:32768])
+        for pat in (_H1_RE, _TITLE_RE):
+            m = pat.search(html_head)
+            if m:
+                raw_t = re.sub(r'\s+', ' ', _TAG_STRIP_RE.sub('', m.group(1))).strip()
+                cleaned_t = _SITE_SUFFIX_RE.sub('', raw_t).strip()
+                if cleaned_t:
+                    candidates.append(cleaned_t)
+    return any(c in _INDEX_PAGE_TITLES for c in candidates if c)
+
+
 def fetch_and_extract_policy(
     url: str,
     *,
@@ -396,6 +433,22 @@ def fetch_and_extract_policy(
         default_region_name=default_region_name,
         default_policy_type=default_policy_type,
     )
+    if _is_index_page(raw_bytes, ext, meta, extracted):
+        return {
+            'ok': False,
+            'verification_status': 'parse_failed',
+            'verification_error': 'index_page_rejected: 疑似政务栏目导航/索引页，非具体政策正文',
+            'http_status': fetched['http_status'],
+            'source_url': url,
+            'final_url': fetched['final_url'],
+            'raw_ext': ext,
+            'raw_bytes': b'',
+            'extracted_text': '',
+            'extracted_preview': '',
+            'file_sha256': None,
+            'text_sha256': None,
+            'metadata': {},
+        }
     clean_preview = re.sub(r'\n{3,}', '\n\n', (extracted or '')).strip()[:1500]
     return {
         'ok': True,

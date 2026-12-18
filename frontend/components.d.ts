@@ -37,6 +37,7 @@ declare module 'vue' {
     ElMenuItem: typeof import('element-plus/es/components/menu/index')['ElMenuItem']
     ElOption: typeof import('element-plus/es/components/select/index')['ElOption']
     ElPagination: typeof import('element-plus/es/components/pagination/index')['ElPagination']
+    ElPopconfirm: typeof import('element-plus/es/components/popconfirm/index')['ElPopconfirm']
     ElRadioButton: typeof import('element-plus/es/components/radio/index')['ElRadioButton']
     ElRadioGroup: typeof import('element-plus/es/components/radio/index')['ElRadioGroup']
     ElResult: typeof import('element-plus/es/components/result/index')['ElResult']

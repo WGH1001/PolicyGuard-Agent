@@ -22,7 +22,7 @@ from urllib.parse import quote_plus, urlparse
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from backend.models import (
@@ -38,12 +38,14 @@ from backend.services.enterprise import EnterpriseServiceError
 from backend.services.llm_usage import attach_llm_usage_hook, record_usage_fallback
 from backend.services.policy_discovery import (
     _check_duplicate,
+    _get_own_ai_run_ids,
     _notify_admins_new_candidates,
     _save_temp_file,
     _serialize_candidate,
     _serialize_run,
     _utc_now,
     cleanup_stale_discovery_cache,
+    clear_ai_pending_candidates,
     load_discovery_channels,
     sync_discovery_channel_sources,
 )
@@ -57,7 +59,6 @@ from core.source_guard import (
     validate_source_url,
 )
 
-ALLOWED_DISCOVERY_REGIONS = ('000000', '110000', '210000', '210100')
 _REGION_KEYWORDS: tuple[tuple[str, str], ...] = (
     ('北京', '110000'),
     ('中关村', '110000'),
@@ -72,12 +73,12 @@ _REGION_KEYWORDS: tuple[tuple[str, str], ...] = (
 _ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _JSON_FENCE_RE = re.compile(r'```(?:json)?\s*([\s\S]*?)```', re.IGNORECASE)
 
-_DEFAULT_MAX_CANDIDATES = 5
-_HARD_MAX_CANDIDATES = 10
+_DEFAULT_MAX_CANDIDATES = 10
+_HARD_MAX_CANDIDATES = 50
 _HARD_MAX_CHANNELS = 6
-_DEFAULT_BUDGET_SECONDS = 50.0
+_DEFAULT_BUDGET_SECONDS = 240.0
 _PROXY_MAX_BYTES = 2 * 1024 * 1024
-_PROXY_TIMEOUT_SECONDS = 10.0
+_PROXY_TIMEOUT_SECONDS = 30.0
 _SEARCH_PROVIDER_DEFAULTS: dict[str, str] = {
     'bocha': 'https://api.bochaai.com/v1/web-search',
     'zhipu': 'https://open.bigmodel.cn/api/paas/v4/web_search',
@@ -254,25 +255,125 @@ def _call_llm_json(
     return _extract_json_dict(str(raw_content or ''))
 
 
+def _region_stem(name: str) -> str:
+    s = (name or '').strip()
+    for suf in ('特别行政区', '维吾尔自治区', '壮族自治区', '回族自治区', '自治区', '地区', '省', '市', '盟'):
+        if s.endswith(suf) and len(s) - len(suf) >= 2:
+            return s[:-len(suf)]
+    return s
+
+
+def _resolve_region_token(
+    raw_token: str,
+    region_rows: list[Region],
+    region_map: dict[str, str],
+) -> tuple[str, str, Optional[str]]:
+    """解析标准 6 位编码、省市名/别名或自定义区县/园区词。
+
+    返回 (standard_code, display_token, custom_query_term_or_none)。
+    """
+    tok = str(raw_token or '').strip()
+    if not tok:
+        return '000000', '', None
+    if tok in region_map:
+        return tok, tok, None
+
+    for r in region_rows:
+        r_name = (r.region_name or '').strip()
+        r_stem = _region_stem(r_name)
+        alias_list = [a.strip() for a in re.split(r'[,，;；\s]+', r.aliases or '') if a.strip()]
+        if tok == r_name or (len(r_stem) >= 2 and tok == r_stem) or tok in alias_list:
+            return r.region_code, r.region_code, None
+
+    best_code = '000000'
+    best_score = (0, 0)
+    for r in region_rows:
+        if r.region_code == '000000':
+            continue
+        r_name = (r.region_name or '').strip()
+        r_stem = _region_stem(r_name)
+        lvl_rank = 2 if (r.level or '') == 'municipal' else 1
+        candidates = [c for c in (r_name, r_stem) if len(c) >= 2]
+        for a in re.split(r'[,，;；\s]+', r.aliases or ''):
+            a_clean = a.strip()
+            if len(a_clean) >= 2:
+                candidates.append(a_clean)
+        for cand_name in candidates:
+            if cand_name in tok:
+                sc = (lvl_rank, len(cand_name))
+                if sc > best_score:
+                    best_score = sc
+                    best_code = r.region_code
+    return best_code, tok, tok
+
+
 def _normalize_plan(
     raw_plan: dict[str, Any],
     clean_query: str,
     requested_regions: Optional[list[str]],
+    region_rows: Optional[list[Region]] = None,
+    region_map: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
-    allowed_set = set(ALLOWED_DISCOVERY_REGIONS)
-    req_regions = [str(r).strip() for r in (requested_regions or []) if str(r).strip() in allowed_set]
-    plan_regions = [
-        str(r).strip()
-        for r in (raw_plan.get('region_codes') or [])
-        if str(r).strip() in allowed_set
-    ]
-    if req_regions:
-        regions = req_regions
-    elif plan_regions:
-        regions = list(dict.fromkeys(plan_regions))
+    rows = list(region_rows or [])
+    rmap = dict(region_map or {r.region_code: r.region_name for r in rows})
+    if not rmap:
+        rmap = {'000000': '全国', '110000': '北京市', '210000': '辽宁省', '210100': '沈阳市'}
+
+    target_codes: list[str] = []
+    display_regions: list[str] = []
+    inject_terms: list[str] = []
+
+    def _add_token(tok: str) -> None:
+        code, disp, custom_term = _resolve_region_token(tok, rows, rmap)
+        if not disp:
+            return
+        if code not in target_codes:
+            target_codes.append(code)
+        if disp not in display_regions:
+            display_regions.append(disp)
+        if custom_term:
+            if custom_term not in inject_terms:
+                inject_terms.append(custom_term)
+        elif code != '000000':
+            r_name = rmap.get(code)
+            if r_name and r_name not in inject_terms:
+                inject_terms.append(r_name)
+
+    req_list = [str(r).strip() for r in (requested_regions or []) if str(r).strip()]
+    if req_list:
+        for tok in req_list:
+            _add_token(tok)
     else:
-        inferred = [code for kw, code in _REGION_KEYWORDS if kw in clean_query]
-        regions = list(dict.fromkeys(inferred)) if inferred else ['000000', '110000']
+        for r_tok in (raw_plan.get('region_codes') or []):
+            s_tok = str(r_tok).strip()
+            if not s_tok:
+                continue
+            code, disp, custom_term = _resolve_region_token(s_tok, rows, rmap)
+            if code in rmap and (s_tok == code or custom_term is None):
+                if code not in target_codes:
+                    target_codes.append(code)
+                if disp not in display_regions:
+                    display_regions.append(disp)
+                if code != '000000' and rmap.get(code) and rmap[code] not in inject_terms:
+                    inject_terms.append(rmap[code])
+        if not target_codes:
+            inferred_codes: list[str] = []
+            for r in rows:
+                if r.region_code == '000000':
+                    continue
+                r_stem = _region_stem(r.region_name)
+                if r.region_name in clean_query or (len(r_stem) >= 2 and r_stem in clean_query):
+                    if r.region_code not in inferred_codes:
+                        inferred_codes.append(r.region_code)
+            for kw, code in _REGION_KEYWORDS:
+                if kw in clean_query and code in rmap and code not in inferred_codes:
+                    inferred_codes.append(code)
+            if inferred_codes:
+                for c in inferred_codes[:4]:
+                    _add_token(c)
+            else:
+                target_codes = ['000000']
+                display_regions = ['000000']
 
     raw_kws = raw_plan.get('keywords') or []
     keywords: list[str] = []
@@ -303,8 +404,23 @@ def _normalize_plan(
     if not search_queries:
         search_queries = [clean_query[:80]]
 
+    if req_list and inject_terms:
+        enriched_queries: list[str] = []
+        for sq in search_queries[:3]:
+            missing_terms = [
+                t for t in inject_terms[:2]
+                if t not in sq and _region_stem(t) not in sq
+            ]
+            if missing_terms:
+                enriched_queries.append(f'{" ".join(missing_terms)} {sq}'.strip()[:80])
+            else:
+                enriched_queries.append(sq)
+        search_queries = enriched_queries
+
     return {
-        'region_codes': regions[:4],
+        'region_codes': display_regions[:6],
+        'target_region_codes': target_codes[:6],
+        'custom_region_terms': [t for t in inject_terms if t not in rmap.values()][:6],
         'keywords': keywords[:8],
         'policy_types': policy_types[:4],
         'search_queries': search_queries[:3],
@@ -521,7 +637,7 @@ def fetch_search_proxy_results(
     if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
         return [], 'DISCOVERY_SEARCH_ENDPOINT 格式不合法'
 
-    eff_limit = max(1, min(20, int(limit or 10)))
+    eff_limit = max(1, min(50, int(limit or 10)))
     if provider == 'searxng':
         q_str = _ensure_site_gov_query(search_query)
         if '{query}' in endpoint:
@@ -617,18 +733,36 @@ def fetch_search_proxy_results(
     return out, None
 
 
-def _build_skip_urls(session: Session) -> set[str]:
+def _build_skip_urls(
+    session: Session,
+    *,
+    owner_sub: Optional[str] = None,
+    include_own_ai_pending: bool = False,
+) -> set[str]:
     skip: set[str] = set()
+    clauses = [
+        PolicyDiscoveryCandidate.status.in_(('ignored', 'rejected')),
+        and_(
+            PolicyDiscoveryCandidate.status == 'pending',
+            PolicyDiscoveryCandidate.discovery_mode != 'ai_discovery',
+        ),
+        PolicyDiscoveryCandidate.verification_status.in_(
+            ('anti_bot', 'ssrf_blocked', 'fake_ip', 'unsupported_mime')
+        ),
+    ]
+    if include_own_ai_pending and owner_sub:
+        own_run_ids = _get_own_ai_run_ids(session, owner_sub)
+        if own_run_ids:
+            clauses.append(
+                and_(
+                    PolicyDiscoveryCandidate.status == 'pending',
+                    PolicyDiscoveryCandidate.discovery_mode == 'ai_discovery',
+                    PolicyDiscoveryCandidate.run_id.in_(own_run_ids),
+                )
+            )
     for s_url, f_url in (
         session.query(PolicyDiscoveryCandidate.source_url, PolicyDiscoveryCandidate.final_url)
-        .filter(
-            or_(
-                PolicyDiscoveryCandidate.status.in_(('pending', 'ignored', 'rejected')),
-                PolicyDiscoveryCandidate.verification_status.in_(
-                    ('anti_bot', 'ssrf_blocked', 'fake_ip', 'unsupported_mime')
-                ),
-            )
-        )
+        .filter(or_(*clauses))
         .all()
     ):
         if s_url and str(s_url).strip():
@@ -644,12 +778,44 @@ def _build_skip_urls(session: Session) -> set[str]:
     return skip
 
 
+def _build_pending_shas(
+    session: Session,
+    *,
+    owner_sub: Optional[str] = None,
+    include_own_ai_pending: bool = False,
+) -> set[str]:
+    clauses = [
+        PolicyDiscoveryCandidate.discovery_mode != 'ai_discovery',
+    ]
+    if include_own_ai_pending and owner_sub:
+        own_run_ids = _get_own_ai_run_ids(session, owner_sub)
+        if own_run_ids:
+            clauses.append(
+                and_(
+                    PolicyDiscoveryCandidate.discovery_mode == 'ai_discovery',
+                    PolicyDiscoveryCandidate.run_id.in_(own_run_ids),
+                )
+            )
+    return {
+        str(r[0]).strip()
+        for r in session.query(PolicyDiscoveryCandidate.file_sha256)
+        .filter(
+            PolicyDiscoveryCandidate.status == 'pending',
+            PolicyDiscoveryCandidate.file_sha256.is_not(None),
+            or_(*clauses),
+        )
+        .all()
+        if r[0]
+    }
+
+
 def run_ai_policy_discovery(
     session: Session,
     *,
     query: str,
     region_codes: Optional[list[str]] = None,
     max_candidates: int = _DEFAULT_MAX_CANDIDATES,
+    clear_previous_pending: bool = True,
     actor: Optional[dict[str, Any]] = None,
     llm_client: Any = None,
     resolver: Optional[Callable[[str], list[str]]] = None,
@@ -667,10 +833,13 @@ def run_ai_policy_discovery(
     eff_max = max(1, min(_HARD_MAX_CANDIDATES, int(max_candidates or _DEFAULT_MAX_CANDIDATES)))
     eff_budget = max(0.05, float(budget_seconds or _DEFAULT_BUDGET_SECONDS))
     t_start = time_fn()
+    actor_sub = str((actor or {}).get('sub') or '').strip() or 'admin'
 
     cleanup_stale_discovery_cache(session)
     all_channels = load_discovery_channels()
     sync_discovery_channel_sources(session, channels=all_channels)
+    region_rows = session.query(Region).order_by(Region.region_code.asc()).all()
+    region_map = {r.region_code: r.region_name for r in region_rows}
 
     now = _utc_now()
     run_id = f'DRUN-AI-{now.strftime("%Y%m%d%H%M%S")}-{uuid4().hex[:6].upper()}'
@@ -679,7 +848,7 @@ def run_ai_policy_discovery(
         run_type='ai_discovery',
         query_text=clean_query[:250],
         status='running',
-        triggered_by=str((actor or {}).get('sub') or 'admin'),
+        triggered_by=actor_sub,
         started_at=now,
     )
     session.add(run)
@@ -692,7 +861,7 @@ def run_ai_policy_discovery(
             'role': 'system',
             'content': (
                 '你是企业政策发现规划助手。请把用户需求拆解为严格 JSON：'
-                '{"region_codes":["000000"|"110000"|"210000"|"210100"],'
+                '{"region_codes":["标准GB/T 2260六位行政区划代码，全国用000000"],'
                 '"keywords":["关键词1","关键词2"],'
                 '"policy_types":["资质认定"|"财政补贴"|"税收优惠"|"研发创新"|"人才支持"|"合规义务"|"融资支持"|"产业扶持"],'
                 '"search_queries":["精简检索词"]}。仅输出 JSON 对象，禁止编造具体网址。'
@@ -717,19 +886,33 @@ def run_ai_policy_discovery(
         run.finished_at = _utc_now()
         session.commit()
         raise
-    plan = _normalize_plan(raw_plan, clean_query, region_codes)
+
+    # Step 1 规划成功后，再按发起管理员归属清空上次 AI 临时候选并立即提交（释放 SQLite 写锁 + 触发物理删缓存）
+    if clear_previous_pending:
+        clear_ai_pending_candidates(session, owner_sub=actor_sub)
+        session.commit()
+
+    plan = _normalize_plan(raw_plan, clean_query, region_codes, region_rows=region_rows, region_map=region_map)
+    target_region_codes = plan.pop('target_region_codes', ['000000'])
+    plan.pop('custom_region_terms', None)
     used_tools: list[str] = []
     alerts: list[dict[str, Any]] = []
     truncated = False
 
     # Step 2: 三路确定性工具收集候选 URL
     enabled_channels = [ch for ch in all_channels if ch.get('enabled', True)]
-    selected_channels = [
+    target_code_set = set(target_region_codes)
+    local_channels = [
         ch for ch in enabled_channels
-        if ch.get('region_code') in set(plan['region_codes'])
+        if ch.get('region_code') in target_code_set and ch.get('region_code') != '000000'
     ]
-    if not selected_channels:
-        selected_channels = enabled_channels
+    national_channels = [ch for ch in enabled_channels if ch.get('region_code') == '000000']
+    if local_channels:
+        selected_channels = [ch for ch in enabled_channels if ch.get('region_code') in target_code_set]
+    elif target_code_set and target_code_set != {'000000'}:
+        selected_channels = national_channels
+    else:
+        selected_channels = national_channels or enabled_channels
     selected_channels = selected_channels[:_HARD_MAX_CHANNELS]
 
     collected: list[dict[str, Any]] = []
@@ -756,7 +939,7 @@ def run_ai_policy_discovery(
     for ch in selected_channels:
         if (time_fn() - t_start) >= eff_budget:
             truncated = True
-            alerts.append({'channel_id': ch['channel_id'], 'status': 'budget_exceeded', 'error': '达到总时间预算，已截断剩余栏目扫描'})
+            alerts.append({'channel_id': ch['channel_id'], 'status': 'budget_exceeded', 'error': f'达到总时间预算（{int(eff_budget)}s），已截断剩余栏目扫描'})
             break
         list_res = safe_fetch_url(
             ch['list_url'],
@@ -782,8 +965,7 @@ def run_ai_policy_discovery(
             sc = _match_score(lk.get('anchor_text') or '', plan['keywords'])
             scored.append((sc, lk))
         scored.sort(key=lambda x: x[0], reverse=True)
-        matched_only = [lk for sc, lk in scored if sc > 0]
-        picked = matched_only if matched_only else [lk for _, lk in scored[:3]]
+        picked = [lk for sc, lk in scored if sc > 0]
         for lk in picked:
             _add_candidate_link({
                 'url': lk['url'],
@@ -845,23 +1027,22 @@ def run_ai_policy_discovery(
                     'anchor_text': lk.get('anchor_text') or '',
                     'channel_id': None,
                     'source_id': None,
-                    'region_code': plan['region_codes'][0] if plan['region_codes'] else '000000',
+                    'region_code': target_region_codes[0] if target_region_codes else '000000',
                     'region_name': None,
                     'policy_type': plan['policy_types'][0] if plan['policy_types'] else '产业扶持',
                 })
 
     # Step 3: 硬上限控制 + 硬验真抓正文 + 立即查重（仅 new 有效条目进 Step 4）
-    skip_urls = _build_skip_urls(session)
-    pending_shas = {
-        str(r[0]).strip()
-        for r in session.query(PolicyDiscoveryCandidate.file_sha256)
-        .filter(
-            PolicyDiscoveryCandidate.status == 'pending',
-            PolicyDiscoveryCandidate.file_sha256.is_not(None),
-        )
-        .all()
-        if r[0]
-    }
+    skip_urls = _build_skip_urls(
+        session,
+        owner_sub=actor_sub,
+        include_own_ai_pending=(not clear_previous_pending),
+    )
+    pending_shas = _build_pending_shas(
+        session,
+        owner_sub=actor_sub,
+        include_own_ai_pending=(not clear_previous_pending),
+    )
 
     fetched_count = 0
     dup_cnt = 0
@@ -873,7 +1054,7 @@ def run_ai_policy_discovery(
             break
         if (time_fn() - t_start) >= eff_budget:
             truncated = True
-            alerts.append({'status': 'budget_exceeded', 'error': '达到发现总时间预算（50s），已截断剩余链接抓捕'})
+            alerts.append({'status': 'budget_exceeded', 'error': f'达到发现总时间预算（{int(eff_budget)}s），已截断剩余链接抓捕'})
             break
         detail_url = item['url']
         if detail_url in skip_urls:
@@ -941,7 +1122,7 @@ def run_ai_policy_discovery(
                     'content': (
                         '你是政策结构化抽取助手。请仅依据下面已验证的官方政策原文前段提取严格 JSON：'
                         '{"title":"政策标题","issuer":"发文机关或null","document_no":"发文字号或null",'
-                        '"region_code":"000000|110000|210000|210100","policy_type":"标准类型",'
+                        '"region_code":"标准GB/T 2260六位行政区划代码，全国用000000","policy_type":"标准类型",'
                         '"published_at":"YYYY-MM-DD或null","deadline":"YYYY-MM-DD或null"}。'
                         '不得编造原文不存在的信息。'
                     ),
@@ -980,8 +1161,8 @@ def run_ai_policy_discovery(
 
         llm_rc = str(llm_meta.get('region_code') or '').strip()
         fallback_rc = str(meta.get('region_code') or item.get('region_code') or '000000').strip()
-        final_rc = llm_rc if llm_rc in ALLOWED_DISCOVERY_REGIONS else fallback_rc
-        if final_rc not in ALLOWED_DISCOVERY_REGIONS:
+        final_rc = llm_rc if llm_rc in region_map else fallback_rc
+        if final_rc not in region_map:
             final_rc = '000000'
         final_rname = region_map.get(final_rc) or meta.get('region_name') or item.get('region_name')
 
