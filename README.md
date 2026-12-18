@@ -1,94 +1,155 @@
 # 策衡（PolicyGuard-Agent）· 企业政策资质预审智能体
 
-> 企业轻量画像 → 三级硬过滤 → 三档相关性匹配 → 五段式解读 + 条款三联引用 → 适用条件自评 → 关注台账/申报日历 → 一页纸速递。
+> **企业轻量画像 → 三级硬过滤 → 三档相关性匹配雷达 → 五段式解读与条款三联引用 → 适用条件自评 → 流式多轮问答 → 关注台账/申报日历 → A4 一页纸速递。**
 > **只做预检与自评，不做资格认定，不承诺申报结果。**
 
-**当前状态（2026-12-11）**：主基座（Contract-Review-Agent v2.0.39）已导入；数据包已导出并核验全绿；**尚未写 PolicyGuard 业务代码**，等待架构方案、页面/路由清单与任务卡确认。
+**当前版本：v0.1.0（2026-12-18） · 基线状态：`C0–C9.10` 全链路已交付 · 155 项全离线自动化测试通过 · Docker 五容器编排（`Nginx` / `App` / `PostgreSQL 16` / `Redis` / `SearXNG`）**
 
 ---
 
-## 一、先读什么
+## 一、核心能力全景（8 大模块）
 
-1. `AGENTS.md` —— 工程红线与协作纪律（必读）。
-2. `docs/architecture/00-架构方案.md` —— 技术选型、模块、数据模型、里程碑。
-3. `docs/architecture/01-页面与路由清单.md` —— 精简后的页面/路由/API。
-4. `docs/architecture/02-核心算法移植蓝本.md` —— `matching` / `citation_gate` 移植细则。
-5. `docs/architecture/03-任务卡总览.md` —— 首轮卡拆分（待确认）。
-6. `docs/migration/数据导出说明.md` —— 167/19,375/177 数据包与导入规则。
+| 模块 | 能力 | 说明与实现约束 |
+|---|---|---|
+| 🏢 **企业画像与智能建档** | 企业轻量建档与切换 | 支持企业名称检索 / 简介智能抽取建档与手工维护；只采集地区、行业、政策类型、关键词、规模与已有资质（不采集财报、社保、审计报告等敏感材料），支持单租户多企业管理与激活切换。 |
+| 📚 **政策库与全国区划** | 188 篇双批次政策 + 366 省市地区 | 内置核验通过的双批次官方政策语料（**188 篇政策 / 362 文件 / 20,799 条款 / 177 金标准条件**），对 36 篇仅外链政策统一标「正文待补充（仅外链）」禁入自动解读；内置标准 GB/T 2260 **366 个**全国省市地区（`config/china_regions.json`）。 |
+| 🎯 **确定性匹配雷达** | 三级硬过滤 + 三档 `Decimal` 打分 | 100% 确定性 Python + `Decimal` 定点计算（地区 / 行业 / 申报窗口 / 有效期过滤与降档因子），按强相关 / 可能相关 / 弱相关输出可解释匹配原因。 |
+| 📝 **解读与引用闸门** | 五段式解读 + 条款三联校验 | LLM 生成结构化五段式政策解读，强制经 `clause_id + char_start/char_end + quote` 逐字切片核验与源文件 SHA256 校验；引文异常或非逐字含事实条目自动进人工复核队列。 |
+| 💬 **自评与流式多轮问答** | 适用条件自评 + 分政策 SSE 问答 | 支持「是 / 否 / 不确定」适用条件自评与缺项汇总；支持按政策分组（含全库综合）多轮 SSE 流式问答（实时吐字、停止生成、重新生成与原文高亮跳转），内置三道 0-Token 拦截，无原文依据或资格裁决类问题显式拒答。 |
+| 📅 **台账、日历与一页纸** | 关注台账 / 申报日历 / Diff / 速递 | 认领政策入关注台账，自动生成 `T-30 / 7 / 3 / 1` 申报日历提醒；支持政策修订条款级 Diff 比对；生成带水印与核验原文二维码的 A4 一页纸速递（核验出处自动去重）。 |
+| 🔍 **政策巡检与 AI 发现** | 18 官方栏目巡检 + AI 发现 Agent | 支持 **18 条**重点官方栏目（`*.gov.cn`）定期巡检与单篇官方 URL 安全直抓（`.pdf`/`.docx` 字节魔数校验 + 导航索引页拦截 + 同篇查重）；AI 政策发现支持 SearXNG 与商业搜索可插拔、会话级 AI 临时候选与退出清理、可逆「不再推荐清单」与批量撤回。 |
+| 💰 **成本看板与平台治理** | 全链路 Token 成本 + 安全/主题底座 | 按「个人配置单价 > 管理员全局参考价表 > 系统默认参考价」逐模型三级回落，统一「元 / 百万 Tokens」精确 `Decimal` 计价（严格区分未配置与 `0` 元免费算力）并支持历史未定价安全回补；具备多租户硬隔离、三角色分权、双锁登录、五分类审计、通知中心、字典管理及三色固定侧栏主题。 |
 
-## 二、基座与目录
+---
 
-```text
-backend/              FastAPI（主基座 Contract v2.0.39）
-core/                 内核（llm_gateway / quote_verifier / statute_verifier / rag / ...）
-frontend/             Vue 3 + Element Plus（主基座壳，后续替换为政策页面）
-config/               models.yaml（inner 锁定）+ 来源白名单 + 匹配权重
-data/migration/       PI 导出数据包（76 MB，未入 git）
-docs/architecture/    架构、页面路由、算法蓝本、任务卡
-E:/agent/Contract-Review-Agent   独立主基座仓库（只读参考）
-docs/cards/           任务卡
-tests/                pytest
-```
+## 二、五容器架构与目录结构
 
-只读参考：
+### 2.1 五容器编排服务
 
-- 原交付包：`E:\agent\05_PI企业政策资质预审助手-王禹翔-未完成\PI-agent交付包\PI-agent`
-- 接管体检副本：`E:\agent\PI-agent-handover-reference`
-- 数据包：`data/migration/pi_export_20261211/`（`VERIFY.json` 全绿）
+| 服务 | 镜像 / 实现 | 网络与端口 | 职责 |
+|---|---|---|---|
+| `nginx` | `nginx:alpine` | 宿主机对外 `0.0.0.0:8084 -> 80`（生产可用 `APP_PORT` 配为 `80`） | 前端静态托管、API 反代与 SSE 流式直通（`proxy_buffering off`） |
+| `app` | `Dockerfile`（Python 3.12 + 前端构建） | 仅容器网络 `8000` | FastAPI 服务端、Core 内核、`init_prod.py` 与可选定时巡检 |
+| `postgres` | `postgres:16-alpine` | 宿主机回环 `127.0.0.1:15434 -> 5432` | PostgreSQL 16 主数据库与数据持久化卷 |
+| `redis` | `redis:7-alpine` | 仅容器网络 `6379` | 限流 / 巡检锁 / 缓存支撑（未配时自动进程内降级） |
+| `searxng` | `docker.io/searxng/searxng:latest` | 仅容器网络 `8080`（不暴露宿主机端口） | 动态政策发现内网搜索引擎，支持按需切换商业搜索接口 |
 
-## 三、数据包（已核验）
-
-| 项 | 数量 |
-|---|---:|
-| 政策 | 167（131 篇有正文，36 篇仅外链，统一标「正文待补充」） |
-| 政策文件 | 341（SHA 全部核对） |
-| 条款 | 19,375（坐标 0 失败） |
-| 金标准条件 | 177（quote SHA 0 失败） |
-| 来源台账 | 14 + 1 条语料来源 |
-| 地区 / 行业 | 6 / 8 |
-| 事项行业映射 / 申报窗口 | 32 / 7 |
-
-> 数据包是一次性导出结果，不提交 git；重新生成见 `scripts/export_pi_data.py`。
-
-## 四、本地运行（C0/C1 已实测）
-
-规划端口（避开已有 BidGuard 8000 / Contract 8079 / WebOperon 8080）：
+### 2.2 仓库目录速览
 
 ```text
-Nginx 入口     http://localhost:8084
-App 内部       app:8000（仅容器网络）
-本地裸跑后端   127.0.0.1:8020
-PostgreSQL16   127.0.0.1:15434
-Redis          redis:6379（仅容器网络）
-
-> 8081 被本机 VMware NAT 全局禁用，严禁使用。
+backend/              FastAPI 服务端（auth / database / models / middleware / routers / services / utils）
+core/                 核心确定性与网关模块（llm_gateway / matching / citation_gate / quote_verifier /
+                      policy_retriever / clause_diff / handout / source_guard / policy_fetcher / ...）
+frontend/             Vue 3 + TypeScript + Element Plus（Vite 构建，深路径按需引入，三套主题切换）
+config/               models.yaml（inner 锁定）+ china_regions.json + discovery_channels.yaml + 权重/白名单
+data/migration/       两批已核验政策数据包（不入镜像无关层；离线包统一打包）
+scripts/              init_prod.py / migrate_c*.py / check_prod_env.py / package_offline_bundle.py / 导入脚本
+deploy/               install.sh / ctl.sh / uninstall.sh / .env.prod.example / nginx/nginx.conf / searxng/settings.yml
+docs/                 architecture/（架构与路由）、cards/（任务卡）、ops/（运维手册）
+tests/                pytest 全离线自动化测试套件
 ```
 
-```powershell
-# 1) 四容器（首次先 cp .env.example .env 并改掉默认密码 / AUTH_SECRET）
+---
+
+## 三、快速启动与本地测试
+
+### 3.1 Docker 五容器一键启动（推荐）
+
+```bash
+# 1. 复制环境变量模板并按需修改口令 / AUTH_SECRET / PRIVATE_API_KEY
+cp .env.example .env
+
+# 2. 构建并拉起五容器
 docker compose up -d --build
-docker ps --format "table {{.Names}}	{{.Status}}	{{.Ports}}"
 
-# 2) 健康检查（8084 已核验 127.0.0.1 / 0.0.0.0 / [::] 均无占用）
-curl http://localhost:8084/api/health/ready
-
-# 3) 本地裸跑后端（可选，端口 8020）
-$env:DATABASE_URL="postgresql+psycopg2://policyguard:<密码>@127.0.0.1:15434/policyguard"
-uvicorn backend.main:app --host 127.0.0.1 --port 8020
-
-# 4) 前端开发（可选，代理到 8020）
-cd frontend; npm run dev
+# 3. 确认五容器均处于 healthy 状态并验证就绪探针
+docker compose ps
+curl http://127.0.0.1:8084/api/health/ready
 ```
 
-> C0 实测：四容器 healthy，`/api/health/ready` 返回 database=ok、redis=ok；`pytest tests` 15 passed；`vue-tsc --noEmit && vite build` 绿。
->
-> C1 实测：SQLite/PG 均导入 167 政策 / 341 文件 / 19,375 条款 / 177 条件；36 篇 `link_only`；导入脚本可重复执行，`pytest` 25 passed。
->
-> **端口说明**：原计划的 `8083` 被本机 `gemini-web2api-go.exe` 占用，C0 收尾已统一改用 `8084`（`127.0.0.1:8084` 实测返回 PolicyGuard 健康响应）；8081 保持禁用。
+访问入口：`http://127.0.0.1:8084`（若本机已存在 PG16 历史卷，新建或升级后可执行 `docker exec policyguard-app python scripts/init_prod.py --skip-import` 运行幂等迁移）。
 
-## 五、边界
+### 3.2 本地开发与测试命令
 
-- **模型**：只能走公司 inner；端点/模型名由 `config/models.yaml` + `MODEL_ENV`/`PRIVATE_API_KEY` 决定，不硬编码；`STRICT_INNER_MODEL_ONLY=true` 拒绝公网与非白名单端点；`reasoning_effort=low`。
-- **数据**：不采集财务报表、员工明细、社保、审计报告、知产证书原件；客户数据不出内网。
-- **结论**：不判断资格、不承诺通过、不替代官方审核；固定免责声明。
-- **参考包**：旧 PI 包只读；不搬 `DEMO_TENANT`、旧路由、旧模型网关、旧前端。
+- **本地裸跑后端 / 前端热重载（可选）**：
+
+  ```powershell
+  # 后端（约定本地开发端口 8020）
+  uvicorn backend.main:app --host 127.0.0.1 --port 8020
+
+  # 前端开发服务（另开终端）
+  cd frontend; npm run dev
+  ```
+
+- **容器化全量离线测试（推荐，宿主机无需装 `.venv`）**：
+
+  ```powershell
+  docker compose run --rm --no-deps `
+    -e POLICYGUARD_ADMIN_PASSWORD=AdminPass123! `
+    -e POLICYGUARD_REVIEWER_PASSWORD=ReviewPass123! `
+    -e POLICYGUARD_READER_PASSWORD=ReaderPass123! `
+    -e ENABLE_DEMO_QUICK_LOGIN=0 `
+    -e REDIS_URL= `
+    -v "${PWD}\tests:/app/tests:ro" `
+    -v "${PWD}\pytest.ini:/app/pytest.ini:ro" `
+    app python -m pytest tests/ -q
+  ```
+
+- **前端类型检查与生产构建**：
+
+  ```powershell
+  cd frontend; npm run build
+  ```
+
+> 说明：测试命令通过 `-e ENABLE_DEMO_QUICK_LOGIN=0` 确保本地 `.env` 中的开发快捷登录开关不会干扰生产安全门禁测试。
+
+---
+
+## 四、内网生产离线打包与部署入口
+
+在完成测试与构建的构建机上生成包含 **5 个容器镜像** 的离线部署包，并在目标内网 Linux 主机一键部署：
+
+```bash
+# 1. 构建机打包（自动校验并汇总 5 镜像 + 前端 dist + 全量配置与双批次语料 + 运维脚本）
+cd frontend && npm run build && cd ..
+docker compose build app
+python scripts/package_offline_bundle.py --version 0.1.0
+
+# 2. 内网目标机解压并一键安装（以 docker-compose.yml + docker-compose.prod.yml 覆写启动）
+tar -xzf policyguard-offline-deploy-0.1.0.tar.gz -C /opt/policyguard
+cd /opt/policyguard && sha256sum -c SHA256SUMS
+chmod +x install.sh ctl.sh uninstall.sh
+./install.sh --prod --host <内网服务器IP> --port 8084
+
+# 3. 常用运维命令
+./ctl.sh status     # 五容器状态与健康检查
+./ctl.sh check      # 生产环境变量安全预检
+./ctl.sh init       # 幂等迁移与政策语料导入校验
+./ctl.sh backup     # PG16 数据库压缩备份
+```
+
+完整步骤、生产口令安全规范（禁开发默认口令、`DEBUG=0`、`ENABLE_API_DOCS=0`、`STRICT_INNER_MODEL_ONLY=true`）与常见故障排查见 [`docs/ops/内网生产部署手册.md`](docs/ops/内网生产部署手册.md)。
+
+---
+
+## 五、文档导航与安全边界
+
+### 5.1 核心文档索引
+
+| 文档 | 用途 |
+|---|---|
+| [`AGENTS.md`](AGENTS.md) | 工程红线、功能铁律与协作提交规范 |
+| [`HANDOVER.md`](HANDOVER.md) | 版本基线、跨环节交接快照、实测数据与复现命令 |
+| [`INTERFACE.md`](INTERFACE.md) | `core` / `backend` 核心签名契约与数据表约定 |
+| [`docs/architecture/00-架构方案.md`](docs/architecture/00-架构方案.md) | 整体架构设计与核心链路说明 |
+| [`docs/architecture/01-页面与路由清单.md`](docs/architecture/01-页面与路由清单.md) | 页面视图、路由权限与 API 清单 |
+| [`docs/ops/内网生产部署手册.md`](docs/ops/内网生产部署手册.md) | 空白 Debian 12 初始化、五容器离线安装、带数据升级、3 分钟回退、ESXi 要点与排障 |
+| [`docs/ops/README.md`](docs/ops/README.md) | 运维目录脚本与手册索引 |
+| [`docs/cards/`](docs/cards/) | `C0–C9.10` 迭代任务卡归档 |
+
+### 5.2 安全、隐私与合规边界
+
+- **模型内网硬锁**：模型调用统一经由 `core/llm_gateway.py` + `config/models.yaml` + `MODEL_ENV` 路由；开启 `STRICT_INNER_MODEL_ONLY=true` 时严格拦截公网及非白名单模型端点，缺配明确报错不静默 fallback，出口执行隐私脱敏，确保客户数据不出内网。
+- **不采集敏感材料**：不采集企业财务报表、研发辅助账、员工明细、社保、审计报告、知产证书原件及申报材料原件。
+- **严格多租户隔离**：政策库与来源台账为全局共享（仅 `admin` 维护），企业画像、匹配、自评、台账、问答与复核记录按 `tenant_id` 强制隔离，跨租户访问统一返回 `404`。
+- **只做预检与自评**：无原文逐字依据必须拒答，不做企业资格裁决、不承诺申报通过、不替代官方审核；用户可见界面与导出物不暴露内部 ID 与系统提示词细节。
