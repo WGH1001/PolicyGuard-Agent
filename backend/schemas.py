@@ -5,9 +5,9 @@ C0 只保留登录、用户/部门管理、审计查询所需模型；业务契�
 """
 from datetime import date
 from decimal import Decimal
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 
 class AuditLogOut(BaseModel):
@@ -1351,6 +1351,10 @@ class LlmUsageModelItemOut(BaseModel):
     pricing_matched: bool = False
     unit_prompt_price: Optional[str] = None
     unit_completion_price: Optional[str] = None
+    unit_prompt_price_per_m: Optional[str] = None
+    unit_completion_price_per_m: Optional[str] = None
+    price_source: Literal['custom', 'yaml_default', 'personal_or_mixed', 'unconfigured'] = 'unconfigured'
+    has_global_override: bool = False
     currency: str = 'CNY'
 
 
@@ -1642,3 +1646,54 @@ class CoreDictionaryDetailOut(BaseModel):
     label: str
     total: int = 0
     items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+# ── C9.10: 自定义模型参考单价（元 / 百万 Tokens）与历史未定价回补 ──────────
+
+class ModelPricingItemOut(BaseModel):
+    model_name: str
+    prompt_price_per_m: str
+    completion_price_per_m: str
+    currency: str = 'CNY'
+    source: Literal['custom', 'yaml_default']
+    has_custom_override: bool = False
+    yaml_prompt_price_per_m: Optional[str] = None
+    yaml_completion_price_per_m: Optional[str] = None
+    updated_by: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class ModelPricingListOut(BaseModel):
+    currency: str = 'CNY'
+    unit: str = '元 / 百万 Tokens'
+    items: list[ModelPricingItemOut] = Field(default_factory=list)
+
+
+class ModelPricingUpsertIn(BaseModel):
+    model_name: str = Field(min_length=1, max_length=128)
+    prompt_price_per_m: Union[str, int, float, Decimal]
+    completion_price_per_m: Union[str, int, float, Decimal]
+    currency: str = Field(default='CNY', max_length=12)
+    backfill_unpriced: bool = False
+
+    @field_validator('prompt_price_per_m', 'completion_price_per_m', mode='before')
+    @classmethod
+    def _reject_bool_or_blank(cls, v: Any) -> Any:
+        if isinstance(v, bool) or v is None:
+            raise ValueError('单价必须为大于等于 0 的有限数值')
+        if isinstance(v, str) and not v.strip():
+            raise ValueError('单价不能为空')
+        return v
+
+
+class ModelPricingUpsertOut(BaseModel):
+    item: ModelPricingItemOut
+    backfilled_count: int = 0
+
+
+class ModelPricingDeleteOut(BaseModel):
+    ok: bool = True
+    model_name: str
+    reverted_to_yaml_default: bool = False
+    fallback_prompt_price_per_m: Optional[str] = None
+    fallback_completion_price_per_m: Optional[str] = None

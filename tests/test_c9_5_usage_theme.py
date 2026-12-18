@@ -405,9 +405,10 @@ def test_frontend_sticky_sidebar_themes_and_code_hygiene():
         branding_ts = (ROOT / 'frontend/src/stores/branding.ts').read_text(encoding='utf-8')
         assert 'BRAND_THEME_OPTIONS' in branding_ts
 
+        admin_usage_view = (ROOT / 'frontend/src/views/AdminUsageView.vue').read_text(encoding='utf-8')
+        assert 'UsageCostPanel' in admin_usage_view
         admin_view = (ROOT / 'frontend/src/views/AdminSettingsView.vue').read_text(encoding='utf-8')
-        assert 'UsageCostPanel' in admin_view
-        assert 'name="usage"' in admin_view
+        assert "usage: '/admin/usage'" in admin_view
 
         comp_dts = (ROOT / 'frontend/components.d.ts').read_text(encoding='utf-8')
         assert 'UsageCostPanel' in comp_dts

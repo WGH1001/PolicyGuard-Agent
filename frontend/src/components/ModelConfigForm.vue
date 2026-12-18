@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { Hide, View } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import { modelConfigApi } from '@/api'
 import type { UserModelConfigOut } from '@/api/types'
 
@@ -58,7 +59,46 @@ const form = reactive({
   model_flagship: 'DeepSeek-V4.1-Flash-1017',
   supports_reasoning_effort: true,
   enabled: true,
+  flash_prompt_price_per_m: null as number | null,
+  flash_completion_price_per_m: null as number | null,
+  flagship_prompt_price_per_m: null as number | null,
+  flagship_completion_price_per_m: null as number | null,
 })
+
+function parseOptionalPrice(raw?: string | null): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const num = Number(raw)
+  return Number.isFinite(num) && num >= 0 ? num : null
+}
+
+function validatePricePair(
+  promptVal: number | null | undefined,
+  completionVal: number | null | undefined,
+  label: string,
+): boolean {
+  const hasIn = promptVal !== null && promptVal !== undefined
+  const hasOut = completionVal !== null && completionVal !== undefined
+  if (hasIn !== hasOut) {
+    ElMessage.warning(`${label}的输入单价与输出单价须同时填写或同时留空`)
+    return false
+  }
+  if (hasIn && (!Number.isFinite(promptVal) || promptVal < 0)) {
+    ElMessage.warning(`${label}输入单价必须大于等于 0`)
+    return false
+  }
+  if (hasOut && (!Number.isFinite(completionVal) || completionVal < 0)) {
+    ElMessage.warning(`${label}输出单价必须大于等于 0`)
+    return false
+  }
+  return true
+}
+
+function resetPriceFields(): void {
+  form.flash_prompt_price_per_m = null
+  form.flash_completion_price_per_m = null
+  form.flagship_prompt_price_per_m = null
+  form.flagship_completion_price_per_m = null
+}
 
 function handlePresetChange(presetKey: string): void {
   const found = MODEL_PRESETS.find((p) => p.key === presetKey)
@@ -68,6 +108,7 @@ function handlePresetChange(presetKey: string): void {
   form.model_flash = found.model_flash
   form.model_flagship = found.model_flagship
   form.supports_reasoning_effort = found.supports_reasoning_effort
+  resetPriceFields()
 }
 
 async function loadConfig(): Promise<void> {
@@ -86,6 +127,10 @@ async function loadConfig(): Promise<void> {
       form.model_flagship = data.model_flagship
       form.supports_reasoning_effort = data.supports_reasoning_effort
       form.enabled = data.enabled
+      form.flash_prompt_price_per_m = parseOptionalPrice(data.flash_prompt_price_per_m)
+      form.flash_completion_price_per_m = parseOptionalPrice(data.flash_completion_price_per_m)
+      form.flagship_prompt_price_per_m = parseOptionalPrice(data.flagship_prompt_price_per_m)
+      form.flagship_completion_price_per_m = parseOptionalPrice(data.flagship_completion_price_per_m)
       const matched = MODEL_PRESETS.find((p) => p.base_url === data.base_url)
       selectedPresetKey.value = matched ? matched.key : 'custom'
     } else {
@@ -110,6 +155,12 @@ async function handleTest(): Promise<void> {
     ElMessage.warning('请输入 API Key 后再测试连接')
     return
   }
+  if (!validatePricePair(form.flash_prompt_price_per_m, form.flash_completion_price_per_m, '快速模型')) {
+    return
+  }
+  if (!validatePricePair(form.flagship_prompt_price_per_m, form.flagship_completion_price_per_m, '旗舰模型')) {
+    return
+  }
   testing.value = true
   try {
     const data = await modelConfigApi.testConnection({
@@ -119,6 +170,10 @@ async function handleTest(): Promise<void> {
       model_flash: form.model_flash,
       model_flagship: form.model_flagship || form.model_flash,
       supports_reasoning_effort: form.supports_reasoning_effort,
+      flash_prompt_price_per_m: form.flash_prompt_price_per_m ?? null,
+      flash_completion_price_per_m: form.flash_completion_price_per_m ?? null,
+      flagship_prompt_price_per_m: form.flagship_prompt_price_per_m ?? null,
+      flagship_completion_price_per_m: form.flagship_completion_price_per_m ?? null,
     })
     const tipText = data.message || `鉴权通过（${data.latency_ms}ms，模型：${data.model}）`
     if (data.model_matched === false) {
@@ -145,6 +200,12 @@ async function handleSave(): Promise<void> {
     ElMessage.warning('首次保存请输入有效的 API Key')
     return
   }
+  if (!validatePricePair(form.flash_prompt_price_per_m, form.flash_completion_price_per_m, '快速模型')) {
+    return
+  }
+  if (!validatePricePair(form.flagship_prompt_price_per_m, form.flagship_completion_price_per_m, '旗舰模型')) {
+    return
+  }
   saving.value = true
   try {
     const data = await modelConfigApi.saveMyConfig({
@@ -155,11 +216,19 @@ async function handleSave(): Promise<void> {
       model_flagship: form.model_flagship || form.model_flash,
       supports_reasoning_effort: form.supports_reasoning_effort,
       enabled: form.enabled,
+      flash_prompt_price_per_m: form.flash_prompt_price_per_m ?? null,
+      flash_completion_price_per_m: form.flash_completion_price_per_m ?? null,
+      flagship_prompt_price_per_m: form.flagship_prompt_price_per_m ?? null,
+      flagship_completion_price_per_m: form.flagship_completion_price_per_m ?? null,
     })
     meta.configured = data.configured
     meta.has_api_key = data.has_api_key
     meta.api_key_masked = data.api_key_masked || ''
     form.api_key = ''
+    form.flash_prompt_price_per_m = parseOptionalPrice(data.flash_prompt_price_per_m)
+    form.flash_completion_price_per_m = parseOptionalPrice(data.flash_completion_price_per_m)
+    form.flagship_prompt_price_per_m = parseOptionalPrice(data.flagship_prompt_price_per_m)
+    form.flagship_completion_price_per_m = parseOptionalPrice(data.flagship_completion_price_per_m)
     ElMessage.success('个人模型配置已保存')
     emit('saved', data)
   } catch (err: unknown) {
@@ -178,6 +247,7 @@ async function handleDelete(): Promise<void> {
     meta.has_api_key = false
     meta.api_key_masked = ''
     form.api_key = ''
+    resetPriceFields()
     emit('saved', null)
     ElMessage.success('已清除个人模型配置，恢复使用系统默认模型')
   } catch (err: unknown) {
@@ -244,10 +314,59 @@ onMounted(loadConfig)
 
       <el-form-item label="快速模型" required>
         <el-input v-model.trim="form.model_flash" placeholder="DeepSeek-V4.1-Flash-1017" maxlength="128" />
+        <div class="price-row">
+          <span class="price-label">输入单价</span>
+          <el-input-number
+            v-model="form.flash_prompt_price_per_m"
+            :min="0"
+            :precision="4"
+            :controls="false"
+            :value-on-clear="null"
+            placeholder="留空继承"
+            class="price-input"
+          />
+          <span class="price-label">输出单价</span>
+          <el-input-number
+            v-model="form.flash_completion_price_per_m"
+            :min="0"
+            :precision="4"
+            :controls="false"
+            :value-on-clear="null"
+            placeholder="留空继承"
+            class="price-input"
+          />
+          <span class="price-unit">元 / 百万 Tokens（可选）</span>
+        </div>
       </el-form-item>
 
       <el-form-item label="旗舰模型" required>
         <el-input v-model.trim="form.model_flagship" placeholder="DeepSeek-V4.1-Flash-1017" maxlength="128" />
+        <div class="price-row">
+          <span class="price-label">输入单价</span>
+          <el-input-number
+            v-model="form.flagship_prompt_price_per_m"
+            :min="0"
+            :precision="4"
+            :controls="false"
+            :value-on-clear="null"
+            placeholder="留空继承"
+            class="price-input"
+          />
+          <span class="price-label">输出单价</span>
+          <el-input-number
+            v-model="form.flagship_completion_price_per_m"
+            :min="0"
+            :precision="4"
+            :controls="false"
+            :value-on-clear="null"
+            placeholder="留空继承"
+            class="price-input"
+          />
+          <span class="price-unit">元 / 百万 Tokens（可选）</span>
+        </div>
+        <div class="price-hint">
+          留空自动继承全局参考价或系统默认价；填写 0 表示内网免费算力；快速与旗舰同名时可只填一组。
+        </div>
       </el-form-item>
 
       <el-form-item label="推理档位">
@@ -292,6 +411,39 @@ onMounted(loadConfig)
 .form-hint {
   margin-left: 10px;
   font-size: 12px;
+  color: #909399;
+}
+
+.price-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.price-label {
+  font-size: 12px;
+  color: #606266;
+  white-space: nowrap;
+}
+
+.price-input {
+  width: 132px;
+}
+
+.price-unit {
+  font-size: 12px;
+  color: #909399;
+  white-space: nowrap;
+}
+
+.price-hint {
+  width: 100%;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
   color: #909399;
 }
 

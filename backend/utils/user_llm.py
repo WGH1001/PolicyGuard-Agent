@@ -3,6 +3,7 @@
 from typing import Optional
 
 from backend.models import User, UserModelConfig
+from backend.services.llm_usage import load_global_pricing_map
 from backend.utils.crypto import decrypt_api_key
 from core import llm_gateway as _llm_gateway_mod
 
@@ -35,6 +36,11 @@ def _load_client_for_user(
         model_flash = str(cfg.model_flash or '').strip()
         model_flagship = str(cfg.model_flagship or model_flash).strip() or model_flash
         supports_effort = bool(cfg.supports_reasoning_effort)
+        fp_in = getattr(cfg, 'flash_prompt_price_per_m', None)
+        fp_out = getattr(cfg, 'flash_completion_price_per_m', None)
+        gp_in = getattr(cfg, 'flagship_prompt_price_per_m', None)
+        gp_out = getattr(cfg, 'flagship_completion_price_per_m', None)
+        global_pricing = load_global_pricing_map(session)
     except Exception:
         return None
     finally:
@@ -51,6 +57,11 @@ def _load_client_for_user(
             model_flash=model_flash,
             model_flagship=model_flagship,
             supports_reasoning_effort=supports_effort,
+            flash_prompt_price_per_m=fp_in,
+            flash_completion_price_per_m=fp_out,
+            flagship_prompt_price_per_m=gp_in,
+            flagship_completion_price_per_m=gp_out,
+            global_pricing=global_pricing,
         )
     except Exception:
         return None

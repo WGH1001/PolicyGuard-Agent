@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
-"""C9.5 · 全链路 LLM Token 用量与参考成本落库服务（独立短会话 + 不阻断异常守卫）。"""
+"""C9.5 / C9.10 · 全链路 LLM Token 用量、三级参考单价管理与历史未定价回补服务。"""
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import logging
 import threading
 import time
 from typing import Any, Callable, Optional
 
+from sqlalchemy import func, inspect
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
-from backend.models import LlmUsageLog
-from core.llm_gateway import _resolve_model_pricing
+from backend.models import LlmUsageLog, ModelPricingConfig
+from core.llm_gateway import _resolve_model_pricing, get_effective_pricing_catalog
 
 _logger = logging.getLogger(__name__)
 
@@ -27,7 +29,8 @@ USAGE_MODULE_LABELS: dict[str, str] = {
     'other': '其他模块',
 }
 USAGE_PRICING_DISCLAIMER = (
-    '费用基于 config/models.yaml 公开或内部参考单价估算，未配置单价的模型仅统计 Token，实际以网关账单为准。'
+    '费用按「个人配置单价 > 管理员全局参考价表 > 系统默认参考价」逐模型估算'
+    '（展示单位：元 / 百万 Tokens）；未配置单价的模型仅统计 Token，实际以网关账单为准。'
 )
 
 _USAGE_DB_WRITE_LOCK = threading.Lock()
@@ -44,6 +47,38 @@ def _safe_decimal_or_none(raw_val: Any) -> Optional[Decimal]:
     return dec if dec.is_finite() else None
 
 
+def format_decimal_plain(raw_val: Any) -> Optional[str]:
+    """用 format(dec, 'f') 去尾零与末尾小数点，严禁 Decimal.normalize() 产生科学计数法。"""
+    dec = _safe_decimal_or_none(raw_val)
+    if dec is None:
+        return None
+    text = format(dec, 'f')
+    if '.' in text:
+        text = text.rstrip('0').rstrip('.')
+    return '0' if text in ('', '-0') else text
+
+
+def per_1k_to_per_m(raw_val: Any) -> Optional[Decimal]:
+    dec = _safe_decimal_or_none(raw_val)
+    if dec is None or dec < Decimal('0'):
+        return None
+    return dec * Decimal('1000')
+
+
+def per_m_to_per_1k(raw_val: Any) -> Optional[Decimal]:
+    dec = _safe_decimal_or_none(raw_val)
+    if dec is None or dec < Decimal('0'):
+        return None
+    return dec / Decimal('1000')
+
+
+def _to_non_negative_price(raw_val: Any, field_label: str) -> Decimal:
+    dec = _safe_decimal_or_none(raw_val)
+    if dec is None or dec < Decimal('0'):
+        raise ValueError(f'{field_label} 必须为大于等于 0 的有限数值')
+    return dec.quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
+
+
 def _resolve_db_bind(session_or_bind: Any) -> Any:
     if session_or_bind is None:
         return None
@@ -55,6 +90,244 @@ def _resolve_db_bind(session_or_bind: Any) -> Any:
     if hasattr(session_or_bind, 'dialect'):
         return session_or_bind
     return None
+
+
+def _has_pricing_table(db_bind: Any) -> bool:
+    if db_bind is None:
+        return False
+    try:
+        return 'model_pricing_configs' in set(inspect(db_bind).get_table_names())
+    except Exception:
+        return False
+
+
+def load_global_pricing_map(session_or_bind: Any) -> dict[str, Any]:
+    """加载管理员全局模型参考价表并转换为 per_1k 结构（表不存在时静默返 {}）。"""
+    db_bind = _resolve_db_bind(session_or_bind)
+    if not _has_pricing_table(db_bind):
+        return {}
+    sf = sessionmaker(bind=db_bind, autocommit=False, autoflush=False, expire_on_commit=False)
+    sess = sf()
+    try:
+        rows = sess.query(ModelPricingConfig).order_by(ModelPricingConfig.id.asc()).all()
+        if not rows:
+            return {}
+        out: dict[str, Any] = {'currency': 'CNY'}
+        for r in rows:
+            p_in_1k = per_m_to_per_1k(r.prompt_price_per_m)
+            p_out_1k = per_m_to_per_1k(r.completion_price_per_m)
+            if p_in_1k is None or p_out_1k is None:
+                continue
+            cur = str(r.currency or 'CNY').strip().upper()[:12] or 'CNY'
+            out['currency'] = cur
+            out[str(r.model_name).strip()] = {
+                'prompt': format(p_in_1k, 'f'),
+                'completion': format(p_out_1k, 'f'),
+            }
+        return out if len(out) > 1 else {}
+    except Exception:
+        return {}
+    finally:
+        sess.close()
+
+
+def get_merged_pricing_view(session: Session) -> dict[str, Any]:
+    """合并管理员全局单价表与 config/models.yaml 默认价，统一按「元 / 百万 Tokens」输出。"""
+    catalog = get_effective_pricing_catalog()
+    cat_currency = str(catalog.get('currency') or 'CNY').strip().upper()[:12] or 'CNY'
+    cat_models: dict[str, dict[str, str]] = (
+        catalog.get('models') if isinstance(catalog.get('models'), dict) else {}
+    )
+    yaml_by_cf: dict[str, dict[str, str]] = {}
+    for m_name, entry in cat_models.items():
+        if not isinstance(entry, dict):
+            continue
+        p_in_m = per_1k_to_per_m(entry.get('prompt'))
+        p_out_m = per_1k_to_per_m(entry.get('completion'))
+        if p_in_m is None or p_out_m is None:
+            continue
+        yaml_by_cf[str(m_name).strip().lower()] = {
+            'model_name': str(m_name).strip(),
+            'prompt_price_per_m': format_decimal_plain(p_in_m) or '0',
+            'completion_price_per_m': format_decimal_plain(p_out_m) or '0',
+            'prompt_per_1k': format(Decimal(str(entry.get('prompt'))), 'f'),
+            'completion_per_1k': format(Decimal(str(entry.get('completion'))), 'f'),
+        }
+
+    custom_rows: list[ModelPricingConfig] = []
+    if _has_pricing_table(_resolve_db_bind(session)):
+        custom_rows = session.query(ModelPricingConfig).order_by(ModelPricingConfig.model_name.asc()).all()
+
+    merged_by_cf: dict[str, dict[str, Any]] = {}
+    for cf, y_info in yaml_by_cf.items():
+        merged_by_cf[cf] = {
+            'model_name': y_info['model_name'],
+            'prompt_price_per_m': y_info['prompt_price_per_m'],
+            'completion_price_per_m': y_info['completion_price_per_m'],
+            'currency': cat_currency,
+            'source': 'yaml_default',
+            'has_custom_override': False,
+            'yaml_prompt_price_per_m': y_info['prompt_price_per_m'],
+            'yaml_completion_price_per_m': y_info['completion_price_per_m'],
+            'updated_by': None,
+            'updated_at': None,
+        }
+
+    for row in custom_rows:
+        cf = str(row.model_name_cf or row.model_name or '').strip().lower()
+        y_info = yaml_by_cf.get(cf)
+        merged_by_cf[cf] = {
+            'model_name': str(row.model_name).strip(),
+            'prompt_price_per_m': format_decimal_plain(row.prompt_price_per_m) or '0',
+            'completion_price_per_m': format_decimal_plain(row.completion_price_per_m) or '0',
+            'currency': str(row.currency or cat_currency).strip().upper()[:12] or cat_currency,
+            'source': 'custom',
+            'has_custom_override': True,
+            'yaml_prompt_price_per_m': y_info['prompt_price_per_m'] if y_info else None,
+            'yaml_completion_price_per_m': y_info['completion_price_per_m'] if y_info else None,
+            'updated_by': row.updated_by,
+            'updated_at': row.updated_at.isoformat() if row.updated_at else None,
+        }
+
+    items = sorted(merged_by_cf.values(), key=lambda x: (0 if x['has_custom_override'] else 1, x['model_name'].lower()))
+    return {
+        'currency': cat_currency,
+        'unit': '元 / 百万 Tokens',
+        'items': items,
+        'by_cf': merged_by_cf,
+        'yaml_by_cf': yaml_by_cf,
+    }
+
+
+def backfill_unpriced_usage_logs(
+    session: Session,
+    *,
+    model_name_cf: str,
+    prompt_price_per_m: Decimal,
+    completion_price_per_m: Decimal,
+    currency: str = 'CNY',
+) -> int:
+    """安全回补：仅更新同模型名（大小写不敏感）且 pricing_matched IS FALSE AND estimated_cost IS NULL 的记录。"""
+    clean_cf = (model_name_cf or '').strip().lower()
+    if not clean_cf:
+        return 0
+    clean_cur = str(currency or 'CNY').strip().upper()[:12] or 'CNY'
+    target_rows = (
+        session.query(LlmUsageLog)
+        .filter(
+            func.lower(LlmUsageLog.model_name) == clean_cf,
+            LlmUsageLog.pricing_matched.is_(False),
+            LlmUsageLog.estimated_cost.is_(None),
+        )
+        .all()
+    )
+    updated = 0
+    for r in target_rows:
+        pt = max(0, int(r.prompt_tokens or 0))
+        ct = max(0, int(r.completion_tokens or 0))
+        cost_dec = (
+            (Decimal(pt) * prompt_price_per_m + Decimal(ct) * completion_price_per_m)
+            / Decimal('1000000')
+        ).quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
+        r.estimated_cost = cost_dec
+        r.pricing_matched = True
+        r.currency = clean_cur
+        updated += 1
+    return updated
+
+
+def upsert_global_model_pricing(
+    session: Session,
+    *,
+    model_name: str,
+    prompt_price_per_m: Any,
+    completion_price_per_m: Any,
+    currency: str = 'CNY',
+    backfill_unpriced: bool = False,
+    updated_by: str = 'admin',
+) -> dict[str, Any]:
+    """幂等新增/更新全局模型参考单价（元 / 百万 Tokens），可选安全回补历史未定价记录。"""
+    clean_name = str(model_name or '').strip()
+    if not clean_name or len(clean_name) > 128:
+        raise ValueError('模型名称长度须为 1~128 个字符')
+    clean_cf = clean_name.lower()
+    p_in_m = _to_non_negative_price(prompt_price_per_m, '输入单价')
+    p_out_m = _to_non_negative_price(completion_price_per_m, '输出单价')
+    clean_cur = str(currency or 'CNY').strip().upper()[:12] or 'CNY'
+    now = datetime.now()
+
+    row = (
+        session.query(ModelPricingConfig)
+        .filter(ModelPricingConfig.model_name_cf == clean_cf)
+        .first()
+    )
+    if row is None:
+        row = ModelPricingConfig(
+            model_name=clean_name,
+            model_name_cf=clean_cf,
+            prompt_price_per_m=p_in_m,
+            completion_price_per_m=p_out_m,
+            currency=clean_cur,
+            updated_by=str(updated_by or 'admin')[:64],
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+    else:
+        row.model_name = clean_name
+        row.prompt_price_per_m = p_in_m
+        row.completion_price_per_m = p_out_m
+        row.currency = clean_cur
+        row.updated_by = str(updated_by or 'admin')[:64]
+        row.updated_at = now
+    session.flush()
+
+    backfilled_count = 0
+    if backfill_unpriced:
+        backfilled_count = backfill_unpriced_usage_logs(
+            session,
+            model_name_cf=clean_cf,
+            prompt_price_per_m=p_in_m,
+            completion_price_per_m=p_out_m,
+            currency=clean_cur,
+        )
+
+    merged = get_merged_pricing_view(session)
+    item = merged['by_cf'][clean_cf]
+    return {
+        'item': item,
+        'backfilled_count': backfilled_count,
+    }
+
+
+def delete_global_model_pricing(
+    session: Session,
+    *,
+    model_name: str,
+) -> dict[str, Any]:
+    """删除全局自定义模型单价覆盖；不存在时抛出 LookupError。"""
+    clean_name = str(model_name or '').strip()
+    clean_cf = clean_name.lower()
+    row = (
+        session.query(ModelPricingConfig)
+        .filter(ModelPricingConfig.model_name_cf == clean_cf)
+        .first()
+    )
+    if row is None:
+        raise LookupError(f'未找到模型「{clean_name}」的全局自定义单价')
+    deleted_name = str(row.model_name)
+    session.delete(row)
+    session.flush()
+
+    merged = get_merged_pricing_view(session)
+    y_info = merged['yaml_by_cf'].get(clean_cf)
+    return {
+        'ok': True,
+        'model_name': deleted_name,
+        'reverted_to_yaml_default': y_info is not None,
+        'fallback_prompt_price_per_m': y_info['prompt_price_per_m'] if y_info else None,
+        'fallback_completion_price_per_m': y_info['completion_price_per_m'] if y_info else None,
+    }
 
 
 def _normalize_module(module: Optional[str]) -> str:
@@ -172,7 +445,7 @@ def attach_llm_usage_hook(
     module: str = 'other',
     target_id: Optional[str] = None,
 ) -> bool:
-    """为 LLMClient 挂载独立短会话用量钩子；不支持 set_usage_hook 的 Mock 返回 False。"""
+    """为 LLMClient 挂载独立短会话用量钩子，并自动注入管理员全局参考单价表（Tier 2）。"""
     if client is None or not callable(getattr(client, 'set_usage_hook', None)):
         return False
     if tenant_id is None:
@@ -180,6 +453,12 @@ def attach_llm_usage_hook(
     db_bind = _resolve_db_bind(session_or_bind)
     if db_bind is None:
         return False
+    set_global = getattr(client, 'set_global_pricing', None)
+    if callable(set_global):
+        try:
+            set_global(load_global_pricing_map(db_bind))
+        except Exception:
+            pass
     hook = _build_usage_writer(
         db_bind,
         tenant_id=int(tenant_id),
@@ -205,7 +484,7 @@ def record_usage_fallback(
     model_name: Optional[str] = None,
     call_type: str = 'chat',
 ) -> bool:
-    """兼容单测中未继承 LLMClient 的简化 Mock 桩，按响应 Token 补记（不与 usage_hook 重复双记）。"""
+    """兼容单测中未继承 LLMClient 的简化 Mock 桩，按响应 Token 补记（自动融入全局参考价表）。"""
     if tenant_id is None or llm_resp is None:
         return False
     db_bind = _resolve_db_bind(session_or_bind)
@@ -230,7 +509,10 @@ def record_usage_fallback(
     pt = max(0, int(raw_pt or 0))
     ct = max(0, int(raw_ct or 0))
     eff_model = str(resp_model or model_name or 'unknown').strip()[:128] or 'unknown'
-    p_in, p_out, matched, currency = _resolve_model_pricing({}, eff_model)
+    global_pricing = load_global_pricing_map(db_bind)
+    p_in, p_out, matched, currency = _resolve_model_pricing(
+        {}, eff_model, global_pricing=global_pricing,
+    )
     if matched and p_in is not None and p_out is not None:
         cost_dec: Optional[Decimal] = (
             (Decimal(pt) * p_in + Decimal(ct) * p_out) / Decimal('1000')

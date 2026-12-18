@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
 > 版本：v1.2（2026-12-15）
-> 状态：**C0–C9（至 `1a9ae65` + 本轮 C9）已全部冻结/提交；下一步进入 C10 验收交付。**
+> 状态：**C0–C9.10（至 `6acf7d9` + 本轮 C9.10）已全部冻结/实现；下一步进入 C10 验收交付。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -379,6 +379,13 @@ class GateResult:
   - 超时/条数/精准度：`_PROXY_TIMEOUT_SECONDS=30.0`、`_DEFAULT_BUDGET_SECONDS=240.0`（告警动态展示 `int(eff_budget)`）、`_DEFAULT_MAX_CANDIDATES=10`、`_HARD_MAX_CANDIDATES=50`（`DiscoveryAiSearchIn.max_candidates` 上限 `50`，前端 `aiSearch`/`runPatrol` 超时 `300000ms`）；工具 A 仅保留 `sc > 0` 命中链接；`core/policy_fetcher.py::_is_index_page` 拦截纯政务导航/索引页（`parse_failed / index_page_rejected`）并扩展全国站点标题后缀正则；`deploy/searxng/settings.yml` 默认仅启用 `bing`（禁用 `baidu`/`sogou`/`360search`）；
   - 全国标准地区库：`config/china_regions.json`（365 条：`000000` + 31 省/直辖市/自治区 + 333 地级市/州/盟）+ `scripts/migrate_c9_9_regions.py`（仅补缺不覆写，接入 `scripts/init_prod.py`，不改 `init_db()`）；`policy_discovery_agent.py` 解除 4 地区硬锁，支持标准编码/别名/自定义区县园区词注入 `search_queries`（跨省无本地栏目仅搭国家级 `000000` 栏目）；
   - 前端：`DiscoveryPanel.vue` 升级「不再推荐」+ `ElPopconfirm`、批量不再推荐、「不再推荐清单 (N)」与单条/批量撤回、「清空本次结果」、动态 `facets.regions` + `filterable` + `allow-create` + `:persistent="false"`、拆分为 `isImportable` / `isRowCheckable`；`App.vue` 主动点击退出且 `isAdmin` 时先 `await authApi.logout().catch(() => {})`；`frontend/components.d.ts` 预列 `ElPopconfirm`。
+- C9.10 自定义模型参考单价（元 / 百万 Tokens）、三级回落与安全回补契约：
+  - 统一口径与精确换算：`config/models.yaml` 与 `_calc_and_record_usage`（`/ Decimal('1000')`）保持原「元 / 千 Tokens」口径；新增个人配置列、全局表与管理接口统一采用「元 / 百万 Tokens」（`*_per_m`），全程走 `Decimal` `×1000 / ÷1000`；`backend/services/llm_usage.py::format_decimal_plain` 用 `format(dec, 'f')` 去尾零与小数点（严禁 `Decimal.normalize()` 产生科学计数法）；严格区分 `NULL`（未配置 → `pricing_matched=False, estimated_cost=None`）与 `0`（免费算力 → `pricing_matched=True, estimated_cost=0.000000`）；
+  - 逐模型三级回落（修复 C9.5 多模型掩蔽缺陷）：`core/llm_gateway.py::_resolve_model_pricing(pricing_map, model_name, global_pricing=None)` 逐模型按 `Tier 1 个人/实例单价 > Tier 2 model_pricing_configs 全局表 > Tier 3 config/models.yaml` 大小写不敏感查找；`LLMClient.set_global_pricing(pricing_map)` 加 `self._lock` 保护；`build_client_from_user_config` 支持可选 4 项 `*_price_per_m` 与 `global_pricing`（`model_flash` 与 `model_flagship` 同名时优先旗舰，否则复用快速）；`attach_llm_usage_hook` 与 `record_usage_fallback` 自动注入 `load_global_pricing_map(db_bind)`（表不存在静默返 `{}`），零入侵解读/问答/建档/发现业务代码；
+  - 数据模型与迁移：`UserModelConfig` 新增 4 个可空 `Numeric(14, 6)` 单价列（`flash_{prompt,completion}_price_per_m`、`flagship_{prompt,completion}_price_per_m`）；新增 `ModelPricingConfig`（`model_pricing_configs` 表，`model_name_cf` 唯一索引）；`scripts/migrate_c9_10_model_pricing.py::migrate(engine=None)` 双兼容 SQLite + PG16 幂等执行并接入 `scripts/init_prod.py`（`c9_10_model_pricing`，不改 `backend/database.py::init_db()`）；
+  - 个人配置路由（`backend/routers/model_config.py`）：`UserModelConfigSaveRequest`、`UserModelConfigTestRequest`、`UserModelConfigOut` 扩充 4 个可选单价字段，配 `mode='before'` 布尔拦截及成对非负校验（同留空或同填 `>= 0` 有限值，否则 `422`）；`backend/utils/user_llm.py::_load_client_for_user` 透传个人 4 项单价与全局表；
+  - 管理员全局单价路由（`backend/routers/platform.py`，全部强制 `require_admin`、写 `AuditLog`）：`GET /api/platform/llm-usage/pricing`（融合 DB 与 YAML）、`PUT /api/platform/llm-usage/pricing`（`ModelPricingUpsertIn`，支持 `backfill_unpriced=True` **仅**回补 `func.lower(model_name) == model_name_cf AND pricing_matched IS FALSE AND estimated_cost IS NULL`，绝不篡改已定价历史；写 `llm_pricing_upsert` 审计）、`DELETE /api/platform/llm-usage/pricing/{model_name:path}`（支持含 `/` 模型名，写 `llm_pricing_delete` 审计）；`GET /api/platform/llm-usage/summary` 的 `by_model` 新增 `unit_prompt_price_per_m`、`unit_completion_price_per_m`、`price_source`（`custom` | `yaml_default` | `personal_or_mixed` | `unconfigured`）、`has_global_override` 并保留原 `unit_prompt_price` / `unit_completion_price` 向后兼容；
+  - 前端：`frontend/src/api/index.ts` `platformApi.{getLlmPricing, upsertLlmPricing, deleteLlmPricing}`（删除 URL 按 `/` 分段 `encodeURIComponent`）；`ModelConfigForm.vue` 增补可选参考单价输入组（`元 / 百万 Tokens`，`0=免费`）；`UsageCostPanel.vue` 统一改为 `元 / 百万 Tokens` 展示与来源标签，新增「新增模型单价」、行内「配置单价 / 同步回补历史未定价记录 / 恢复默认」弹窗及全局参考价目录表。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -405,4 +412,5 @@ class GateResult:
 | C9.7a | 侧栏瘦身、一级菜单拆出、可插拔搜索/SearXNG、文件魔数校验、核心字典明细与一页纸优化 | 已冻结（`a25c3db`） |
 | C9.7b | 按政策分会话流式多轮问答、停止生成、重新生成与 `chat_stream` 连接释放 | 已冻结（`9aa30e5`） |
 | C9.8 | 五容器默认编排、`DISCOVERY_SEARCH_ENDPOINT` 默认直连 SearXNG 与离线 5 镜像打包 | 已冻结（`5104f31`） |
-| C9.9 | 政策发现会话级临时结果、可逆不再推荐清单、全国 GB/T 2260 地区库与精准度优化 | 已冻结（随本轮提交） |
+| C9.9 | 政策发现会话级临时结果、可逆不再推荐清单、全国 GB/T 2260 地区库与精准度优化 | 已冻结（`6acf7d9`） |
+| C9.10 | 自定义模型参考单价（元 / 百万 Tokens）、逐模型三级回落与历史未定价安全回补 | 已冻结（随本轮提交） |

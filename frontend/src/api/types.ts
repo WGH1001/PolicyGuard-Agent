@@ -142,6 +142,10 @@ export interface UserModelConfigOut {
   model_flagship: string
   supports_reasoning_effort: boolean
   enabled: boolean
+  flash_prompt_price_per_m?: string | null
+  flash_completion_price_per_m?: string | null
+  flagship_prompt_price_per_m?: string | null
+  flagship_completion_price_per_m?: string | null
   updated_at?: string | null
 }
 
@@ -153,6 +157,10 @@ export interface UserModelConfigSavePayload {
   model_flagship: string
   supports_reasoning_effort: boolean
   enabled: boolean
+  flash_prompt_price_per_m?: string | number | null
+  flash_completion_price_per_m?: string | number | null
+  flagship_prompt_price_per_m?: string | number | null
+  flagship_completion_price_per_m?: string | number | null
 }
 
 export interface UserModelConfigTestPayload {
@@ -162,6 +170,10 @@ export interface UserModelConfigTestPayload {
   model_flash: string
   model_flagship?: string
   supports_reasoning_effort?: boolean
+  flash_prompt_price_per_m?: string | number | null
+  flash_completion_price_per_m?: string | number | null
+  flagship_prompt_price_per_m?: string | number | null
+  flagship_completion_price_per_m?: string | number | null
 }
 
 export interface UserModelConfigTestResult {
@@ -1431,7 +1443,51 @@ export interface LlmUsageModelItemOut {
   pricing_matched: boolean
   unit_prompt_price?: string | null
   unit_completion_price?: string | null
+  unit_prompt_price_per_m?: string | null
+  unit_completion_price_per_m?: string | null
+  price_source?: 'custom' | 'yaml_default' | 'personal_or_mixed' | 'unconfigured'
+  has_global_override?: boolean
   currency: string
+}
+
+export interface ModelPricingItemOut {
+  model_name: string
+  prompt_price_per_m: string
+  completion_price_per_m: string
+  currency: string
+  source: 'custom' | 'yaml_default'
+  has_custom_override: boolean
+  yaml_prompt_price_per_m?: string | null
+  yaml_completion_price_per_m?: string | null
+  updated_by?: string | null
+  updated_at?: string | null
+}
+
+export interface ModelPricingListOut {
+  currency: string
+  unit: string
+  items: ModelPricingItemOut[]
+}
+
+export interface ModelPricingUpsertPayload {
+  model_name: string
+  prompt_price_per_m: string | number
+  completion_price_per_m: string | number
+  currency?: string
+  backfill_unpriced?: boolean
+}
+
+export interface ModelPricingUpsertOut {
+  item: ModelPricingItemOut
+  backfilled_count: number
+}
+
+export interface ModelPricingDeleteOut {
+  ok: boolean
+  model_name: string
+  reverted_to_yaml_default: boolean
+  fallback_prompt_price_per_m?: string | null
+  fallback_completion_price_per_m?: string | null
 }
 
 export interface LlmUsageDailyItemOut {

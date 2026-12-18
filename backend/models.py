@@ -186,6 +186,10 @@ class UserModelConfig(Base):
     api_key_cipher = Column(Text, nullable=False)
     model_flash = Column(String(128), nullable=False)
     model_flagship = Column(String(128), nullable=False)
+    flash_prompt_price_per_m = Column(Numeric(14, 6), nullable=True)
+    flash_completion_price_per_m = Column(Numeric(14, 6), nullable=True)
+    flagship_prompt_price_per_m = Column(Numeric(14, 6), nullable=True)
+    flagship_completion_price_per_m = Column(Numeric(14, 6), nullable=True)
     supports_reasoning_effort = Column(Boolean, nullable=False, default=False)
     enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
@@ -193,6 +197,22 @@ class UserModelConfig(Base):
                         onupdate=datetime.now)
 
     user = relationship('User')
+
+
+class ModelPricingConfig(Base):
+    """C9.10 · 管理员全局模型参考单价表（单位：元 / 百万 Tokens，大小写不敏感唯一）。"""
+    __tablename__ = 'model_pricing_configs'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    model_name = Column(String(128), nullable=False)
+    model_name_cf = Column(String(128), nullable=False, unique=True, index=True)
+    prompt_price_per_m = Column(Numeric(14, 6), nullable=False)
+    completion_price_per_m = Column(Numeric(14, 6), nullable=False)
+    currency = Column(String(12), nullable=False, default='CNY')
+    updated_by = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)
+    updated_at = Column(DateTime, nullable=False, default=datetime.now,
+                        onupdate=datetime.now)
 
 
 # =============================================================================

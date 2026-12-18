@@ -13,6 +13,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import io
+import json
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -28,6 +29,11 @@ from backend.schemas import (
     LlmUsageModuleItemOut,
     LlmUsageSummaryOut,
     LlmUsageTenantItemOut,
+    ModelPricingDeleteOut,
+    ModelPricingItemOut,
+    ModelPricingListOut,
+    ModelPricingUpsertIn,
+    ModelPricingUpsertOut,
     PlatformBrandingOut,
     PlatformBrandingUpdateIn,
     SecurityPolicyOut,
@@ -36,6 +42,11 @@ from backend.schemas import (
 from backend.services.llm_usage import (
     USAGE_MODULE_LABELS,
     USAGE_PRICING_DISCLAIMER,
+    delete_global_model_pricing,
+    format_decimal_plain,
+    get_merged_pricing_view,
+    per_m_to_per_1k,
+    upsert_global_model_pricing,
 )
 from core.llm_gateway import get_effective_pricing_catalog
 from core.platform_security import (
@@ -487,6 +498,7 @@ def create_platform_router(session_factory) -> APIRouter:
                 int(t.id): str(t.name)
                 for t in session.query(Tenant).all()
             }
+            merged_pricing = get_merged_pricing_view(session)
         finally:
             session.close()
 
@@ -500,6 +512,7 @@ def create_platform_router(session_factory) -> APIRouter:
             for k, v in cat_models.items()
             if isinstance(v, dict)
         }
+        merged_by_cf: dict[str, dict[str, Any]] = merged_pricing.get('by_cf') or {}
 
         total_calls = 0
         total_prompt = 0
@@ -646,7 +659,38 @@ def create_platform_router(session_factory) -> APIRouter:
 
         by_model_out: list[LlmUsageModelItemOut] = []
         for a in sorted(by_model_acc.values(), key=lambda x: (-x['total_tokens'], x['model_name'])):
-            cat_unit = cat_models.get(a['model_name']) or cat_models_cf.get(a['model_name'].lower())
+            m_cf = a['model_name'].lower()
+            cat_unit = cat_models.get(a['model_name']) or cat_models_cf.get(m_cf)
+            m_entry = merged_by_cf.get(m_cf)
+            if m_entry is not None:
+                has_global_override = bool(m_entry.get('has_custom_override'))
+                price_source = 'custom' if has_global_override else 'yaml_default'
+                unit_in_m = m_entry.get('prompt_price_per_m')
+                unit_out_m = m_entry.get('completion_price_per_m')
+                if has_global_override:
+                    unit_in_1k = format_decimal_plain(per_m_to_per_1k(unit_in_m))
+                    unit_out_1k = format_decimal_plain(per_m_to_per_1k(unit_out_m))
+                else:
+                    unit_in_1k = (
+                        str(cat_unit.get('prompt'))
+                        if isinstance(cat_unit, dict) and cat_unit.get('prompt') is not None
+                        else None
+                    )
+                    unit_out_1k = (
+                        str(cat_unit.get('completion'))
+                        if isinstance(cat_unit, dict) and cat_unit.get('completion') is not None
+                        else None
+                    )
+                md_matched = True
+            else:
+                has_global_override = False
+                price_source = 'personal_or_mixed' if a['priced_calls'] > 0 else 'unconfigured'
+                unit_in_m = None
+                unit_out_m = None
+                unit_in_1k = None
+                unit_out_1k = None
+                md_matched = a['priced_calls'] > 0
+
             by_model_out.append(
                 LlmUsageModelItemOut(
                     model_name=a['model_name'],
@@ -658,17 +702,13 @@ def create_platform_router(session_factory) -> APIRouter:
                     estimated_cost_exact=_fmt_usage_cost(a['cost_dec'], a['priced_calls'], '0.0001'),
                     priced_calls=a['priced_calls'],
                     unpriced_calls=a['unpriced_calls'],
-                    pricing_matched=(a['priced_calls'] > 0) or (cat_unit is not None),
-                    unit_prompt_price=(
-                        str(cat_unit.get('prompt'))
-                        if isinstance(cat_unit, dict) and cat_unit.get('prompt') is not None
-                        else None
-                    ),
-                    unit_completion_price=(
-                        str(cat_unit.get('completion'))
-                        if isinstance(cat_unit, dict) and cat_unit.get('completion') is not None
-                        else None
-                    ),
+                    pricing_matched=md_matched,
+                    unit_prompt_price=unit_in_1k,
+                    unit_completion_price=unit_out_1k,
+                    unit_prompt_price_per_m=unit_in_m,
+                    unit_completion_price_per_m=unit_out_m,
+                    price_source=price_source,
+                    has_global_override=has_global_override,
                     currency=a['currency'],
                 )
             )
@@ -853,5 +893,113 @@ def create_platform_router(session_factory) -> APIRouter:
             media_type='text/csv; charset=utf-8',
             headers={'Content-Disposition': f'attachment; filename="llm_usage_logs_{date_tag}.csv"'},
         )
+
+    @router.get('/llm-usage/pricing', response_model=ModelPricingListOut)
+    def list_llm_model_pricing(
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        auth_mod.require_admin(user_payload)
+        session = session_factory()
+        try:
+            merged = get_merged_pricing_view(session)
+            return ModelPricingListOut(
+                currency=merged['currency'],
+                unit=merged['unit'],
+                items=[ModelPricingItemOut(**it) for it in merged['items']],
+            )
+        finally:
+            session.close()
+
+    @router.put('/llm-usage/pricing', response_model=ModelPricingUpsertOut)
+    def upsert_llm_model_pricing(
+        body: ModelPricingUpsertIn,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        admin = auth_mod.require_admin(user_payload)
+        actor_name = str(admin.get('sub') or 'admin')
+        session = session_factory()
+        try:
+            res = upsert_global_model_pricing(
+                session,
+                model_name=body.model_name,
+                prompt_price_per_m=body.prompt_price_per_m,
+                completion_price_per_m=body.completion_price_per_m,
+                currency=body.currency,
+                backfill_unpriced=bool(body.backfill_unpriced),
+                updated_by=actor_name,
+            )
+            session.commit()
+        except ValueError as exc:
+            session.rollback()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except HTTPException:
+            session.rollback()
+            raise
+        except Exception as exc:
+            session.rollback()
+            raise HTTPException(status_code=500, detail='保存全局模型单价失败') from exc
+        finally:
+            session.close()
+
+        item_dict = res['item']
+        auth_mod.record_audit(
+            session_factory,
+            user_name=actor_name,
+            role=str(admin.get('role') or 'admin'),
+            tenant_id=admin.get('tenant_id'),
+            action='llm_pricing_upsert',
+            target=f"model_pricing:{item_dict['model_name']}",
+            detail=json.dumps(
+                {
+                    'model_name': item_dict['model_name'],
+                    'prompt_price_per_m': item_dict['prompt_price_per_m'],
+                    'completion_price_per_m': item_dict['completion_price_per_m'],
+                    'currency': item_dict['currency'],
+                    'backfill_unpriced': bool(body.backfill_unpriced),
+                    'backfilled_count': int(res['backfilled_count']),
+                },
+                ensure_ascii=False,
+            ),
+            category='permission_change',
+        )
+        return ModelPricingUpsertOut(
+            item=ModelPricingItemOut(**item_dict),
+            backfilled_count=int(res['backfilled_count']),
+        )
+
+    @router.delete('/llm-usage/pricing/{model_name:path}', response_model=ModelPricingDeleteOut)
+    def remove_llm_model_pricing(
+        model_name: str,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        admin = auth_mod.require_admin(user_payload)
+        actor_name = str(admin.get('sub') or 'admin')
+        session = session_factory()
+        try:
+            res = delete_global_model_pricing(session, model_name=model_name)
+            session.commit()
+        except LookupError as exc:
+            session.rollback()
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except HTTPException:
+            session.rollback()
+            raise
+        except Exception as exc:
+            session.rollback()
+            raise HTTPException(status_code=500, detail='删除全局模型单价失败') from exc
+        finally:
+            session.close()
+
+        auth_mod.record_audit(
+            session_factory,
+            user_name=actor_name,
+            role=str(admin.get('role') or 'admin'),
+            tenant_id=admin.get('tenant_id'),
+            action='llm_pricing_delete',
+            target=f"model_pricing:{res['model_name']}",
+            detail=json.dumps(res, ensure_ascii=False),
+            category='permission_change',
+        )
+        return ModelPricingDeleteOut(**res)
 
     return router

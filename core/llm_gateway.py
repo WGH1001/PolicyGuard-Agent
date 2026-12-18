@@ -271,8 +271,13 @@ def build_client_from_user_config(
     supports_reasoning_effort: bool = False,
     model_embedding: Optional[str] = None,
     supports_vision: bool = False,
+    flash_prompt_price_per_m: Any = None,
+    flash_completion_price_per_m: Any = None,
+    flagship_prompt_price_per_m: Any = None,
+    flagship_completion_price_per_m: Any = None,
+    global_pricing: Optional[dict[str, Any]] = None,
 ) -> 'LLMClient':
-    """T60 / E12 / E24 根据用户级自定义配置构造 LLMClient 实例（不改既有 get_llm_client 签名）。
+    """T60 / E12 / E24 / C9.10 根据用户级自定义配置构造 LLMClient 实例（不改既有 get_llm_client 签名）。
 
     Args:
         base_url: OpenAI 兼容接口地址（如 https://api.deepseek.com/v1）。
@@ -283,6 +288,9 @@ def build_client_from_user_config(
         model_embedding: 可选向量模型名（E12：配置后激活 L2 混合检索 Rerank；
             缺省 None = 不配置向量模型，检索自动停留 Level 1）。
         supports_vision: E24 是否支持 OpenAI 多模态 image_url 视觉输入（缺省 False）。
+        flash_prompt_price_per_m / flash_completion_price_per_m: 可选快速模型单价（元 / 百万 Tokens）。
+        flagship_prompt_price_per_m / flagship_completion_price_per_m: 可选旗舰模型单价（元 / 百万 Tokens）。
+        global_pricing: 可选全局模型参考价表（元 / 千 Tokens 格式，作为 Tier 2 回落）。
     """
     if not base_url or not str(base_url).strip():
         raise ValueError("base_url 不能为空")
@@ -305,17 +313,41 @@ def build_client_from_user_config(
     if model_embedding and str(model_embedding).strip():
         models_cfg['embedding'] = str(model_embedding).strip()
 
+    pricing_cfg: dict[str, Any] = {}
+    fp_in = _to_non_negative_decimal(flash_prompt_price_per_m)
+    fp_out = _to_non_negative_decimal(flash_completion_price_per_m)
+    if fp_in is not None and fp_out is not None:
+        pricing_cfg[flash_clean] = {
+            'prompt': format(fp_in / Decimal('1000'), 'f'),
+            'completion': format(fp_out / Decimal('1000'), 'f'),
+        }
+    gp_in = _to_non_negative_decimal(flagship_prompt_price_per_m)
+    gp_out = _to_non_negative_decimal(flagship_completion_price_per_m)
+    if gp_in is not None and gp_out is not None:
+        # 若快速与旗舰同名（大小写不敏感），优先采用旗舰单价
+        for existing_key in list(pricing_cfg.keys()):
+            if existing_key.lower() == flagship_clean.lower() and existing_key != flagship_clean:
+                pricing_cfg.pop(existing_key, None)
+        pricing_cfg[flagship_clean] = {
+            'prompt': format(gp_in / Decimal('1000'), 'f'),
+            'completion': format(gp_out / Decimal('1000'), 'f'),
+        }
+    if pricing_cfg:
+        pricing_cfg['currency'] = 'CNY'
+
     env_config = {
         'provider': 'user_custom',
         'base_url': str(base_url).strip().rstrip('/'),
         'models': models_cfg,
         'chat_options': chat_options,
         'supports_vision': bool(supports_vision),
-        'pricing': {},
+        'pricing': pricing_cfg,
     }
     client = LLMClient(env_config, str(api_key).strip())
     client.supports_reasoning_effort = bool(supports_reasoning_effort)
     client.supports_vision = bool(supports_vision)
+    if isinstance(global_pricing, dict) and global_pricing:
+        client.set_global_pricing(global_pricing)
     return client
 
 
@@ -580,8 +612,15 @@ def get_effective_pricing_catalog() -> dict[str, Any]:
 def _resolve_model_pricing(
     pricing_map: dict,
     model_name: str,
+    global_pricing: Optional[dict] = None,
 ) -> tuple[Optional[Decimal], Optional[Decimal], bool, str]:
-    """C9.5：大小写不敏感匹配模型单价；实例 pricing 为空时回查全局 models.yaml 定价表。"""
+    """C9.5 / C9.10：逐模型独立三级单价回落（大小写不敏感）。
+
+    优先级：
+    1. Tier 1：pricing_map（个人/实例单价）；
+    2. Tier 2：global_pricing（管理员全局 model_pricing_configs 表，per_1k 格式）；
+    3. Tier 3：config/models.yaml（get_effective_pricing_catalog()）。
+    """
     target_name = str(model_name or '').strip()
     target_cf = target_name.lower()
 
@@ -592,7 +631,7 @@ def _resolve_model_pricing(
         currency = raw_cur.strip().upper()[:12]
 
     def _lookup_in_map(m: dict[str, Any]) -> Optional[tuple[Decimal, Decimal]]:
-        if not target_name:
+        if not target_name or not isinstance(m, dict):
             return None
         if target_name in m and target_cf != 'currency':
             parsed = _parse_pricing_entry(m.get(target_name))
@@ -607,22 +646,31 @@ def _resolve_model_pricing(
                 return parsed
         return None
 
-    has_instance_models = any(
-        str(k or '').strip().lower() != 'currency'
-        for k in source_map.keys()
-    )
-    if has_instance_models:
-        hit = _lookup_in_map(source_map)
-        if hit is not None:
-            return hit[0], hit[1], True, currency
-        return None, None, False, currency
+    # Tier 1：个人/实例单价（未命中当前模型时继续向 Tier 2 / 3 回落）
+    hit = _lookup_in_map(source_map)
+    if hit is not None:
+        return hit[0], hit[1], True, currency
 
+    # Tier 2：管理员全局模型参考价表
+    if isinstance(global_pricing, dict) and global_pricing:
+        raw_gcur = global_pricing.get('currency')
+        g_currency = (
+            raw_gcur.strip().upper()[:12]
+            if isinstance(raw_gcur, str) and raw_gcur.strip()
+            else currency
+        )
+        g_models = global_pricing.get('models') if isinstance(global_pricing.get('models'), dict) else global_pricing
+        g_hit = _lookup_in_map(g_models)
+        if g_hit is not None:
+            return g_hit[0], g_hit[1], True, g_currency
+
+    # Tier 3：config/models.yaml 默认参考价
     catalog = get_effective_pricing_catalog()
     cat_currency = str(catalog.get('currency') or currency).strip().upper()[:12] or 'CNY'
     cat_models = catalog.get('models') if isinstance(catalog.get('models'), dict) else {}
-    hit = _lookup_in_map(cat_models)
-    if hit is not None:
-        return hit[0], hit[1], True, cat_currency
+    cat_hit = _lookup_in_map(cat_models)
+    if cat_hit is not None:
+        return cat_hit[0], cat_hit[1], True, cat_currency
     return None, None, False, cat_currency
 
 
@@ -650,6 +698,7 @@ class LLMClient:
         )
         self._lock = threading.Lock()  # 并发批次下的用量累加保护
         self._usage_hook: Optional[Callable[[dict[str, Any]], None]] = usage_hook
+        self._global_pricing: dict[str, Any] = {}
         raw_cur = self.pricing.get('currency') if isinstance(self.pricing, dict) else None
         init_currency = (
             raw_cur.strip().upper()[:12]
@@ -763,6 +812,11 @@ class LLMClient:
         with self._lock:
             self._usage_hook = cb
 
+    def set_global_pricing(self, pricing_map: Optional[dict[str, Any]]) -> None:
+        """C9.10：线程安全地注入管理员全局参考单价表（per_1k 格式，作为 Tier 2 回落）。"""
+        with self._lock:
+            self._global_pricing = dict(pricing_map) if isinstance(pricing_map, dict) else {}
+
     def _calc_and_record_usage(
         self,
         model_name: str,
@@ -772,13 +826,17 @@ class LLMClient:
         call_type: str = 'chat',
         usage_estimated: bool = False,
     ) -> float:
-        """C9.5：以 Decimal 精算单次调用成本，线程安全累加账本并在锁外触发可选 usage_hook。"""
+        """C9.5 / C9.10：以 Decimal 精算单次调用成本，线程安全累加账本并在锁外触发可选 usage_hook。"""
         pt = max(0, int(prompt_tokens or 0))
         ct = max(0, int(completion_tokens or 0))
         tot = pt + ct
         m_name = str(model_name or '')
 
-        p_in, p_out, matched, currency = _resolve_model_pricing(self.pricing, m_name)
+        with self._lock:
+            global_p = dict(getattr(self, '_global_pricing', None) or {})
+        p_in, p_out, matched, currency = _resolve_model_pricing(
+            self.pricing, m_name, global_pricing=global_p,
+        )
         if matched and p_in is not None and p_out is not None:
             cost_dec: Optional[Decimal] = (
                 (Decimal(pt) * p_in + Decimal(ct) * p_out) / Decimal('1000')

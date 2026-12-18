@@ -47,6 +47,10 @@ import type {
   LlmUsageLogListOut,
   LlmUsageQueryParams,
   LlmUsageSummaryOut,
+  ModelPricingDeleteOut,
+  ModelPricingListOut,
+  ModelPricingUpsertOut,
+  ModelPricingUpsertPayload,
   LoginExtraPayload,
   LoginResponse,
   MatchResponse,
@@ -256,6 +260,16 @@ export const platformApi = {
   },
   getLlmUsageLogs(params?: LlmUsageQueryParams): Promise<LlmUsageLogListOut> {
     return get<LlmUsageLogListOut>('/platform/llm-usage/logs', { params })
+  },
+  getLlmPricing(): Promise<ModelPricingListOut> {
+    return get<ModelPricingListOut>('/platform/llm-usage/pricing')
+  },
+  upsertLlmPricing(payload: ModelPricingUpsertPayload): Promise<ModelPricingUpsertOut> {
+    return put<ModelPricingUpsertOut>('/platform/llm-usage/pricing', payload)
+  },
+  deleteLlmPricing(modelName: string): Promise<ModelPricingDeleteOut> {
+    const encodedPath = modelName.split('/').map(encodeURIComponent).join('/')
+    return del<ModelPricingDeleteOut>(`/platform/llm-usage/pricing/${encodedPath}`)
   },
   async exportLlmUsageCsv(params?: LlmUsageQueryParams): Promise<string> {
     try {

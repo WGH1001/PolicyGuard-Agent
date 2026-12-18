@@ -15,17 +15,20 @@
    是否在可用列表中；仅当上游不支持 /models（404/405）时自动回退最小 chat 请求。
 """
 from datetime import datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import inspect
 import ipaddress
 import json
 import time
-from typing import Optional
+from typing import Optional, Union
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.auth import get_optional_user, record_audit
 from backend.models import User, UserModelConfig
+from backend.services.llm_usage import format_decimal_plain
 from backend.utils.crypto import (
     decrypt_api_key,
     encrypt_api_key,
@@ -46,6 +49,23 @@ class UserModelConfigSaveRequest(BaseModel):
     model_flagship: Optional[str] = Field(default=None, max_length=128)
     supports_reasoning_effort: bool = False
     enabled: bool = True
+    flash_prompt_price_per_m: Optional[Union[str, int, float, Decimal]] = None
+    flash_completion_price_per_m: Optional[Union[str, int, float, Decimal]] = None
+    flagship_prompt_price_per_m: Optional[Union[str, int, float, Decimal]] = None
+    flagship_completion_price_per_m: Optional[Union[str, int, float, Decimal]] = None
+
+    @field_validator(
+        'flash_prompt_price_per_m',
+        'flash_completion_price_per_m',
+        'flagship_prompt_price_per_m',
+        'flagship_completion_price_per_m',
+        mode='before',
+    )
+    @classmethod
+    def _reject_bool_price(cls, v):
+        if isinstance(v, bool):
+            raise ValueError('单价必须为大于等于 0 的有限数值')
+        return v
 
 
 class UserModelConfigTestRequest(BaseModel):
@@ -58,6 +78,23 @@ class UserModelConfigTestRequest(BaseModel):
     model_flash: str = Field(min_length=1, max_length=128)
     model_flagship: Optional[str] = Field(default=None, max_length=128)
     supports_reasoning_effort: bool = False
+    flash_prompt_price_per_m: Optional[Union[str, int, float, Decimal]] = None
+    flash_completion_price_per_m: Optional[Union[str, int, float, Decimal]] = None
+    flagship_prompt_price_per_m: Optional[Union[str, int, float, Decimal]] = None
+    flagship_completion_price_per_m: Optional[Union[str, int, float, Decimal]] = None
+
+    @field_validator(
+        'flash_prompt_price_per_m',
+        'flash_completion_price_per_m',
+        'flagship_prompt_price_per_m',
+        'flagship_completion_price_per_m',
+        mode='before',
+    )
+    @classmethod
+    def _reject_bool_price(cls, v):
+        if isinstance(v, bool):
+            raise ValueError('单价必须为大于等于 0 的有限数值')
+        return v
 
 
 class UserModelConfigOut(BaseModel):
@@ -72,7 +109,49 @@ class UserModelConfigOut(BaseModel):
     model_flagship: str = ''
     supports_reasoning_effort: bool = False
     enabled: bool = False
+    flash_prompt_price_per_m: Optional[str] = None
+    flash_completion_price_per_m: Optional[str] = None
+    flagship_prompt_price_per_m: Optional[str] = None
+    flagship_completion_price_per_m: Optional[str] = None
     updated_at: Optional[str] = None
+
+
+def _parse_optional_price_per_m(raw_val, label: str) -> Optional[Decimal]:
+    """解析单个可选单价（元 / 百万 Tokens）；None 或空串返回 None，禁止布尔/负数/NaN/Inf。"""
+    if raw_val is None:
+        return None
+    if isinstance(raw_val, bool):
+        raise HTTPException(status_code=422, detail=f"{label}必须为大于等于 0 的有限数值")
+    if isinstance(raw_val, str):
+        cleaned = raw_val.strip()
+        if not cleaned:
+            return None
+        raw_str = cleaned
+    else:
+        raw_str = str(raw_val).strip()
+    try:
+        dec = Decimal(raw_str)
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=f"{label}格式非法，请输入非负数字") from exc
+    if not dec.is_finite() or dec < Decimal('0'):
+        raise HTTPException(status_code=422, detail=f"{label}必须为大于等于 0 的有限数值")
+    return dec.quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
+
+
+def _validate_price_pair(
+    prompt_raw,
+    completion_raw,
+    group_label: str,
+) -> tuple[Optional[Decimal], Optional[Decimal]]:
+    """校验单价成对完整性：同时留空（继承全局/默认），或同时填写非负数值（0=免费算力）。"""
+    p_in = _parse_optional_price_per_m(prompt_raw, f"{group_label}输入单价")
+    p_out = _parse_optional_price_per_m(completion_raw, f"{group_label}输出单价")
+    if (p_in is None) != (p_out is None):
+        raise HTTPException(
+            status_code=422,
+            detail=f"{group_label}的输入单价与输出单价须同时填写或同时留空",
+        )
+    return p_in, p_out
 
 
 def validate_base_url(raw_url: str) -> str:
@@ -139,17 +218,37 @@ def _build_client_for_user(
     model_flash: str,
     model_flagship: Optional[str] = None,
     supports_reasoning_effort: bool = False,
+    flash_prompt_price_per_m: Optional[Decimal] = None,
+    flash_completion_price_per_m: Optional[Decimal] = None,
+    flagship_prompt_price_per_m: Optional[Decimal] = None,
+    flagship_completion_price_per_m: Optional[Decimal] = None,
 ) -> LLMClient:
     """用现成 LLMClient(env_config, api_key) 或网关辅助函数构造用户级客户端。"""
     builder = getattr(_llm_gateway_mod, 'build_client_from_user_config', None)
     if callable(builder):
-        client = builder(
-            base_url=base_url,
-            api_key=api_key,
-            model_flash=model_flash,
-            model_flagship=model_flagship,
-            supports_reasoning_effort=supports_reasoning_effort,
-        )
+        build_kwargs = {
+            'base_url': base_url,
+            'api_key': api_key,
+            'model_flash': model_flash,
+            'model_flagship': model_flagship,
+            'supports_reasoning_effort': supports_reasoning_effort,
+        }
+        try:
+            sig_params = inspect.signature(builder).parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+        except (TypeError, ValueError):
+            sig_params = {}
+            has_var_kw = False
+        optional_prices = {
+            'flash_prompt_price_per_m': flash_prompt_price_per_m,
+            'flash_completion_price_per_m': flash_completion_price_per_m,
+            'flagship_prompt_price_per_m': flagship_prompt_price_per_m,
+            'flagship_completion_price_per_m': flagship_completion_price_per_m,
+        }
+        for k, v in optional_prices.items():
+            if has_var_kw or k in sig_params:
+                build_kwargs[k] = v
+        client = builder(**build_kwargs)
     else:
         flash_clean = str(model_flash).strip()
         flagship_clean = str(model_flagship or flash_clean).strip() or flash_clean
@@ -277,6 +376,10 @@ def _empty_config_out() -> UserModelConfigOut:
         model_flagship='',
         supports_reasoning_effort=False,
         enabled=False,
+        flash_prompt_price_per_m=None,
+        flash_completion_price_per_m=None,
+        flagship_prompt_price_per_m=None,
+        flagship_completion_price_per_m=None,
         updated_at=None,
     )
 
@@ -308,6 +411,10 @@ def _row_to_config_out(row: Optional[UserModelConfig]) -> UserModelConfigOut:
         model_flagship=str(row.model_flagship or row.model_flash or ''),
         supports_reasoning_effort=bool(row.supports_reasoning_effort),
         enabled=bool(row.enabled),
+        flash_prompt_price_per_m=format_decimal_plain(getattr(row, 'flash_prompt_price_per_m', None)),
+        flash_completion_price_per_m=format_decimal_plain(getattr(row, 'flash_completion_price_per_m', None)),
+        flagship_prompt_price_per_m=format_decimal_plain(getattr(row, 'flagship_prompt_price_per_m', None)),
+        flagship_completion_price_per_m=format_decimal_plain(getattr(row, 'flagship_completion_price_per_m', None)),
         updated_at=updated_iso,
     )
 
@@ -374,6 +481,16 @@ def create_model_config_router(session_factory) -> APIRouter:
         clean_flagship = (body.model_flagship or '').strip() or clean_flash
         clean_provider = (body.provider_name or '').strip() or '自定义服务商'
         raw_api_key = (body.api_key or '').strip()
+        fp_in, fp_out = _validate_price_pair(
+            body.flash_prompt_price_per_m,
+            body.flash_completion_price_per_m,
+            '快速模型',
+        )
+        gp_in, gp_out = _validate_price_pair(
+            body.flagship_prompt_price_per_m,
+            body.flagship_completion_price_per_m,
+            '旗舰模型',
+        )
 
         session = session_factory()
         try:
@@ -412,6 +529,10 @@ def create_model_config_router(session_factory) -> APIRouter:
                     model_flagship=clean_flagship,
                     supports_reasoning_effort=bool(body.supports_reasoning_effort),
                     enabled=bool(body.enabled),
+                    flash_prompt_price_per_m=fp_in,
+                    flash_completion_price_per_m=fp_out,
+                    flagship_prompt_price_per_m=gp_in,
+                    flagship_completion_price_per_m=gp_out,
                     created_at=now,
                     updated_at=now,
                 )
@@ -424,6 +545,10 @@ def create_model_config_router(session_factory) -> APIRouter:
                 row.model_flagship = clean_flagship
                 row.supports_reasoning_effort = bool(body.supports_reasoning_effort)
                 row.enabled = bool(body.enabled)
+                row.flash_prompt_price_per_m = fp_in
+                row.flash_completion_price_per_m = fp_out
+                row.flagship_prompt_price_per_m = gp_in
+                row.flagship_completion_price_per_m = gp_out
                 row.updated_at = now
 
             session.commit()
@@ -456,6 +581,10 @@ def create_model_config_router(session_factory) -> APIRouter:
                     'model_flagship': clean_flagship,
                     'supports_reasoning_effort': bool(body.supports_reasoning_effort),
                     'enabled': bool(body.enabled),
+                    'flash_prompt_price_per_m': format_decimal_plain(fp_in),
+                    'flash_completion_price_per_m': format_decimal_plain(fp_out),
+                    'flagship_prompt_price_per_m': format_decimal_plain(gp_in),
+                    'flagship_completion_price_per_m': format_decimal_plain(gp_out),
                 },
                 ensure_ascii=False,
             ),
@@ -516,6 +645,16 @@ def create_model_config_router(session_factory) -> APIRouter:
             raise HTTPException(status_code=422, detail="快速模型名（model_flash）不能为空")
         clean_flagship = (body.model_flagship or '').strip() or clean_flash
         raw_api_key = (body.api_key or '').strip()
+        fp_in, fp_out = _validate_price_pair(
+            body.flash_prompt_price_per_m,
+            body.flash_completion_price_per_m,
+            '快速模型',
+        )
+        gp_in, gp_out = _validate_price_pair(
+            body.flagship_prompt_price_per_m,
+            body.flagship_completion_price_per_m,
+            '旗舰模型',
+        )
 
         session = session_factory()
         try:
@@ -552,6 +691,10 @@ def create_model_config_router(session_factory) -> APIRouter:
                 model_flash=clean_flash,
                 model_flagship=clean_flagship,
                 supports_reasoning_effort=bool(body.supports_reasoning_effort),
+                flash_prompt_price_per_m=fp_in,
+                flash_completion_price_per_m=fp_out,
+                flagship_prompt_price_per_m=gp_in,
+                flagship_completion_price_per_m=gp_out,
             )
             available_models = _fetch_available_models(client)
             if available_models is not None:
