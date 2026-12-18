@@ -148,7 +148,11 @@ if [[ "$PROD_MODE" -eq 1 ]]; then
   python3 scripts/check_prod_env.py --env-file .env
 fi
 
-echo "[INFO] 正在启动四容器（--no-build）..."
+if [[ -d "deploy/searxng" ]]; then
+  chmod -R a+rwX deploy/searxng || true
+fi
+
+echo "[INFO] 正在启动五容器（--no-build）..."
 docker compose "${COMPOSE_ARGS[@]}" up -d --no-build
 
 READY_URL="http://127.0.0.1:${APP_PORT}/api/health/ready"

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""C9 · 离线生产部署包构建脚本（白名单资产采集 + 4 镜像导出 + SHA256SUMS）。
+"""C9/C9.8 · 离线生产部署包构建脚本（白名单资产采集 + 5 镜像导出 + SHA256SUMS）。
 
 严禁将 .env / .git / data/pgdata / data/uploads / tests / node_modules 打包进离线交付物。
 """
@@ -146,6 +146,7 @@ def build_offline_bundle(
         ('postgres:16-alpine', 'postgres-16-alpine.tar.gz'),
         ('redis:7-alpine', 'redis-7-alpine.tar.gz'),
         ('nginx:alpine', 'nginx-alpine.tar.gz'),
+        ('docker.io/searxng/searxng:latest', 'searxng-latest.tar.gz'),
     ]
 
     if dry_run:

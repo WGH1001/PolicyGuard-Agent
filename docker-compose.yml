@@ -1,6 +1,6 @@
 # ==============================================================================
-# 策衡（PolicyGuard-Agent）· 四容器编排
-# nginx（8084） + app + PostgreSQL 16（15434） + Redis
+# 策衡（PolicyGuard-Agent）· 五容器编排
+# nginx（8084） + app + PostgreSQL 16（15434） + Redis + SearXNG（仅内网）
 # 8081 被本机 VMware NAT 全局禁用，严禁使用。
 # 启动：cp .env.example .env && docker compose up -d --build
 # ==============================================================================
@@ -38,7 +38,7 @@ services:
       - POLICYGUARD_READER_PASSWORD=${POLICYGUARD_READER_PASSWORD:-policyguard-dev-password}
       - SEED_DEMO_DATA=${SEED_DEMO_DATA:-1}
       - DISCOVERY_SEARCH_PROVIDER=${DISCOVERY_SEARCH_PROVIDER:-auto}
-      - DISCOVERY_SEARCH_ENDPOINT=${DISCOVERY_SEARCH_ENDPOINT:-}
+      - DISCOVERY_SEARCH_ENDPOINT=${DISCOVERY_SEARCH_ENDPOINT:-http://searxng:8080/search}
       - DISCOVERY_SEARCH_API_KEY=${DISCOVERY_SEARCH_API_KEY:-}
       - DISCOVERY_SCHEDULE_ENABLED=${DISCOVERY_SCHEDULE_ENABLED:-0}
       - DISCOVERY_SCHEDULE_INTERVAL_HOURS=${DISCOVERY_SCHEDULE_INTERVAL_HOURS:-24}
@@ -107,7 +107,6 @@ services:
     restart: unless-stopped
 
   searxng:
-    profiles: ["search"]
     image: docker.io/searxng/searxng:latest
     container_name: policyguard-searxng
     volumes:
@@ -116,4 +115,10 @@ services:
       - SEARXNG_BASE_URL=http://searxng:8080/
     expose:
       - "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     restart: unless-stopped

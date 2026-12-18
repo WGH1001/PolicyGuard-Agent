@@ -118,6 +118,16 @@ def test_package_offline_bundle_dry_run_whitelist_and_exclusions():
     for bad in ('.env', '.git', 'pgdata', 'tests', 'node_modules'):
         assert not any(bad in f.split('/') for f in files), bad
     assert 'deploy/.env.prod.example' in files
+    assert 'deploy/searxng/settings.yml' in files
+
+    report_with_imgs = build_offline_bundle(root=ROOT, skip_images=False, dry_run=True)
+    imgs = report_with_imgs['images']
+    assert len(imgs) == 5, imgs
+    assert any(
+        item['image'] == 'docker.io/searxng/searxng:latest'
+        and item['file'] == 'images/searxng-latest.tar.gz'
+        for item in imgs
+    ), imgs
 
 
 def test_shell_scripts_lf_and_bash_syntax():
@@ -177,21 +187,33 @@ def test_discovery_env_templates_and_compose_passthrough():
             assert var in txt, f'{rel} 缺少环境变量透传或定义：{var}'
         if rel in ('.env.example', 'deploy/.env.prod.example'):
             assert 'DISCOVERY_SEARCH_PROVIDER=auto' in txt, f'{rel} 默认须设 DISCOVERY_SEARCH_PROVIDER=auto'
+            assert 'DISCOVERY_SEARCH_ENDPOINT=http://searxng:8080/search' in txt, f'{rel} 默认须直连 http://searxng:8080/search'
             assert 'DISCOVERY_SCHEDULE_ENABLED=0' in txt, f'{rel} 默认须设 DISCOVERY_SCHEDULE_ENABLED=0'
             assert 'DISCOVERY_SCHEDULE_INTERVAL_HOURS=24' in txt, f'{rel} 默认须设 DISCOVERY_SCHEDULE_INTERVAL_HOURS=24'
+            assert txt.count('DISCOVERY_SEARCH_PROVIDER=') == 1, f'{rel} 存在重复 DISCOVERY_SEARCH_PROVIDER'
+            assert txt.count('DISCOVERY_SEARCH_ENDPOINT=') == 1, f'{rel} 存在重复 DISCOVERY_SEARCH_ENDPOINT'
         if rel in ('docker-compose.yml', 'docker-compose.prod.yml'):
             assert 'DISCOVERY_SEARCH_PROVIDER:-auto' in txt, f'{rel} 默认须设 auto'
+            assert 'DISCOVERY_SEARCH_ENDPOINT:-http://searxng:8080/search' in txt, f'{rel} 默认须设 http://searxng:8080/search'
             assert 'DISCOVERY_SCHEDULE_ENABLED:-0' in txt, f'{rel} 默认须锁 0'
             assert 'DISCOVERY_SCHEDULE_INTERVAL_HOURS:-24' in txt, f'{rel} 默认须设 24'
 
     dc = ROOT / 'docker-compose.yml'
     if dc.is_file():
         dc_txt = dc.read_text(encoding='utf-8')
-        assert 'searxng:' in dc_txt
-        assert 'profiles: ["search"]' in dc_txt
+        assert '\n  searxng:' in dc_txt
+        searxng_block = dc_txt.split('\n  searxng:', 1)[1]
+        assert 'docker.io/searxng/searxng:latest' in searxng_block
+        assert 'profiles: ["search"]' not in dc_txt
+        assert 'healthcheck:' in searxng_block
+        assert 'ports:' not in searxng_block
+        assert 'expose:' in searxng_block
+        app_block = dc_txt.split('\n  postgres:', 1)[0]
+        if 'depends_on:' in app_block:
+            assert 'searxng' not in app_block.split('depends_on:', 1)[1]
     dcp = ROOT / 'docker-compose.prod.yml'
     if dcp.is_file():
-        assert 'searxng:' not in dcp.read_text(encoding='utf-8')
+        assert '\n  searxng:' not in dcp.read_text(encoding='utf-8')
     sx = ROOT / 'deploy/searxng/settings.yml'
     if sx.is_file():
         sx_txt = sx.read_text(encoding='utf-8')
