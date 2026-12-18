@@ -1,4 +1,5 @@
 import http, { del, get, patch, post, put } from './http'
+import { postSseStream, type SseErrorInfo } from './sse'
 import { downloadBlob, extractBlobErrorDetail, parseContentDisposition } from './download'
 import type {
   AdminUserCreatePayload,
@@ -69,6 +70,8 @@ import type {
   QaPolicyOption,
   QaRecordItem,
   QaRecordListResponse,
+  QaStreamDeltaEvent,
+  QaStreamMetaEvent,
   ReviewDecisionPayload,
   ReviewDecisionResponse,
   ReviewListResponse,
@@ -458,6 +461,50 @@ export const qaApi = {
   },
   ask(payload: QaAskPayload): Promise<QaRecordItem> {
     return post<QaRecordItem>('/qa/ask', payload, { timeout: 120000 })
+  },
+  askStream(
+    payload: QaAskPayload,
+    handlers: {
+      onMeta?: (meta: QaStreamMetaEvent) => void
+      onDelta?: (delta: QaStreamDeltaEvent) => void
+      onDone?: (record: QaRecordItem) => void
+      onError?: (err: SseErrorInfo) => void
+      signal?: AbortSignal
+    },
+  ): () => void {
+    let finished = false
+    return postSseStream('/api/qa/ask/stream', payload, {
+      signal: handlers.signal,
+      onEvent: (eventName, data) => {
+        if (eventName === 'meta' && data && typeof data === 'object') {
+          handlers.onMeta?.(data as QaStreamMetaEvent)
+        } else if (eventName === 'delta' && data && typeof data === 'object') {
+          handlers.onDelta?.(data as QaStreamDeltaEvent)
+        } else if (eventName === 'done' && data && typeof data === 'object') {
+          finished = true
+          handlers.onDone?.(data as QaRecordItem)
+        } else if (eventName === 'error' && data && typeof data === 'object') {
+          finished = true
+          const obj = data as { code?: string; message?: string }
+          handlers.onError?.({
+            code: obj.code,
+            message: obj.message || '流式回答中断，请重试',
+          })
+        }
+      },
+      onError: (err) => {
+        finished = true
+        handlers.onError?.(err)
+      },
+      onClose: () => {
+        if (!finished) {
+          handlers.onError?.({
+            code: 'stream_incomplete',
+            message: '回答流提前结束，未收到完整核验结果，请重试',
+          })
+        }
+      },
+    })
   },
   records(params?: {
     policy_id?: string

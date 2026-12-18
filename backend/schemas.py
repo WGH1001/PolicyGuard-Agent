@@ -541,6 +541,11 @@ class QaAskIn(BaseModel):
     question: str
     policy_id: Optional[str] = None
     profile_id: Optional[int] = None
+    history_turns: int = Field(default=0, ge=0, le=5)
+
+
+class QaAskStreamIn(QaAskIn):
+    history_turns: int = Field(default=3, ge=0, le=5)
 
 
 class QaRecordOut(BaseModel):

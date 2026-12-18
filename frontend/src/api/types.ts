@@ -645,6 +645,26 @@ export interface QaAskPayload {
   question: string
   policy_id?: string | null
   profile_id?: number
+  history_turns?: number
+}
+
+export interface QaStreamMetaEvent {
+  question_type: string
+  policy_id: string | null
+  policy_title: string | null
+  refused: boolean
+  refusal_reason?: string | null
+  zero_token?: boolean
+}
+
+export interface QaStreamDeltaEvent {
+  text: string
+}
+
+export interface QaStreamErrorEvent {
+  status?: number
+  code?: string
+  message: string
 }
 
 export interface QaRecordItem {

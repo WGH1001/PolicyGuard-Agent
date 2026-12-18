@@ -363,6 +363,12 @@ class GateResult:
   - `GET /api/dictionaries/core/{kind}`（`backend/routers/dictionaries.py` + `backend/services/dictionaries.py::list_core_dictionary_items`，登录后可读，支持 `regions` / `industries` / `policy_types` / `application_windows`，非法 `kind` 返回 `422 invalid_core_dictionary_kind`）；
   - 前端：`App.vue` 移除 `.sidebar-footer` 并在「管理与复核」升格 `/admin/discovery`（`AdminDiscoveryView.vue`）、`/admin/usage`（`AdminUsageView.vue`）、`/admin/audit`（`AuditLogView.vue`）、`/admin/settings`（`AdminSettingsView.vue` 精简为 4 Tab `users`/`branding`/`model`/`dictionaries` 并自动 `router.replace` 重定向旧 `?tab=sources|usage|audit`）；`DictionaryPanel.vue` 支持核心卡片点击展开只读明细表；`HandoutView.vue` 优化 A4 紧凑排版、调淡水印避让页眉并按 `clause_no + quote` 去重核验出处；
   - 编排与环境：`deploy/searxng/settings.yml`（配非默认 `secret_key` 与 `json` 输出）通过 `docker-compose.yml` `profiles: ["search"]` 按需启用（不进 `docker-compose.prod.yml`），`.env.example` / `deploy/.env.prod.example` / `docker-compose*.yml` 补齐 `DISCOVERY_SEARCH_PROVIDER` 与 `DISCOVERY_SEARCH_API_KEY` 透传。
+- C9.7b 按政策分会话流式多轮问答、停止生成与重新生成契约：
+  - `core/llm_gateway.py::LLMClient.chat_stream`：在 `for chunk in stream_iter:` 外增加 `try ... finally` 安全关闭底层 `stream_iter`（存在可调用 `close()` 时），函数签名与返回结构保持不变；
+  - `backend/schemas.py`：`QaAskIn` 新增 `history_turns: int = Field(default=0, ge=0, le=5)`（保持既有同步接口无状态兼容），新增 `QaAskStreamIn(QaAskIn)` 覆写默认 `history_turns: int = Field(default=3, ge=0, le=5)`；
+  - `backend/services/qa.py`：抽取共享 `_prepare_qa_context`、`validate_qa_stream_request`、`ask_policy_qa_stream`、`_load_qa_history`（严格同 `tenant_id` + 同 `policy_id` 或全库综合 `IS NULL` + `refused.is_(False)`，最近 `0..5` 轮）、`_StreamDelimiterFilter`（尾缓冲过滤 `---CITATIONS_JSON---` 分隔符及整体 JSON 兜底）；完整保留三道 0-Token 拦截（不调模型、不写 `llm_usage_logs`）；流结束强制过 `validate_qa_citations`，失败写 `qa_citation_rejected` 审计并落库 `_CITATION_FAILED_REFUSAL_TEXT`（严禁落脏正文）；复用 `chat_stream` 内置 `usage_hook` 记入 `module='qa'`（仅无 hook 时兜底记账，避免双重计费）；
+  - `backend/routers/qa.py`：新增 `POST /api/qa/ask/stream`（强制鉴权、禁止 query/body 传 `tenant_id`），通过后台线程 + `queue.Queue` 桥接同步流并检测 `await request.is_disconnected()` 中止消费且不写半截 `qa_records`；返回 `StreamingResponse(..., media_type='text/event-stream')` 并设置 `Cache-Control: no-cache`、`Connection: keep-alive`、`X-Accel-Buffering: no`；保留 `POST /api/qa/ask` 原契约；
+  - 前端：`frontend/src/api/sse.ts::postSseStream`（`fetch` + `ReadableStream` + `AbortController`，读取 `policyguard_auth` Bearer Token，兼容 `\r\n\r\n`/`\n\n` 与 401 跳转）；`frontend/src/api/types.ts` 与 `index.ts` 新增 `qaApi.askStream` 与流事件类型；`frontend/src/views/QaView.vue` 重构为左侧「按政策分组会话列表（置顶全库综合 + 新建/切换政策会话）」+ 右侧「时间正序多轮对话流」（打字机增量、停止生成局部标「已手动停止生成（未保存）」、重新生成、引用定位跳转）。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：无依据/资格类必须显式拒答，不返回猜测。
@@ -386,4 +392,5 @@ class GateResult:
 | C9.5 | 侧栏固定、三套主题重构、全链路 Decimal Token 成本统计与环境变量透传收口 | 已冻结（`65c0402`） |
 | C9.6a | 重点地区官方栏目巡检、单篇 URL 直抓、统一候选池入库与缓存清理契约 | 已冻结（`d678613`） |
 | C9.6b | AI 政策发现 Agent、站内/搜索扩展口、轻量定时巡检与 C9.6a 底座热修 | 已冻结（`9dba3ce`） |
-| C9.7a | 侧栏瘦身、一级菜单拆出、可插拔搜索/SearXNG、文件魔数校验、核心字典明细与一页纸优化 | 已实现，待审查复核 |
+| C9.7a | 侧栏瘦身、一级菜单拆出、可插拔搜索/SearXNG、文件魔数校验、核心字典明细与一页纸优化 | 已冻结（`a25c3db`） |
+| C9.7b | 按政策分会话流式多轮问答、停止生成、重新生成与 `chat_stream` 连接释放 | 已实现，待审查复核 |

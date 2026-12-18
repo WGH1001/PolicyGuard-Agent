@@ -15,8 +15,9 @@ from datetime import datetime
 import json
 import os
 import re
+import threading
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -94,6 +95,127 @@ _QUESTION_TYPE_LABELS: dict[str, str] = {
     'profile_relation': '与地区和行业的关系',
     'next_action': '下一步动作',
 }
+_CITATIONS_DELIMITER = '---CITATIONS_JSON---'
+
+
+class _StreamDelimiterFilter:
+    """滑动尾缓冲状态机：避免 ---CITATIONS_JSON--- 被拆成两块时向前端漏出残片。"""
+
+    def __init__(self, delimiter: str = _CITATIONS_DELIMITER) -> None:
+        self._delimiter = delimiter
+        self._keep_len = len(delimiter) - 1
+        self._buf = ''
+        self._in_citations = False
+        self._json_mode: Optional[bool] = None
+        self.full_raw = ''
+
+    def feed(self, piece: str) -> str:
+        if not piece:
+            return ''
+        self.full_raw += piece
+        if self._in_citations:
+            return ''
+
+        self._buf += piece
+        if self._json_mode is None:
+            stripped = self._buf.lstrip()
+            if not stripped:
+                return ''
+            if stripped.startswith('{') or stripped.startswith('```'):
+                self._json_mode = True
+                return ''
+            if len(stripped) < 3 and ('{'.startswith(stripped) or '```'.startswith(stripped)):
+                return ''
+            self._json_mode = False
+
+        if self._json_mode:
+            return ''
+
+        idx = self._buf.find(self._delimiter)
+        if idx >= 0:
+            emit = self._buf[:idx].rstrip('\r\n')
+            self._buf = ''
+            self._in_citations = True
+            return emit
+
+        if len(self._buf) <= self._keep_len:
+            return ''
+        safe_end = len(self._buf) - self._keep_len
+        emit = self._buf[:safe_end]
+        self._buf = self._buf[safe_end:]
+        return emit
+
+
+def _parse_stream_output(raw_text: str) -> tuple[str, Any]:
+    text = (raw_text or '').strip()
+    if not text:
+        raise ValueError('empty_llm_output')
+    if _CITATIONS_DELIMITER in text:
+        body_part, cite_part = text.split(_CITATIONS_DELIMITER, 1)
+        answer = body_part.strip()
+        if not answer:
+            raise ValueError('empty_answer_body')
+        cite_obj = _extract_json_object(cite_part)
+        return answer, cite_obj.get('citations')
+    draft_obj = _extract_json_object(text)
+    answer = str(draft_obj.get('answer') or '').strip()
+    if not answer:
+        raise ValueError('empty_answer_body')
+    return answer, draft_obj.get('citations')
+
+
+def _load_qa_history(
+    session: Session,
+    tenant_id: int,
+    policy_id: Optional[str],
+    history_turns: int,
+) -> list[tuple[str, str]]:
+    """仅读取同租户、同政策（或全库综合 IS NULL）且未被拒答的最近 N 轮历史问答。"""
+    turns = max(0, min(5, int(history_turns or 0)))
+    if turns <= 0:
+        return []
+    query = session.query(QaRecord.question, QaRecord.answer).filter(
+        QaRecord.tenant_id == int(tenant_id),
+        QaRecord.refused.is_(False),
+    )
+    if policy_id is not None:
+        query = query.filter(QaRecord.policy_id == policy_id)
+    else:
+        query = query.filter(QaRecord.policy_id.is_(None))
+    rows = query.order_by(QaRecord.id.desc()).limit(turns).all()
+    rows.reverse()
+    out: list[tuple[str, str]] = []
+    for q_txt, a_txt in rows:
+        q_clean = str(q_txt or '').strip()
+        a_clean = str(a_txt or '').strip()
+        if q_clean and a_clean:
+            out.append((q_clean[:400], a_clean[:800]))
+    return out
+
+
+def _resolve_qa_llm_client(llm_client: Any = None) -> tuple[Any, Optional[str], Optional[str]]:
+    if llm_client is not None:
+        return llm_client, 'test_mock', 'mock_client'
+    try:
+        client = get_llm_client()
+        model_env = os.environ.get('MODEL_ENV', 'prod').strip() or 'prod'
+        models_dict = getattr(client, 'models', None)
+        model_name = (
+            str(models_dict.get('flagship') or models_dict.get('flash') or '')
+            if isinstance(models_dict, dict)
+            else None
+        )
+        return client, model_env, model_name
+    except RuntimeError as exc:
+        msg = str(exc)
+        if 'STRICT_INNER_MODEL_ONLY' in msg:
+            raise EnterpriseServiceError(503, 'strict_inner_policy_blocked', msg) from exc
+        raise EnterpriseServiceError(
+            503, 'llm_not_configured',
+            '内网模型服务未配置（缺少 PRIVATE_API_KEY），无法生成问答回复。请配置后再试。',
+        ) from exc
+    except ValueError as exc:
+        raise EnterpriseServiceError(503, 'llm_not_configured', str(exc)) from exc
 
 
 def classify_question(question: str) -> str:
@@ -293,6 +415,7 @@ def _build_qa_messages(
     evidence: list[RetrievedEvidence],
     pol_map: dict[str, Policy],
     prof: Optional[EnterpriseProfile],
+    history: Optional[list[tuple[str, str]]] = None,
 ) -> list[dict[str, str]]:
     non_active_statuses = sorted({
         (pol.status or '').strip()
@@ -335,13 +458,75 @@ def _build_qa_messages(
         f'用户问题：{question}\n\n'
         f'检索到的原文证据：\n' + '\n---\n'.join(ev_lines)
     )
-    return [
-        {'role': 'system', 'content': system_msg},
-        {'role': 'user', 'content': user_msg},
-    ]
+    msgs: list[dict[str, str]] = [{'role': 'system', 'content': system_msg}]
+    for prev_q, prev_a in (history or []):
+        msgs.append({'role': 'user', 'content': prev_q})
+        msgs.append({'role': 'assistant', 'content': prev_a})
+    msgs.append({'role': 'user', 'content': user_msg})
+    return msgs
 
 
-def ask_policy_qa(
+def _build_qa_stream_messages(
+    question: str,
+    question_type: str,
+    evidence: list[RetrievedEvidence],
+    pol_map: dict[str, Policy],
+    prof: Optional[EnterpriseProfile],
+    history: Optional[list[tuple[str, str]]] = None,
+) -> list[dict[str, str]]:
+    """流式专用提示词：先直出中文正文，结尾另起一行输出分隔符与 citations JSON。"""
+    non_active_statuses = sorted({
+        (pol.status or '').strip()
+        for pol in pol_map.values()
+        if (pol.status or '').strip() not in ('', 'active')
+    })
+    status_hint = ''
+    if non_active_statuses:
+        markers = '、'.join(f'[状态:{st}]' for st in non_active_statuses)
+        status_hint = f'\n重要：所引证据涉及非现行政策，回答正文中必须包含对应字面标记 {markers}。'
+
+    ev_lines: list[str] = []
+    for ev in evidence:
+        c = ev.candidate
+        ev_lines.append(
+            f'policy_id={c.policy_id} | title={c.policy_title} | status={c.policy_status} | '
+            f'clause_id={c.clause_id} | clause_no={c.clause_no} | '
+            f'char_start={c.char_start} | char_end={c.char_end}\n{c.text}'
+        )
+
+    prof_ctx = '无（单政策客观提问）'
+    if prof is not None:
+        prof_ctx = (
+            f'地区编码={prof.region_code}；行业编码={prof.industry_code}；规模={prof.scale or "未知"}；'
+            f'已有资质={",".join(prof.qualifications or []) or "无"}；关键词={",".join(prof.keywords or []) or "无"}'
+        )
+
+    system_msg = (
+        '你是企业政策资质预审智能体的可溯源问答助手。请严格仅依据提供的政策原文证据回答，'
+        '绝不编造条款、数字、日期或文号，绝不下“符合/不符合申报资格”结论或承诺通过。'
+        '输出格式要求（严格遵守）：\n'
+        '1. 先直接输出流畅的中文回答正文（不要用 JSON 包裹正文，不要输出 Markdown 代码围栏）；\n'
+        f'2. 正文结束后另起一行输出固定分隔符 {_CITATIONS_DELIMITER}\n'
+        '3. 分隔符下一行仅输出合法 JSON：{"citations": [{"clause_id": "...", "char_start": 整数, "char_end": 整数, "quote": "逐字原文切片"}]}\n'
+        '硬规则：citations 必须非空，quote 逐字等于对应条款切片且偏移位于条款范围内；'
+        '正文中的任何日期/金额/文号必须原样出现在所引 quote 或对应政策元数据中。'
+        + status_hint
+    )
+    user_msg = (
+        f'问题类型：{_QUESTION_TYPE_LABELS.get(question_type, question_type)}\n'
+        f'企业画像参考：{prof_ctx}\n'
+        f'用户问题：{question}\n\n'
+        f'检索到的原文证据：\n' + '\n---\n'.join(ev_lines)
+    )
+    msgs: list[dict[str, str]] = [{'role': 'system', 'content': system_msg}]
+    for prev_q, prev_a in (history or []):
+        msgs.append({'role': 'user', 'content': prev_q})
+        msgs.append({'role': 'assistant', 'content': prev_a})
+    msgs.append({'role': 'user', 'content': user_msg})
+    return msgs
+
+
+def _prepare_qa_context(
     session: Session,
     tenant_id: int,
     question: str,
@@ -349,11 +534,9 @@ def ask_policy_qa(
     policy_id: Optional[str] = None,
     profile_id: Optional[int] = None,
     actor: Optional[dict[str, Any]] = None,
-    llm_client: Any = None,
     embedding_client: Any = None,
 ) -> dict[str, Any]:
-    """执行五类分流 + 三道前置拦截 + 脱敏 inner 模型调用 + citation_gate 严格校验与留痕。"""
-    t0 = time.perf_counter()
+    """共享前置检查、三道 0-Token 拦截与原文证据检索（供 sync 与 stream 复用）。"""
     clean_q = (question or '').strip()
     if not clean_q:
         raise EnterpriseServiceError(422, 'invalid_question', '问题内容不能为空')
@@ -362,7 +545,6 @@ def ask_policy_qa(
     clean_pid = policy_id.strip() if isinstance(policy_id, str) and policy_id.strip() else None
     q_type = classify_question(clean_q)
 
-    # ── 拦截 ②（提前确认指定 policy_id 合法性与 link_only 守卫）──
     target_policy: Optional[Policy] = None
     policy_version: Optional[str] = None
     if clean_pid is not None:
@@ -375,94 +557,54 @@ def ask_policy_qa(
             raise EnterpriseServiceError(409, 'policy_not_interpretable', str(exc)) from exc
         policy_version = _policy_version_for(session, target_policy)
 
-    # ── 画像上下文解析（单条政策事实/理解/版本比对/下一步可不依赖激活画像）──
     ent: Optional[Enterprise] = None
     prof: Optional[EnterpriseProfile] = None
     if profile_id is not None:
         ent, prof = _resolve_target_profile(session, tid, profile_id, require_confirmed=True)
     elif clean_pid is None:
-        # 不传 policy_id 时必须存在已确认激活画像
         ent, prof = _resolve_target_profile(session, tid, None, require_confirmed=True)
     else:
-        # 单条政策提问时尝试读取激活画像（失败不阻塞客观问题）
         try:
             ent, prof = _resolve_target_profile(session, tid, None, require_confirmed=True)
         except EnterpriseServiceError:
             ent, prof = None, None
 
-    # ── 拦截 ① · 资格裁决/承诺类问题（0-Token 直接拒答，绝不调模型）──
+    base_ctx: dict[str, Any] = {
+        'tid': tid,
+        'clean_q': clean_q,
+        'clean_pid': clean_pid,
+        'q_type': q_type,
+        'target_policy': target_policy,
+        'policy_title': target_policy.title if target_policy is not None else None,
+        'policy_version': policy_version,
+        'ent': ent,
+        'prof': prof,
+        'scope_policy_ids': [],
+        'evidence': [],
+        'pol_map': {},
+        'refusal': None,
+    }
+
+    # ── 拦截 ① · 资格裁决/承诺类问题（0-Token）──
     if q_type == 'qualification_blocked':
-        return _persist_qa(
-            session,
-            tenant_id=tid,
-            enterprise_id=ent.id if ent is not None else None,
-            policy_id=clean_pid,
-            policy_title=target_policy.title if target_policy is not None else None,
-            question=clean_q,
-            question_type='qualification_blocked',
-            answer=_QUALIFICATION_REFUSAL_TEXT,
-            refused=True,
-            refusal_reason='qualification_judgment_forbidden',
-            citations=[],
-            facts=[],
-            policy_version=policy_version,
-            model_env=None,
-            model_name=None,
-            actor=actor,
-            latency_ms=int(round((time.perf_counter() - t0) * 1000)),
-        )
+        base_ctx['refusal'] = (_QUALIFICATION_REFUSAL_TEXT, 'qualification_judgment_forbidden')
+        return base_ctx
 
-    # profile_relation 必须有已确认激活画像
+    # profile_relation 必须有已确认激活画像（0-Token）
     if q_type == 'profile_relation' and prof is None:
-        return _persist_qa(
-            session,
-            tenant_id=tid,
-            enterprise_id=None,
-            policy_id=clean_pid,
-            policy_title=target_policy.title if target_policy is not None else None,
-            question=clean_q,
-            question_type=q_type,
-            answer=_PROFILE_REQUIRED_REFUSAL_TEXT,
-            refused=True,
-            refusal_reason='profile_required_for_relation',
-            citations=[],
-            facts=[],
-            policy_version=policy_version,
-            model_env=None,
-            model_name=None,
-            actor=actor,
-            latency_ms=int(round((time.perf_counter() - t0) * 1000)),
-        )
+        base_ctx['refusal'] = (_PROFILE_REQUIRED_REFUSAL_TEXT, 'profile_required_for_relation')
+        return base_ctx
 
-    # ── 候选范围确定（始终过滤 link_only）──
     scope_policy_ids: list[str] = []
     if target_policy is not None:
         scope_policy_ids = [target_policy.policy_id]
         if q_type == 'version_comparison':
             related_ids = _find_related_version_policies(session, target_policy)
             if not related_ids:
-                return _persist_qa(
-                    session,
-                    tenant_id=tid,
-                    enterprise_id=ent.id if ent is not None else None,
-                    policy_id=target_policy.policy_id,
-                    policy_title=target_policy.title,
-                    question=clean_q,
-                    question_type=q_type,
-                    answer=_NO_VERSION_REFUSAL_TEXT,
-                    refused=True,
-                    refusal_reason='no_comparable_version',
-                    citations=[],
-                    facts=[],
-                    policy_version=policy_version,
-                    model_env=None,
-                    model_name=None,
-                    actor=actor,
-                    latency_ms=int(round((time.perf_counter() - t0) * 1000)),
-                )
+                base_ctx['refusal'] = (_NO_VERSION_REFUSAL_TEXT, 'no_comparable_version')
+                return base_ctx
             scope_policy_ids.extend(related_ids)
     else:
-        # 激活画像关联范围：优先使用 PolicyMatch 快照命中的 full_text 政策，否则使用全部 full_text 政策
         assert ent is not None
         snap_ids = [
             r[0]
@@ -480,7 +622,6 @@ def ask_policy_qa(
                 .all()
             ]
         if q_type == 'version_comparison':
-            # 多政策版本比对仅保留存在 revision_of/supersedes 关联的政策
             linked = (
                 session.query(Policy.policy_id)
                 .filter(
@@ -491,25 +632,8 @@ def ask_policy_qa(
                 .all()
             )
             if not linked:
-                return _persist_qa(
-                    session,
-                    tenant_id=tid,
-                    enterprise_id=ent.id,
-                    policy_id=None,
-                    policy_title=None,
-                    question=clean_q,
-                    question_type=q_type,
-                    answer=_NO_VERSION_REFUSAL_TEXT,
-                    refused=True,
-                    refusal_reason='no_comparable_version',
-                    citations=[],
-                    facts=[],
-                    policy_version=None,
-                    model_env=None,
-                    model_name=None,
-                    actor=actor,
-                    latency_ms=int(round((time.perf_counter() - t0) * 1000)),
-                )
+                base_ctx['refusal'] = (_NO_VERSION_REFUSAL_TEXT, 'no_comparable_version')
+                return base_ctx
 
     candidates, pol_map = _collect_candidates_for_policies(session, scope_policy_ids)
     emb_hook_attached = attach_llm_usage_hook(
@@ -534,19 +658,85 @@ def ask_policy_qa(
             except Exception:
                 pass
 
-    # ── 拦截 ③ · 无原文证据确定性拒答（0-Token）──
+    base_ctx['scope_policy_ids'] = scope_policy_ids
+    base_ctx['pol_map'] = pol_map
+    base_ctx['evidence'] = evidence
     if not evidence:
+        base_ctx['refusal'] = (_NO_EVIDENCE_REFUSAL_TEXT, 'no_evidence_found')
+    return base_ctx
+
+
+def validate_qa_stream_request(
+    session: Session,
+    tenant_id: int,
+    question: str,
+    *,
+    policy_id: Optional[str] = None,
+    profile_id: Optional[int] = None,
+    actor: Optional[dict[str, Any]] = None,
+    llm_client: Any = None,
+) -> None:
+    """SSE 开流前校验（使 422/404/409/503 返回真实 HTTP 状态码，0-Token 拒答放行进流）。"""
+    ctx = _prepare_qa_context(
+        session,
+        tenant_id,
+        question,
+        policy_id=policy_id,
+        profile_id=profile_id,
+        actor=actor,
+    )
+    if ctx['refusal'] is None:
+        _resolve_qa_llm_client(llm_client)
+
+
+def ask_policy_qa(
+    session: Session,
+    tenant_id: int,
+    question: str,
+    *,
+    policy_id: Optional[str] = None,
+    profile_id: Optional[int] = None,
+    history_turns: int = 0,
+    actor: Optional[dict[str, Any]] = None,
+    llm_client: Any = None,
+    embedding_client: Any = None,
+) -> dict[str, Any]:
+    """执行五类分流 + 三道前置拦截 + 脱敏 inner 模型调用 + citation_gate 严格校验与留痕。"""
+    t0 = time.perf_counter()
+    ctx = _prepare_qa_context(
+        session,
+        tenant_id,
+        question,
+        policy_id=policy_id,
+        profile_id=profile_id,
+        actor=actor,
+        embedding_client=embedding_client,
+    )
+    tid = ctx['tid']
+    clean_q = ctx['clean_q']
+    clean_pid = ctx['clean_pid']
+    q_type = ctx['q_type']
+    policy_title = ctx['policy_title']
+    policy_version = ctx['policy_version']
+    ent = ctx['ent']
+    prof = ctx['prof']
+    scope_policy_ids = ctx['scope_policy_ids']
+    pol_map = ctx['pol_map']
+    evidence = ctx['evidence']
+
+    if ctx['refusal'] is not None:
+        refusal_text, refusal_reason = ctx['refusal']
         return _persist_qa(
             session,
             tenant_id=tid,
             enterprise_id=ent.id if ent is not None else None,
             policy_id=clean_pid,
-            policy_title=target_policy.title if target_policy is not None else None,
+            policy_title=policy_title,
             question=clean_q,
             question_type=q_type,
-            answer=_NO_EVIDENCE_REFUSAL_TEXT,
+            answer=refusal_text,
             refused=True,
-            refusal_reason='no_evidence_found',
+            refusal_reason=refusal_reason,
             citations=[],
             facts=[],
             policy_version=policy_version,
@@ -556,33 +746,10 @@ def ask_policy_qa(
             latency_ms=int(round((time.perf_counter() - t0) * 1000)),
         )
 
-    # ── 获取内网模型客户端（无 Key 明确报 503，不造假）──
-    client = llm_client
-    model_env: Optional[str] = None
-    model_name: Optional[str] = None
-    if client is None:
-        try:
-            client = get_llm_client()
-            model_env = os.environ.get('MODEL_ENV', 'prod').strip() or 'prod'
-            models_dict = getattr(client, 'models', None)
-            if isinstance(models_dict, dict):
-                model_name = str(models_dict.get('flagship') or models_dict.get('flash') or '')
-        except RuntimeError as exc:
-            msg = str(exc)
-            if 'STRICT_INNER_MODEL_ONLY' in msg:
-                raise EnterpriseServiceError(503, 'strict_inner_policy_blocked', msg) from exc
-            raise EnterpriseServiceError(
-                503, 'llm_not_configured',
-                '内网模型服务未配置（缺少 PRIVATE_API_KEY），无法生成问答回复。请配置后再试。',
-            ) from exc
-        except ValueError as exc:
-            raise EnterpriseServiceError(503, 'llm_not_configured', str(exc)) from exc
-    else:
-        model_env = 'test_mock'
-        model_name = 'mock_client'
-
+    client, model_env, model_name = _resolve_qa_llm_client(llm_client)
+    history = _load_qa_history(session, tid, clean_pid, history_turns)
     ev_pol_map = {ev.candidate.policy_id: pol_map[ev.candidate.policy_id] for ev in evidence if ev.candidate.policy_id in pol_map}
-    messages = _build_qa_messages(clean_q, q_type, evidence, ev_pol_map, prof)
+    messages = _build_qa_messages(clean_q, q_type, evidence, ev_pol_map, prof, history=history)
     sanitized_messages, _stats = sanitize_chat_messages(messages)
 
     hook_attached = attach_llm_usage_hook(
@@ -647,7 +814,7 @@ def ask_policy_qa(
             tenant_id=tid,
             enterprise_id=ent.id if ent is not None else None,
             policy_id=clean_pid,
-            policy_title=target_policy.title if target_policy is not None else None,
+            policy_title=policy_title,
             question=clean_q,
             question_type=q_type,
             answer=_CITATION_FAILED_REFUSAL_TEXT,
@@ -686,7 +853,7 @@ def ask_policy_qa(
             tenant_id=tid,
             enterprise_id=ent.id if ent is not None else None,
             policy_id=clean_pid,
-            policy_title=target_policy.title if target_policy is not None else None,
+            policy_title=policy_title,
             question=clean_q,
             question_type=q_type,
             answer=_CITATION_FAILED_REFUSAL_TEXT,
@@ -706,7 +873,7 @@ def ask_policy_qa(
         tenant_id=tid,
         enterprise_id=ent.id if ent is not None else None,
         policy_id=clean_pid,
-        policy_title=target_policy.title if target_policy is not None else None,
+        policy_title=policy_title,
         question=clean_q,
         question_type=q_type,
         answer=str(draft_obj.get('answer') or '').strip(),
@@ -721,6 +888,290 @@ def ask_policy_qa(
         latency_ms=int(round((time.perf_counter() - t0) * 1000)),
         has_uncertain_semantics=bool(gate['has_uncertain_semantics']),
     )
+
+
+def ask_policy_qa_stream(
+    session: Session,
+    tenant_id: int,
+    question: str,
+    *,
+    policy_id: Optional[str] = None,
+    profile_id: Optional[int] = None,
+    history_turns: int = 3,
+    actor: Optional[dict[str, Any]] = None,
+    llm_client: Any = None,
+    embedding_client: Any = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> Iterator[dict[str, Any]]:
+    """C9.7b · 按政策分会话流式多轮问答（尾缓冲分隔符 + 断连不落库 + 引用闸门覆盖拦截）。"""
+    t0 = time.perf_counter()
+    ctx = _prepare_qa_context(
+        session,
+        tenant_id,
+        question,
+        policy_id=policy_id,
+        profile_id=profile_id,
+        actor=actor,
+        embedding_client=embedding_client,
+    )
+    tid = ctx['tid']
+    clean_q = ctx['clean_q']
+    clean_pid = ctx['clean_pid']
+    q_type = ctx['q_type']
+    policy_title = ctx['policy_title']
+    policy_version = ctx['policy_version']
+    ent = ctx['ent']
+    prof = ctx['prof']
+    scope_policy_ids = ctx['scope_policy_ids']
+    pol_map = ctx['pol_map']
+    evidence = ctx['evidence']
+
+    # ── 三道 0-Token 前置拦截：不调模型、不写用量日志 ──
+    if ctx['refusal'] is not None:
+        refusal_text, refusal_reason = ctx['refusal']
+        yield {
+            'event': 'meta',
+            'data': {
+                'question_type': q_type,
+                'policy_id': clean_pid,
+                'policy_title': policy_title,
+                'refused': True,
+                'refusal_reason': refusal_reason,
+                'zero_token': True,
+            },
+        }
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        out = _persist_qa(
+            session,
+            tenant_id=tid,
+            enterprise_id=ent.id if ent is not None else None,
+            policy_id=clean_pid,
+            policy_title=policy_title,
+            question=clean_q,
+            question_type=q_type,
+            answer=refusal_text,
+            refused=True,
+            refusal_reason=refusal_reason,
+            citations=[],
+            facts=[],
+            policy_version=policy_version,
+            model_env=None,
+            model_name=None,
+            actor=actor,
+            latency_ms=int(round((time.perf_counter() - t0) * 1000)),
+        )
+        session.commit()
+        yield {'event': 'done', 'data': out}
+        return
+
+    client, model_env, model_name = _resolve_qa_llm_client(llm_client)
+    history = _load_qa_history(session, tid, clean_pid, history_turns)
+    ev_pol_map = {
+        ev.candidate.policy_id: pol_map[ev.candidate.policy_id]
+        for ev in evidence
+        if ev.candidate.policy_id in pol_map
+    }
+    messages = _build_qa_stream_messages(clean_q, q_type, evidence, ev_pol_map, prof, history=history)
+    sanitized_messages, _stats = sanitize_chat_messages(messages)
+
+    yield {
+        'event': 'meta',
+        'data': {
+            'question_type': q_type,
+            'policy_id': clean_pid,
+            'policy_title': policy_title,
+            'refused': False,
+            'zero_token': False,
+        },
+    }
+
+    hook_attached = attach_llm_usage_hook(
+        client,
+        session,
+        tenant_id=tid,
+        user_id=(actor or {}).get('uid'),
+        module='qa',
+        target_id=clean_pid or 'multi_policy',
+    )
+
+    filt = _StreamDelimiterFilter()
+    final_resp: Any = None
+    stream_gen: Any = None
+    used_call_type = 'chat_stream'
+    cancelled = False
+
+    try:
+        chat_stream_fn = getattr(client, 'chat_stream', None)
+        if callable(chat_stream_fn):
+            stream_gen = chat_stream_fn(
+                sanitized_messages,
+                model_tier='flagship',
+                reasoning_effort='low',
+            )
+            for chunk_evt in stream_gen:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    return
+                if not isinstance(chunk_evt, dict):
+                    continue
+                ev_type = chunk_evt.get('type')
+                if ev_type == 'delta':
+                    piece = str(chunk_evt.get('text') or '')
+                    emit = filt.feed(piece)
+                    if emit:
+                        yield {'event': 'delta', 'data': {'text': emit}}
+                elif ev_type == 'final':
+                    final_resp = chunk_evt.get('response')
+        else:
+            used_call_type = 'chat'
+            final_resp = client.chat(
+                sanitized_messages,
+                model_tier='flagship',
+                reasoning_effort='low',
+                temperature=0.1,
+            )
+            raw_c = getattr(final_resp, 'content', None)
+            if raw_c is None:
+                raw_c = final_resp.get('content', '') if isinstance(final_resp, dict) else str(final_resp or '')
+            emit = filt.feed(str(raw_c or ''))
+            if emit:
+                yield {'event': 'delta', 'data': {'text': emit}}
+    except GeneratorExit:
+        cancelled = True
+        raise
+    except Exception as exc:
+        yield {
+            'event': 'error',
+            'data': {'code': 'llm_call_failed', 'message': f'模型流式调用失败：{type(exc).__name__}'},
+        }
+        return
+    finally:
+        if stream_gen is not None and callable(getattr(stream_gen, 'close', None)):
+            try:
+                stream_gen.close()
+            except Exception:
+                pass
+        if hook_attached and callable(getattr(client, 'set_usage_hook', None)):
+            try:
+                client.set_usage_hook(None)
+            except Exception:
+                pass
+
+    if cancelled or (cancel_event is not None and cancel_event.is_set()):
+        return
+
+    # 仅在未挂载 usage_hook 时兜底记账，避免与 chat_stream 内置 hook 双重计费
+    if not hook_attached and final_resp is not None:
+        record_usage_fallback(
+            session,
+            final_resp,
+            tenant_id=tid,
+            user_id=(actor or {}).get('uid'),
+            module='qa',
+            target_id=clean_pid or 'multi_policy',
+            model_name=model_name,
+            call_type=used_call_type,
+        )
+
+    try:
+        answer_text, raw_citations = _parse_stream_output(filt.full_raw)
+    except Exception:
+        session.add(AuditLog(
+            user_name=str((actor or {}).get('sub') or 'user'),
+            role=str((actor or {}).get('role') or 'user'),
+            tenant_id=tid,
+            action='qa_citation_rejected',
+            target=clean_pid or 'multi_policy',
+            detail=json.dumps({'reason': 'invalid_stream_output'}, ensure_ascii=False),
+            created_at=datetime.now(),
+        ))
+        out = _persist_qa(
+            session,
+            tenant_id=tid,
+            enterprise_id=ent.id if ent is not None else None,
+            policy_id=clean_pid,
+            policy_title=policy_title,
+            question=clean_q,
+            question_type=q_type,
+            answer=_CITATION_FAILED_REFUSAL_TEXT,
+            refused=True,
+            refusal_reason='citation_verification_failed',
+            citations=[],
+            facts=[],
+            policy_version=policy_version,
+            model_env=model_env,
+            model_name=model_name,
+            actor=actor,
+            latency_ms=int(round((time.perf_counter() - t0) * 1000)),
+        )
+        session.commit()
+        yield {'event': 'done', 'data': out}
+        return
+
+    gate_payload: dict[str, Any] = {
+        'policy_id': clean_pid,
+        'answer': answer_text,
+        'citations': raw_citations,
+    }
+    if clean_pid and q_type == 'version_comparison':
+        gate_payload['allowed_policy_ids'] = list(scope_policy_ids)
+    gate = validate_qa_citations(session, tid, gate_payload)
+    if not gate['accepted']:
+        session.add(AuditLog(
+            user_name=str((actor or {}).get('sub') or 'user'),
+            role=str((actor or {}).get('role') or 'user'),
+            tenant_id=tid,
+            action='qa_citation_rejected',
+            target=clean_pid or 'multi_policy',
+            detail=json.dumps({'errors': [e.get('code') for e in gate['hard_errors']]}, ensure_ascii=False),
+            created_at=datetime.now(),
+        ))
+        out = _persist_qa(
+            session,
+            tenant_id=tid,
+            enterprise_id=ent.id if ent is not None else None,
+            policy_id=clean_pid,
+            policy_title=policy_title,
+            question=clean_q,
+            question_type=q_type,
+            answer=_CITATION_FAILED_REFUSAL_TEXT,
+            refused=True,
+            refusal_reason='citation_verification_failed',
+            citations=[],
+            facts=gate['facts'],
+            policy_version=policy_version,
+            model_env=model_env,
+            model_name=model_name,
+            actor=actor,
+            latency_ms=int(round((time.perf_counter() - t0) * 1000)),
+        )
+        session.commit()
+        yield {'event': 'done', 'data': out}
+        return
+
+    out = _persist_qa(
+        session,
+        tenant_id=tid,
+        enterprise_id=ent.id if ent is not None else None,
+        policy_id=clean_pid,
+        policy_title=policy_title,
+        question=clean_q,
+        question_type=q_type,
+        answer=answer_text,
+        refused=False,
+        refusal_reason=None,
+        citations=gate['citations'],
+        facts=gate['facts'],
+        policy_version=policy_version,
+        model_env=model_env,
+        model_name=model_name,
+        actor=actor,
+        latency_ms=int(round((time.perf_counter() - t0) * 1000)),
+        has_uncertain_semantics=bool(gate['has_uncertain_semantics']),
+    )
+    session.commit()
+    yield {'event': 'done', 'data': out}
 
 
 def list_qa_records(

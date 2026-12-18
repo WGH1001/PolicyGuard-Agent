@@ -1106,23 +1106,31 @@ class LLMClient:
         prompt_tokens: Optional[int] = None
         completion_tokens: Optional[int] = None
 
-        for chunk in stream_iter:
-            usage_obj = getattr(chunk, 'usage', None)
-            if usage_obj is not None:
-                pt = getattr(usage_obj, 'prompt_tokens', None)
-                ct = getattr(usage_obj, 'completion_tokens', None)
-                if pt is not None:
-                    prompt_tokens = int(pt)
-                if ct is not None:
-                    completion_tokens = int(ct)
+        try:
+            for chunk in stream_iter:
+                usage_obj = getattr(chunk, 'usage', None)
+                if usage_obj is not None:
+                    pt = getattr(usage_obj, 'prompt_tokens', None)
+                    ct = getattr(usage_obj, 'completion_tokens', None)
+                    if pt is not None:
+                        prompt_tokens = int(pt)
+                    if ct is not None:
+                        completion_tokens = int(ct)
 
-            choices = getattr(chunk, 'choices', None) or []
-            if choices:
-                delta = getattr(choices[0], 'delta', None)
-                text_piece = getattr(delta, 'content', None) if delta is not None else None
-                if text_piece:
-                    collected_chunks.append(text_piece)
-                    yield {'type': 'delta', 'text': text_piece}
+                choices = getattr(chunk, 'choices', None) or []
+                if choices:
+                    delta = getattr(choices[0], 'delta', None)
+                    text_piece = getattr(delta, 'content', None) if delta is not None else None
+                    if text_piece:
+                        collected_chunks.append(text_piece)
+                        yield {'type': 'delta', 'text': text_piece}
+        finally:
+            close_fn = getattr(stream_iter, 'close', None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
 
         full_text = "".join(collected_chunks)
 
