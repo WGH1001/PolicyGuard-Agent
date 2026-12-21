@@ -389,6 +389,7 @@ def create_qa_router(session_factory) -> APIRouter:
                         history_turns=body.history_turns,
                         attachment_ids=body.attachment_ids,
                         replace_record_id=body.replace_record_id,
+                        enable_react=body.enable_react,
                         actor=actor,
                     )
                     session.commit()
@@ -459,6 +460,7 @@ def create_qa_router(session_factory) -> APIRouter:
                     history_turns=body.history_turns,
                     attachment_ids=body.attachment_ids,
                     replace_record_id=body.replace_record_id,
+                    enable_react=body.enable_react,
                     actor=actor,
                     cancel_event=cancel_event,
                 )

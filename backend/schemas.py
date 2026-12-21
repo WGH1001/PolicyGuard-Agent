@@ -612,6 +612,16 @@ class QaSessionClearOut(BaseModel):
     removed_attachments: int = 0
 
 
+class QaReactStepOut(BaseModel):
+    round: int
+    action: str
+    label: str
+    summary: str
+    observation_preview: str = ''
+    duration_ms: int = 0
+    ok: bool = True
+
+
 class QaAskIn(BaseModel):
     question: str
     policy_id: Optional[str] = None
@@ -620,6 +630,7 @@ class QaAskIn(BaseModel):
     history_turns: Optional[int] = Field(default=None, ge=0)
     attachment_ids: list[int] = Field(default_factory=list)
     replace_record_id: Optional[int] = None
+    enable_react: Optional[bool] = None
 
 
 class QaAskStreamIn(QaAskIn):
@@ -641,6 +652,8 @@ class QaRecordOut(BaseModel):
     citations: list[dict[str, Any]] = Field(default_factory=list)
     facts: list[FactCheckItemOut] = Field(default_factory=list)
     attachments: list[QaAttachmentSummaryOut] = Field(default_factory=list)
+    react_steps: list[QaReactStepOut] = Field(default_factory=list)
+    suggested_questions: list[str] = Field(default_factory=list)
     policy_version: Optional[str] = None
     latency_ms: Optional[int] = None
     created_at: Optional[str] = None

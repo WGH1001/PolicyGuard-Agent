@@ -549,9 +549,19 @@ def _to_non_negative_decimal(raw_val: Any) -> Optional[Decimal]:
     return dec
 
 
+_PRICING_META_KEYS = frozenset({'currency', 'unit'})
+
+
 def _parse_pricing_entry(raw_entry: Any) -> Optional[tuple[Decimal, Decimal]]:
+    """解析单模型单价并统一换算为内部「元 / 千 Tokens」Decimal：优先 *_per_1m，回落兼容旧 prompt/completion。"""
     if not isinstance(raw_entry, dict):
         return None
+    p_in_m = _to_non_negative_decimal(raw_entry.get('prompt_per_1m'))
+    p_out_m = _to_non_negative_decimal(raw_entry.get('completion_per_1m'))
+    if p_in_m is not None or p_out_m is not None:
+        p_in = (p_in_m / Decimal('1000')) if p_in_m is not None else Decimal('0')
+        p_out = (p_out_m / Decimal('1000')) if p_out_m is not None else Decimal('0')
+        return (p_in, p_out)
     p_in = _to_non_negative_decimal(raw_entry.get('prompt'))
     p_out = _to_non_negative_decimal(raw_entry.get('completion'))
     if p_in is None and p_out is None:
@@ -590,7 +600,7 @@ def get_effective_pricing_catalog() -> dict[str, Any]:
             default_currency = raw_cur.strip().upper()[:12]
         for k, v in p_map.items():
             key_str = str(k or '').strip()
-            if not key_str or key_str.lower() == 'currency':
+            if not key_str or key_str.lower() in _PRICING_META_KEYS:
                 continue
             parsed = _parse_pricing_entry(v)
             if parsed is None:
@@ -633,13 +643,13 @@ def _resolve_model_pricing(
     def _lookup_in_map(m: dict[str, Any]) -> Optional[tuple[Decimal, Decimal]]:
         if not target_name or not isinstance(m, dict):
             return None
-        if target_name in m and target_cf != 'currency':
+        if target_name in m and target_cf not in _PRICING_META_KEYS:
             parsed = _parse_pricing_entry(m.get(target_name))
             if parsed is not None:
                 return parsed
         for k, v in m.items():
             ks = str(k or '').strip().lower()
-            if ks == 'currency' or ks != target_cf:
+            if ks in _PRICING_META_KEYS or ks != target_cf:
                 continue
             parsed = _parse_pricing_entry(v)
             if parsed is not None:

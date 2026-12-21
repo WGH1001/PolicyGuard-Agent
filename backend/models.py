@@ -629,6 +629,8 @@ class QaRecord(Base):
     citations = Column(JSON, nullable=True)
     facts = Column(JSON, nullable=True)
     attachments_json = Column(JSON, nullable=True)
+    react_steps_json = Column(JSON, nullable=True)
+    suggested_questions_json = Column(JSON, nullable=True)
     model_env = Column(String(64), nullable=True)
     model_name = Column(String(128), nullable=True)
     created_by = Column(String(64), nullable=True)

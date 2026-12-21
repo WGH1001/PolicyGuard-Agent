@@ -56,6 +56,7 @@ declare module 'vue' {
     NotificationDrawer: typeof import('./src/components/NotificationDrawer.vue')['default']
     PlaceholderPage: typeof import('./src/components/PlaceholderPage.vue')['default']
     ProfileCard: typeof import('./src/components/ProfileCard.vue')['default']
+    ReActSteps: typeof import('./src/components/ReActSteps.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SelfCheckPanel: typeof import('./src/components/SelfCheckPanel.vue')['default']

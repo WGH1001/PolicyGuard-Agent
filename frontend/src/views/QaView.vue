@@ -8,6 +8,7 @@ import type {
   CitationItem,
   QaAttachmentItem,
   QaPolicyOption,
+  QaReactStep,
   QaRecordItem,
   QaSessionItem,
 } from '@/api/types'
@@ -15,6 +16,7 @@ import { useProfileStore } from '@/stores/profile'
 import { renderSafeMarkdown } from '@/utils/markdown'
 import CitationPanel from '@/components/CitationPanel.vue'
 import CopyActionBtn from '@/components/CopyActionBtn.vue'
+import ReActSteps from '@/components/ReActSteps.vue'
 
 interface LocalTurn {
   localId: string
@@ -26,6 +28,7 @@ interface LocalTurn {
   questionType: string | null
   policyTitle: string | null
   attachments: QaAttachmentItem[]
+  steps: QaReactStep[]
   streaming: boolean
   stopped: boolean
   refused: boolean
@@ -39,6 +42,7 @@ interface RegenerateState {
   sessionKey: string
   questionType: string | null
   answer: string
+  steps: QaReactStep[]
 }
 
 const DEFAULT_EMPTY_SESSION_KEY = '__NEW_GLOBAL__'
@@ -546,6 +550,7 @@ async function submitQuestion(preset?: string, isFromStopped = false): Promise<v
     questionType: null,
     policyTitle: targetSession.policy_title,
     attachments: attachedSnapshot,
+    steps: [],
     streaming: true,
     stopped: false,
     refused: false,
@@ -574,6 +579,11 @@ async function submitQuestion(preset?: string, isFromStopped = false): Promise<v
           activeLocalTurn.value.refused = true
           activeLocalTurn.value.refusalReason = meta.refusal_reason || null
         }
+      },
+      onStep: (step) => {
+        if (!activeLocalTurn.value || activeLocalTurn.value.localId !== turn.localId) return
+        activeLocalTurn.value.steps = [...activeLocalTurn.value.steps, step]
+        scrollToBottom()
       },
       onDelta: (delta) => {
         if (!activeLocalTurn.value || activeLocalTurn.value.localId !== turn.localId) return
@@ -632,6 +642,7 @@ function regenerateRecordInPlace(item: QaRecordItem): void {
     sessionKey: sessKey,
     questionType: item.question_type,
     answer: '',
+    steps: [],
   }
   isStreaming.value = true
 
@@ -646,6 +657,10 @@ function regenerateRecordInPlace(item: QaRecordItem): void {
       onMeta: (meta) => {
         if (!regeneratingState.value || regeneratingState.value.recordId !== item.id) return
         regeneratingState.value.questionType = meta.question_type
+      },
+      onStep: (step) => {
+        if (!regeneratingState.value || regeneratingState.value.recordId !== item.id) return
+        regeneratingState.value.steps = [...regeneratingState.value.steps, step]
       },
       onDelta: (delta) => {
         if (!regeneratingState.value || regeneratingState.value.recordId !== item.id) return
@@ -924,7 +939,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 已落库多轮记录（时间正序） -->
-        <template v-for="item in activeMessages" :key="item.id">
+        <template v-for="(item, msgIdx) in activeMessages" :key="item.id">
           <div class="msg-row msg-user">
             <div class="bubble user-bubble">
               <div>{{ item.question }}</div>
@@ -951,6 +966,11 @@ onBeforeUnmount(() => {
                   {{ qTypeLabel(regeneratingState.questionType) }}
                 </el-tag>
               </div>
+              <ReActSteps
+                v-if="regeneratingState.steps.length"
+                :steps="regeneratingState.steps"
+                :running="true"
+              />
               <div class="answer-body md-body">
                 <template v-if="regeneratingState.answer">
                   <div v-html="renderSafeMarkdown(regeneratingState.answer)" />
@@ -989,6 +1009,12 @@ onBeforeUnmount(() => {
                 </span>
               </div>
 
+              <ReActSteps
+                v-if="item.react_steps && item.react_steps.length"
+                :steps="item.react_steps"
+                :running="false"
+              />
+
               <div class="answer-body md-body" v-html="renderSafeMarkdown(item.answer)" />
 
               <el-alert
@@ -1024,6 +1050,27 @@ onBeforeUnmount(() => {
                   :citations="item.citations"
                   @locate="handleLocate"
                 />
+              </div>
+
+              <div
+                v-if="
+                  msgIdx === activeMessages.length - 1 &&
+                  !isStreaming &&
+                  item.suggested_questions &&
+                  item.suggested_questions.length
+                "
+                class="followup-wrap"
+              >
+                <span class="followup-label">推荐追问：</span>
+                <button
+                  v-for="sq in item.suggested_questions"
+                  :key="`${item.id}-${sq}`"
+                  type="button"
+                  class="followup-chip"
+                  @click="submitQuestion(sq)"
+                >
+                  {{ sq }}
+                </button>
               </div>
 
               <div class="bubble-foot">
@@ -1079,6 +1126,11 @@ onBeforeUnmount(() => {
                   {{ qTypeLabel(turn.questionType) }}
                 </el-tag>
               </div>
+              <ReActSteps
+                v-if="turn.steps.length"
+                :steps="turn.steps"
+                :running="false"
+              />
               <div v-if="turn.answer" class="answer-body md-body" v-html="renderSafeMarkdown(turn.answer)" />
               <div v-if="turn.errorText" class="err-hint">{{ turn.errorText }}</div>
               <div class="bubble-foot">
@@ -1122,6 +1174,11 @@ onBeforeUnmount(() => {
                   {{ qTypeLabel(activePendingTurn.questionType) }}
                 </el-tag>
               </div>
+              <ReActSteps
+                v-if="activePendingTurn.steps.length"
+                :steps="activePendingTurn.steps"
+                :running="true"
+              />
               <div class="answer-body md-body">
                 <template v-if="activePendingTurn.answer">
                   <div v-html="renderSafeMarkdown(activePendingTurn.answer)" />
@@ -1645,6 +1702,36 @@ onBeforeUnmount(() => {
 .guide-action,
 .cite-wrap {
   margin-top: 8px;
+}
+
+.followup-wrap {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.followup-label {
+  font-size: 11.5px;
+  color: var(--mut);
+}
+
+.followup-chip {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--txt-sec);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.followup-chip:hover {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+  color: var(--navy);
 }
 
 .err-hint {

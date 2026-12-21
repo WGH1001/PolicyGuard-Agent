@@ -78,6 +78,7 @@ import type {
   QaAttachmentDeleteResponse,
   QaAttachmentItem,
   QaPolicyOption,
+  QaReactStep,
   QaRecordDeleteResponse,
   QaRecordItem,
   QaRecordListResponse,
@@ -510,6 +511,7 @@ export const qaApi = {
     payload: QaAskPayload,
     handlers: {
       onMeta?: (meta: QaStreamMetaEvent) => void
+      onStep?: (step: QaReactStep) => void
       onDelta?: (delta: QaStreamDeltaEvent) => void
       onDone?: (record: QaRecordItem) => void
       onError?: (err: SseErrorInfo) => void
@@ -522,6 +524,8 @@ export const qaApi = {
       onEvent: (eventName, data) => {
         if (eventName === 'meta' && data && typeof data === 'object') {
           handlers.onMeta?.(data as QaStreamMetaEvent)
+        } else if (eventName === 'step' && data && typeof data === 'object') {
+          handlers.onStep?.(data as QaReactStep)
         } else if (eventName === 'delta' && data && typeof data === 'object') {
           handlers.onDelta?.(data as QaStreamDeltaEvent)
         } else if (eventName === 'done' && data && typeof data === 'object') {

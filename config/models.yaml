@@ -20,7 +20,8 @@ envs:
       reasoning_effort: low
     pricing:
       currency: CNY
-      glm-5.3-flash: {prompt: 0.0008, completion: 0.0028}
+      unit: per_1m_tokens
+      glm-5.3-flash: {prompt_per_1m: 0.8, completion_per_1m: 2.8}
 
   # 生产环境：公司内网 AI 代理网关（OpenAI 兼容协议）
   prod:
@@ -29,8 +30,8 @@ envs:
     api_key_env: PRIVATE_API_KEY
     timeout: 60
     models:
-      flagship: DeepSeek-V4.1-Flash-1017
-      flash: DeepSeek-V4.1-Flash-1017       #inner目前下架
+      flagship: DeepSeek-V4.1-Flash-1214
+      flash: DeepSeek-V4.1-Flash-1214
       # embedding: <可选：内网网关上架向量模型后填入模型名，即可启用 L2 混合检索>
       supports_vision: false
     chat_options:
@@ -38,6 +39,8 @@ envs:
       # reasoning_effort_map: {low: low, medium: high, high: max}
     pricing:
       currency: CNY
-      GLM-5.3-Flash: {prompt: 0.0008, completion: 0.0028}
-      DeepSeek-V4.1-Flash-1017: {prompt: 0.002, completion: 0.008}
-      GLM-5.2-Inner: {prompt: 0.000028, completion: 0.0001}
+      unit: per_1m_tokens
+      GLM-5.3-Flash: {prompt_per_1m: 0.8, completion_per_1m: 2.8}
+      DeepSeek-V4.1-Flash-1214: {prompt_per_1m: 2.0, completion_per_1m: 8.0}
+      DeepSeek-V4.1-Flash-1017: {prompt_per_1m: 2.0, completion_per_1m: 8.0}
+      GLM-5.2-Inner: {prompt_per_1m: 0.028, completion_per_1m: 0.1}

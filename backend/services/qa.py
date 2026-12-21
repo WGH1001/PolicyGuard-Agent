@@ -56,6 +56,12 @@ from backend.services.policy_guard import (
 from core.citation_gate import validate_qa_citations
 from core.llm_gateway import get_llm_client
 from core.parser import SUPPORTED as PARSER_SUPPORTED_EXTS, parse_document
+from core.policy_react_agent import (
+    PolicyToolContext,
+    generate_suggested_questions,
+    iter_policy_react_loop,
+    should_run_react,
+)
 from core.policy_retriever import ClauseCandidate, RetrievedEvidence, retrieve_policy_clauses
 from core.privacy_sanitizer import sanitize_chat_messages, sanitize_text
 
@@ -1118,6 +1124,21 @@ def _serialize_qa_record(record: QaRecord, policy_title: Optional[str] = None) -
                 'file_size': int(item.get('file_size') or 0),
                 'char_count': int(item.get('char_count') or 0),
             })
+    raw_steps = record.react_steps_json if isinstance(record.react_steps_json, list) else []
+    clean_steps: list[dict[str, Any]] = []
+    for st in raw_steps:
+        if isinstance(st, dict) and st.get('action') and st.get('label'):
+            clean_steps.append({
+                'round': int(st.get('round') or 1),
+                'action': str(st.get('action')),
+                'label': str(st.get('label')),
+                'summary': str(st.get('summary') or ''),
+                'observation_preview': str(st.get('observation_preview') or ''),
+                'duration_ms': int(st.get('duration_ms') or 0),
+                'ok': bool(st.get('ok', True)),
+            })
+    raw_sugs = record.suggested_questions_json if isinstance(record.suggested_questions_json, list) else []
+    clean_sugs = [str(s).strip() for s in raw_sugs if str(s or '').strip()][:3]
     return {
         'id': int(record.id),
         'policy_id': record.policy_id,
@@ -1133,6 +1154,8 @@ def _serialize_qa_record(record: QaRecord, policy_title: Optional[str] = None) -
         'citations': list(record.citations or []),
         'facts': facts,
         'attachments': clean_atts,
+        'react_steps': clean_steps,
+        'suggested_questions': clean_sugs,
         'policy_version': record.policy_version,
         'latency_ms': record.latency_ms,
         'created_at': record.created_at.isoformat() if record.created_at else None,
@@ -1161,11 +1184,15 @@ def _persist_qa(
     latency_ms: int,
     has_uncertain_semantics: bool = False,
     attachments: Optional[list[QaAttachment]] = None,
+    react_steps: Optional[list[dict[str, Any]]] = None,
+    suggested_questions: Optional[list[str]] = None,
     replace_record: Optional[QaRecord] = None,
     qa_session: Optional[QaSession] = None,
 ) -> dict[str, Any]:
     att_list = list(attachments or [])
     att_summaries = [_serialize_attachment_summary(a) for a in att_list] if att_list else None
+    steps_payload = list(react_steps) if react_steps else None
+    sugs_payload = [str(s).strip() for s in (suggested_questions or []) if str(s or '').strip()][:3] or None
     target_sid = int(qa_session.id) if qa_session is not None else None
 
     if replace_record is not None:
@@ -1184,6 +1211,8 @@ def _persist_qa(
         record.facts = facts
         if att_summaries is not None:
             record.attachments_json = att_summaries
+        record.react_steps_json = steps_payload
+        record.suggested_questions_json = sugs_payload
         record.model_env = model_env
         record.model_name = model_name
         record.latency_ms = int(latency_ms)
@@ -1203,6 +1232,8 @@ def _persist_qa(
             citations=citations,
             facts=facts,
             attachments_json=att_summaries,
+            react_steps_json=steps_payload,
+            suggested_questions_json=sugs_payload,
             model_env=model_env,
             model_name=model_name,
             created_by=str((actor or {}).get('sub') or 'user'),
@@ -1578,6 +1609,7 @@ def _build_qa_messages(
     prof_ctx: Optional[str] = None,
     history: Optional[list[tuple[str, str]]] = None,
     attachments: Optional[list[QaAttachment]] = None,
+    tool_notes: Optional[list[str]] = None,
     version_degraded: bool = False,
     cross_policy_fallback: bool = False,
     overview_fallback: bool = False,
@@ -1672,6 +1704,11 @@ def _build_qa_messages(
     ]
     if att_sandbox:
         user_parts.append(f'用户上传的补充参考材料：\n{att_sandbox}')
+    if tool_notes:
+        user_parts.append(
+            '多步核验工具观察结果（仅作综合分析参考，严禁将非政策库条款观察伪造为 clause_id 引文）：\n'
+            + '\n\n'.join(tool_notes)
+        )
     if ev_lines:
         user_parts.append('检索到的政策库原文证据：\n' + '\n---\n'.join(ev_lines))
     else:
@@ -1695,6 +1732,7 @@ def _build_qa_stream_messages(
     *,
     prof_ctx: Optional[str] = None,
     attachments: Optional[list[QaAttachment]] = None,
+    tool_notes: Optional[list[str]] = None,
     version_degraded: bool = False,
     cross_policy_fallback: bool = False,
     overview_fallback: bool = False,
@@ -1708,6 +1746,7 @@ def _build_qa_stream_messages(
         prof_ctx=prof_ctx,
         history=history,
         attachments=attachments,
+        tool_notes=tool_notes,
         version_degraded=version_degraded,
         cross_policy_fallback=cross_policy_fallback,
         overview_fallback=overview_fallback,
@@ -1855,6 +1894,7 @@ def _prepare_qa_context(
     actor: Optional[dict[str, Any]] = None,
     embedding_client: Any = None,
     auto_create_session: bool = False,
+    skip_initial_retrieval: bool = False,
 ) -> dict[str, Any]:
     """共享前置检查、会话归属校验、附件加载、平滑画像解析与多级检索召回（供 sync 与 stream 复用）。"""
     clean_q = (question or '').strip()
@@ -1932,21 +1972,32 @@ def _prepare_qa_context(
     if q_type == 'greeting_guide' and attachments:
         q_type = 'general_policy_qa'
 
-    retrieval = _retrieve_qa_evidence(
-        session,
-        tid=tid,
-        clean_q=clean_q,
-        q_type=q_type,
-        target_policy=target_policy,
-        ent=ent,
-        actor=actor,
-        embedding_client=embedding_client,
-    )
+    if skip_initial_retrieval:
+        retrieval = {
+            'scope_policy_ids': [target_policy.policy_id] if target_policy is not None else [],
+            'pol_map': {target_policy.policy_id: target_policy} if target_policy is not None else {},
+            'evidence': [],
+            'version_degraded': False,
+            'cross_policy_fallback': False,
+            'overview_fallback': False,
+            'direct_hit': False,
+        }
+    else:
+        retrieval = _retrieve_qa_evidence(
+            session,
+            tid=tid,
+            clean_q=clean_q,
+            q_type=q_type,
+            target_policy=target_policy,
+            ent=ent,
+            actor=actor,
+            embedding_client=embedding_client,
+        )
     evidence: list[RetrievedEvidence] = retrieval['evidence']
     direct_hit: bool = bool(retrieval['direct_hit'])
 
     # 动态兜底类型 general_policy_qa：未检索到直接命中条款时平滑降级
-    if q_type != 'greeting_guide':
+    if not skip_initial_retrieval and q_type != 'greeting_guide':
         if not evidence:
             if q_type not in ('qualification_analysis', 'version_comparison'):
                 q_type = 'general_policy_qa'
@@ -2002,8 +2053,70 @@ def validate_qa_stream_request(
         replace_record_id=replace_record_id,
         actor=actor,
         auto_create_session=False,
+        skip_initial_retrieval=True,
     )
     _resolve_qa_llm_client(llm_client)
+
+
+def _apply_retrieval_to_ctx(
+    session: Session,
+    ctx: dict[str, Any],
+    *,
+    actor: Optional[dict[str, Any]],
+    embedding_client: Any,
+) -> None:
+    """按需执行标准多级检索并回写上下文（用于直连模式或 ReAct 未命中条款时的兜底）。"""
+    retrieval = _retrieve_qa_evidence(
+        session,
+        tid=ctx['tid'],
+        clean_q=ctx['clean_q'],
+        q_type=ctx['q_type'],
+        target_policy=ctx['target_policy'],
+        ent=ctx['ent'],
+        actor=actor,
+        embedding_client=embedding_client,
+    )
+    evidence: list[RetrievedEvidence] = retrieval['evidence']
+    direct_hit: bool = bool(retrieval['direct_hit'])
+    q_type = ctx['q_type']
+    if q_type != 'greeting_guide':
+        if not evidence:
+            if q_type not in ('qualification_analysis', 'version_comparison'):
+                q_type = 'general_policy_qa'
+        elif not direct_hit and q_type == 'policy_fact':
+            q_type = 'general_policy_qa'
+    ctx['q_type'] = q_type
+    ctx['scope_policy_ids'] = retrieval['scope_policy_ids']
+    ctx['pol_map'] = retrieval['pol_map']
+    ctx['evidence'] = evidence
+    ctx['version_degraded'] = bool(retrieval['version_degraded'])
+    ctx['cross_policy_fallback'] = bool(retrieval['cross_policy_fallback'])
+    ctx['overview_fallback'] = bool(retrieval['overview_fallback'])
+
+
+def _merge_react_result_into_ctx(
+    session: Session,
+    ctx: dict[str, Any],
+    react_result: dict[str, Any],
+    *,
+    actor: Optional[dict[str, Any]],
+    embedding_client: Any,
+) -> None:
+    """将 ReAct 收集到的证据并入上下文；若工具未收集到条款，则优雅回落标准多级检索。"""
+    react_ev: list[RetrievedEvidence] = list(react_result.get('evidence') or [])
+    if react_ev:
+        ctx['evidence'] = react_ev
+        pol_map = dict(ctx['pol_map'])
+        pol_map.update(react_result.get('pol_map') or {})
+        ctx['pol_map'] = pol_map
+        scope_ids = list(dict.fromkeys(list(ctx['scope_policy_ids']) + list(react_result.get('scope_policy_ids') or [])))
+        ctx['scope_policy_ids'] = scope_ids
+        ctx['cross_policy_fallback'] = bool(react_result.get('cross_policy_fallback'))
+        if ctx['q_type'] == 'version_comparison' and ctx['target_policy'] is not None:
+            related = _find_related_version_policies(session, ctx['target_policy'])
+            ctx['version_degraded'] = not bool(related)
+    else:
+        _apply_retrieval_to_ctx(session, ctx, actor=actor, embedding_client=embedding_client)
 
 
 def ask_policy_qa(
@@ -2017,11 +2130,12 @@ def ask_policy_qa(
     history_turns: Optional[int] = None,
     attachment_ids: Optional[list[int]] = None,
     replace_record_id: Optional[int] = None,
+    enable_react: Optional[bool] = None,
     actor: Optional[dict[str, Any]] = None,
     llm_client: Any = None,
     embedding_client: Any = None,
 ) -> dict[str, Any]:
-    """同步政策问答：多级检索兜底 + 附件沙盒脱敏 + inner 模型 + 非破坏性引文过滤。"""
+    """同步政策问答：可控 ReAct 工具代理 + 多级检索兜底 + 附件沙盒脱敏 + inner 模型 + 非破坏性引文过滤。"""
     t0 = time.perf_counter()
     ctx = _prepare_qa_context(
         session,
@@ -2035,12 +2149,12 @@ def ask_policy_qa(
         actor=actor,
         embedding_client=embedding_client,
         auto_create_session=False,
+        skip_initial_retrieval=True,
     )
     tid = ctx['tid']
     clean_q = ctx['clean_q']
     clean_pid = ctx['clean_pid']
     explicit_sid = ctx['explicit_session_id']
-    q_type = ctx['q_type']
     policy_title = ctx['policy_title']
     policy_version = ctx['policy_version']
     ent = ctx['ent']
@@ -2048,9 +2162,6 @@ def ask_policy_qa(
     prof_ctx = ctx['prof_ctx']
     attachments: list[QaAttachment] = ctx['attachments']
     replace_record: Optional[QaRecord] = ctx['replace_record']
-    scope_policy_ids = ctx['scope_policy_ids']
-    pol_map = ctx['pol_map']
-    evidence = ctx['evidence']
 
     client, model_env, model_name = _resolve_qa_llm_client(llm_client)
     history = _load_qa_history(
@@ -2061,6 +2172,61 @@ def ask_policy_qa(
         session_id=explicit_sid,
         exclude_record_id=(int(replace_record.id) if replace_record is not None else None),
     )
+
+    use_react = should_run_react(
+        question=clean_q,
+        question_type=ctx['q_type'],
+        has_history=bool(history),
+        enable_react=enable_react,
+        llm_client=client,
+        is_real_gateway=(llm_client is None),
+    )
+
+    react_steps: list[dict[str, Any]] = []
+    tool_notes: list[str] = []
+    planner_suggestions: list[str] = []
+    match_gaps: list[str] = []
+    self_check_gaps: list[str] = []
+
+    if use_react:
+        tool_ctx = PolicyToolContext(
+            session=session,
+            tenant_id=tid,
+            question=clean_q,
+            question_type=ctx['q_type'],
+            target_policy=ctx['target_policy'],
+            ent=ent,
+            prof=prof,
+            attachments=attachments,
+            actor=actor,
+            embedding_client=embedding_client,
+        )
+        react_result: dict[str, Any] = {}
+        for evt in iter_policy_react_loop(
+            client,
+            tool_ctx,
+            prof_ctx=prof_ctx,
+            history=history,
+            model_name=model_name,
+        ):
+            if evt.get('type') == 'done':
+                react_result = evt.get('result') or {}
+        react_steps = list(react_result.get('steps') or [])
+        tool_notes = list(react_result.get('tool_notes') or [])
+        planner_suggestions = list(react_result.get('planner_suggestions') or [])
+        match_gaps = list(tool_ctx.match_gaps)
+        self_check_gaps = list(tool_ctx.self_check_gaps)
+        _merge_react_result_into_ctx(
+            session, ctx, react_result, actor=actor, embedding_client=embedding_client,
+        )
+    else:
+        _apply_retrieval_to_ctx(session, ctx, actor=actor, embedding_client=embedding_client)
+
+    q_type = ctx['q_type']
+    scope_policy_ids = ctx['scope_policy_ids']
+    pol_map = ctx['pol_map']
+    evidence = ctx['evidence']
+
     ev_pol_map = {
         ev.candidate.policy_id: pol_map[ev.candidate.policy_id]
         for ev in evidence
@@ -2075,6 +2241,7 @@ def ask_policy_qa(
         prof_ctx=prof_ctx,
         history=history,
         attachments=attachments,
+        tool_notes=tool_notes or None,
         version_degraded=ctx['version_degraded'],
         cross_policy_fallback=ctx['cross_policy_fallback'],
         overview_fallback=ctx['overview_fallback'],
@@ -2150,6 +2317,16 @@ def ask_policy_qa(
         q_type=q_type,
         version_degraded=ctx['version_degraded'],
     )
+    suggested_questions = generate_suggested_questions(
+        question=clean_q,
+        question_type=q_type,
+        target_policy_title=policy_title,
+        has_attachments=bool(attachments),
+        has_evidence=bool(evidence),
+        match_gaps=match_gaps,
+        self_check_gaps=self_check_gaps,
+        planner_suggestions=planner_suggestions,
+    )
 
     qa_session = ctx['qa_session']
     if qa_session is None:
@@ -2177,6 +2354,8 @@ def ask_policy_qa(
         latency_ms=int(round((time.perf_counter() - t0) * 1000)),
         has_uncertain_semantics=has_uncertain,
         attachments=attachments,
+        react_steps=react_steps,
+        suggested_questions=suggested_questions,
         replace_record=replace_record,
         qa_session=qa_session,
     )
@@ -2193,12 +2372,13 @@ def ask_policy_qa_stream(
     history_turns: Optional[int] = None,
     attachment_ids: Optional[list[int]] = None,
     replace_record_id: Optional[int] = None,
+    enable_react: Optional[bool] = None,
     actor: Optional[dict[str, Any]] = None,
     llm_client: Any = None,
     embedding_client: Any = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Iterator[dict[str, Any]]:
-    """C9.7b/C9.11/C9.12 · 独立多会话流式问答（滑动上下文 + 附件沙盒 + 原地重生成 + 非破坏性引文过滤）。"""
+    """C9.7b/C9.11/C9.12/C9.13 · 独立多会话流式问答（ReAct 实时步骤 + 附件沙盒 + 原地重生成 + 非破坏性引文过滤）。"""
     t0 = time.perf_counter()
     ctx = _prepare_qa_context(
         session,
@@ -2212,12 +2392,12 @@ def ask_policy_qa_stream(
         actor=actor,
         embedding_client=embedding_client,
         auto_create_session=False,
+        skip_initial_retrieval=True,
     )
     tid = ctx['tid']
     clean_q = ctx['clean_q']
     clean_pid = ctx['clean_pid']
     explicit_sid = ctx['explicit_session_id']
-    q_type = ctx['q_type']
     policy_title = ctx['policy_title']
     policy_version = ctx['policy_version']
     ent = ctx['ent']
@@ -2225,9 +2405,6 @@ def ask_policy_qa_stream(
     prof_ctx = ctx['prof_ctx']
     attachments: list[QaAttachment] = ctx['attachments']
     replace_record: Optional[QaRecord] = ctx['replace_record']
-    scope_policy_ids = ctx['scope_policy_ids']
-    pol_map = ctx['pol_map']
-    evidence = ctx['evidence']
 
     client, model_env, model_name = _resolve_qa_llm_client(llm_client)
     history = _load_qa_history(
@@ -2238,6 +2415,87 @@ def ask_policy_qa_stream(
         session_id=explicit_sid,
         exclude_record_id=(int(replace_record.id) if replace_record is not None else None),
     )
+
+    use_react = should_run_react(
+        question=clean_q,
+        question_type=ctx['q_type'],
+        has_history=bool(history),
+        enable_react=enable_react,
+        llm_client=client,
+        is_real_gateway=(llm_client is None),
+    )
+
+    react_steps: list[dict[str, Any]] = []
+    tool_notes: list[str] = []
+    planner_suggestions: list[str] = []
+    match_gaps: list[str] = []
+    self_check_gaps: list[str] = []
+
+    if not use_react:
+        _apply_retrieval_to_ctx(session, ctx, actor=actor, embedding_client=embedding_client)
+
+    yield {
+        'event': 'meta',
+        'data': {
+            'question_type': ctx['q_type'],
+            'policy_id': clean_pid,
+            'session_id': int(ctx['qa_session'].id) if ctx['qa_session'] is not None else None,
+            'policy_title': policy_title,
+            'refused': False,
+            'zero_token': False,
+            'replace_record_id': int(replace_record.id) if replace_record is not None else None,
+        },
+    }
+
+    if use_react:
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        tool_ctx = PolicyToolContext(
+            session=session,
+            tenant_id=tid,
+            question=clean_q,
+            question_type=ctx['q_type'],
+            target_policy=ctx['target_policy'],
+            ent=ent,
+            prof=prof,
+            attachments=attachments,
+            actor=actor,
+            embedding_client=embedding_client,
+        )
+        react_result: dict[str, Any] = {}
+        for evt in iter_policy_react_loop(
+            client,
+            tool_ctx,
+            prof_ctx=prof_ctx,
+            history=history,
+            model_name=model_name,
+            cancel_event=cancel_event,
+        ):
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            if evt.get('type') == 'step':
+                yield {'event': 'step', 'data': evt['step']}
+            elif evt.get('type') == 'done':
+                react_result = evt.get('result') or {}
+        if react_result.get('cancelled') or (cancel_event is not None and cancel_event.is_set()):
+            return
+        react_steps = list(react_result.get('steps') or [])
+        tool_notes = list(react_result.get('tool_notes') or [])
+        planner_suggestions = list(react_result.get('planner_suggestions') or [])
+        match_gaps = list(tool_ctx.match_gaps)
+        self_check_gaps = list(tool_ctx.self_check_gaps)
+        _merge_react_result_into_ctx(
+            session, ctx, react_result, actor=actor, embedding_client=embedding_client,
+        )
+
+    if cancel_event is not None and cancel_event.is_set():
+        return
+
+    q_type = ctx['q_type']
+    scope_policy_ids = ctx['scope_policy_ids']
+    pol_map = ctx['pol_map']
+    evidence = ctx['evidence']
+
     ev_pol_map = {
         ev.candidate.policy_id: pol_map[ev.candidate.policy_id]
         for ev in evidence
@@ -2252,24 +2510,12 @@ def ask_policy_qa_stream(
         history=history,
         prof_ctx=prof_ctx,
         attachments=attachments,
+        tool_notes=tool_notes or None,
         version_degraded=ctx['version_degraded'],
         cross_policy_fallback=ctx['cross_policy_fallback'],
         overview_fallback=ctx['overview_fallback'],
     )
     sanitized_messages, _stats = sanitize_chat_messages(messages)
-
-    yield {
-        'event': 'meta',
-        'data': {
-            'question_type': q_type,
-            'policy_id': clean_pid,
-            'session_id': int(ctx['qa_session'].id) if ctx['qa_session'] is not None else None,
-            'policy_title': policy_title,
-            'refused': False,
-            'zero_token': False,
-            'replace_record_id': int(replace_record.id) if replace_record is not None else None,
-        },
-    }
 
     hook_attached = attach_llm_usage_hook(
         client,
@@ -2393,6 +2639,17 @@ def ask_policy_qa_stream(
     if cancel_event is not None and cancel_event.is_set():
         return
 
+    suggested_questions = generate_suggested_questions(
+        question=clean_q,
+        question_type=q_type,
+        target_policy_title=policy_title,
+        has_attachments=bool(attachments),
+        has_evidence=bool(evidence),
+        match_gaps=match_gaps,
+        self_check_gaps=self_check_gaps,
+        planner_suggestions=planner_suggestions,
+    )
+
     qa_session = ctx['qa_session']
     if qa_session is None:
         qa_session, _ = _resolve_session_for_request(
@@ -2419,6 +2676,8 @@ def ask_policy_qa_stream(
         latency_ms=int(round((time.perf_counter() - t0) * 1000)),
         has_uncertain_semantics=has_uncertain,
         attachments=attachments,
+        react_steps=react_steps,
+        suggested_questions=suggested_questions,
         replace_record=replace_record,
         qa_session=qa_session,
     )

@@ -1,7 +1,7 @@
 # HANDOVER · 策衡（PolicyGuard-Agent）
 
 > 版本：v1.0.0（2026-12-21）
-> 状态：**C0–C9.12（`v1.0.0`）已提交入库；全站已复核验收并保持五容器健康运行。**
+> 状态：**C0–C9.13（`v1.0.0`）已提交入库；全站已复核验收并保持五容器健康运行。**
 > 交接对象：Antigravity / 后续 AI / 接管工程师。
 > 冷启动：先读本文件 §0 与 `AGENTS.md`，再读 `docs/architecture/00-架构方案.md`、`01-页面与路由清单.md`、`03-任务卡总览.md`。
 
@@ -15,7 +15,7 @@
 |---|---|
 | 仓库 | `E:\agent\PolicyGuard-Agent` |
 | 分支 | `main` |
-| 最新 commit | C9.12（`v1.0.0`）已验收并随本轮提交（基线 `b209207`） |
+| 最新 commit | C9.13 已验收并随本轮提交（基线 `527999e`，`v1.0.0`） |
 | C1 状态 | **已提交 `966adad`**（13 个文件） |
 | C2 状态 | **已提交 `fbe0237`** + **`f971b4c`** + **`976ee01`**（解除单租户 20 户上限）+ **`92dbb74`**（双湃默认 4 类偏好幂等种子） |
 | C3 状态 | **已提交 `2cf63a6`**；`core/source_guard.py` + `backend/services/{policy,source}.py` + `backend/routers/{policies,sources}.py` + `SourcesPanel.vue` + `PoliciesView.vue` + `AdminSettingsView.vue` + `migrate_c3_sources.py` + `citation_gate.py` 单行兼容 |
@@ -36,21 +36,22 @@
 | C9.9 状态 | **已提交 `6acf7d9`**；`clear_ai_pending_candidates` 按 `triggered_by` 隔离与先提交后删盘 + `run_ai_policy_discovery(clear_previous_pending=True)` Step 1 后即时提交 + 不跨管理员跳过他人 AI `pending` + `POST /api/auth/logout` + `clear-ai`/`batch-ignore`/`batch-restore`/`restore` + `policy_discovery_unblock` 审计 + `30s/240s/10/50` 上限 + 工具 A 严控 `sc > 0` + 导航索引页拦截 + `searxng` 仅留 `bing` + `config/china_regions.json`（365 条）与 `migrate_c9_9_regions.py` + `DiscoveryPanel.vue` 重构（不再推荐清单/撤回/`ElPopconfirm`/动态全量地区/`:persistent="false"`） |
 | C9.10 状态 | **已提交入库**；统一「元 / 百万 Tokens」展示与输入 + `format_decimal_plain` 无科学计数法 + 逐模型三级回落（个人 `>` 全局表 `model_pricing_configs` `>` `config/models.yaml`）+ `NULL`/`0` 严格区分 + `UserModelConfig` 4 可空单价列与成对校验 + `GET/PUT/DELETE /api/platform/llm-usage/pricing`（支持含 `/` 模型名与安全历史未定价回补）+ `ModelConfigForm.vue`/`UsageCostPanel.vue` 升级 + `migrate_c9_10_model_pricing.py` + `test_c9_5_usage_theme.py` 旧断言修正 |
 | C9.11 状态 | **已提交 `b209207`**；重构政策问答分流（新增 `greeting_guide`/`general_policy_qa`，取消资格 0-Token 秒拒转为 `qualification_analysis`）+ 全局问答 `require_confirmed=False` 平滑降级 + 多级兜底检索（全库扩检/跨政策兜底/单政策前 8 条总览/无旧版降级/有附件必作答）+ 非破坏性逐条引文过滤（`qa_citation_filtered` 审计，严禁吞字变红框，不改 `core/citation_gate.py`）+ 取消 `history_turns` 5 轮硬上限改为 6000 字滑动预算 + 多附件沙盒 `qa_attachments`（魔数校验/脱敏/18000 字预算节选/`<qa_attachment_sandbox>`/提交后同步删盘及伴生 `.ocr.txt`/`.ocr.json`）+ `DELETE /api/qa/{attachments,records,sessions}` + `replace_record_id` 原地重生成 + `QaView.vue` `.att-tray` 托盘/清空对话/撤回删除/视觉去红框 + `migrate_c9_11_qa_attachments.py` + `package_offline_bundle` 排除 `qa_attachments` |
-| C9.12 状态 | **已验收并随本轮提交（`v1.0.0`，2026-12-21）**；新增 `QaSession` 独立会话治理（`GET/POST /api/qa/sessions`、`PATCH/DELETE /api/qa/sessions/{session_id}`，同政策多会话/置顶/重命名/搜索/删除联动删盘与 `qa_session_delete` 审计，保持 `policy_id` 双模兼容）+ `migrate_c9_12_qa_sessions.py` 存量无损回填与双库幂等迁移 + C9.11 两条加固（大小写不敏感 `</qa_attachment_sandbox>` 转义、`409 qa_attachment_already_bound` 防劫持）+ `Region`/`Industry` 中文画像翻译（零裸编码）+ 零依赖安全 Markdown（`markdown.ts`）+ 通用 `CopyActionBtn.vue` 与 `clipboard.ts` 清理 + 全站跨页动线打通（`PolicyDetailView` ↔ `AdminReviewView` ↔ `QaView` ↔ `PoliciesView`/`MatchTier`/`EnterprisesView`）+ 统一升版 `v1.0.0` 与侧栏低调版本显示（`.sidebar-version`） |
+| C9.12 状态 | **已提交 `527999e`**（`v1.0.0`，2026-12-21）；新增 `QaSession` 独立会话治理（`GET/POST /api/qa/sessions`、`PATCH/DELETE /api/qa/sessions/{session_id}`，同政策多会话/置顶/重命名/搜索/删除联动删盘与 `qa_session_delete` 审计，保持 `policy_id` 双模兼容）+ `migrate_c9_12_qa_sessions.py` 存量无损回填与双库幂等迁移 + C9.11 两条加固（大小写不敏感 `</qa_attachment_sandbox>` 转义、`409 qa_attachment_already_bound` 防劫持）+ `Region`/`Industry` 中文画像翻译（零裸编码）+ 零依赖安全 Markdown（`markdown.ts`）+ 通用 `CopyActionBtn.vue` 与 `clipboard.ts` 清理 + 全站跨页动线打通（`PolicyDetailView` ↔ `AdminReviewView` ↔ `QaView` ↔ `PoliciesView`/`MatchTier`/`EnterprisesView`）+ 统一升版 `v1.0.0` 与侧栏低调版本显示（`.sidebar-version`） |
+| C9.13 状态 | **已验收并随本轮提交（2026-12-21）**；新增 `core/policy_react_agent.py`（快速通道 + 最多 4 轮 / 每轮最多 3 个工具 + 5 个租户隔离确定性工具 `search_policy_clauses`/`get_match_breakdown`/`get_self_check_status`/`search_qa_attachments`/`web_search_gov` + 单线程复用 Session 防锁死 + `cancel_event` 实时中断 + Mock LLM 零回归兼容 + 2–3 条确定性推荐追问）+ `QaRecord` 新增 `react_steps_json`/`suggested_questions_json` 与 `scripts/migrate_c9_13_react_qa.py`（接入 `init_prod.py` 第 14 项）+ SSE `event: step` 实时推送 + `ReActSteps.vue`（流式自动展开/完成自动折叠中文轨迹）与 `QaView.vue` 推荐追问胶囊 + `config/models.yaml` 与 `core/llm_gateway.py` 统一「元 / 百万 Tokens（`*_per_1m` + `unit: per_1m_tokens`）」双键纯 `Decimal` 兼容，默认模型切至 `DeepSeek-V4.1-Flash-1214`（保留 `1017` 定价项）并同步 `ModelConfigForm.vue` |
 | 本地环境清理 | 已从 `.env.example` 生成本地 `.env`（`.gitignore` 忽略，`PRIVATE_API_KEY` 已配置）；已清理旧合同残留 `.workbuddy/` 与 `.idea/` |
-| C4–C9.12 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`C9`（`303dbac`）；`C9.5`（`65c0402`）；`C9.6a`（`d678613`）；`C9.6b`（`9dba3ce`）；`C9.7a`（`a25c3db`）；`C9.7b`（`9aa30e5`）；`C9.8`（`5104f31`）；`C9.9`（`6acf7d9`）；`C9.10`（`6852868`）；`C9.11`（`b209207`）；`C9.12`（已验收并随本轮提交） |
+| C4–C9.13 卡 | `C4`（`491790a`）；`C5`（`6ddd4ca`）；`C6`（`c923113`）；`C7`（`9500568`）；`C3`（`2cf63a6`）；`C8`（`cdd35d9`）；`C8.5a`（`2a822f5`）；`C8.5b`（`1a9ae65`）；`C9`（`303dbac`）；`C9.5`（`65c0402`）；`C9.6a`（`d678613`）；`C9.6b`（`9dba3ce`）；`C9.7a`（`a25c3db`）；`C9.7b`（`9aa30e5`）；`C9.8`（`5104f31`）；`C9.9`（`6acf7d9`）；`C9.10`（`6852868`）；`C9.11`（`b209207`）；`C9.12`（`527999e`）；`C9.13`（已验收并随本轮提交） |
 | PRD 文档 | `docs/prd/企业政策资质预审助手_产品需求文档_V2.0.docx` 与 `docs/prd/智能体开发_通用版_要点.md` 均已随 `27c82e9` 入库 |
-| 下一 AI 首条纪律 | **C9.12（`v1.0.0`）已通过审查侧复核并随本轮提交；后续任何改动仍须先报备文件清单，未经用户确认不得 commit/amend。** |
+| 下一 AI 首条纪律 | **C9.13 已通过审查侧复核并随本轮提交；后续任何改动仍须先报备文件清单，未经用户确认不得 commit/amend。** |
 
 ### 0.2 实测快照（2026-12-21）
 
 | 项 | 精确结果 |
 |---|---|
-| Python 测试 | 容器化全量 `pytest tests/ -q`（带 `-e ENABLE_DEMO_QUICK_LOGIN=0`，挂载 `frontend/src:ro` 与 `components.d.ts:ro`）→ **163 passed in 251.36s (0:04:11)**（0 failed / 0 skipped / 0 warnings） |
-| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，本地 `built in 7.70s`、容器镜像构建 `built in 10.20s`（`index-QtKFg1Ex.js` `344.34 kB` / `index-B8kLz8Ch.css` `92.97 kB` / `vendor-element-plus-oq0-I-78.js` `438.68 kB`） |
+| Python 测试 | 容器化全量 `pytest tests/ -q`（带 `-e ENABLE_DEMO_QUICK_LOGIN=0`，挂载 `frontend/src:ro` 与 `components.d.ts:ro`）→ **168 passed in 256.98s (0:04:16)**（0 failed / 0 skipped / 0 warnings，既有 163 项 0 改动全绿 + C9.13 新增 5 项全绿） |
+| 前端构建 | `cd frontend; npm run build`（`vue-tsc --noEmit && vite build`）→ **绿**，本地 `built in 6.92s`、容器镜像构建 `built in 9.06s`（`index-EVjbN4kT.js` `347.23 kB` / `index-DRJepjUz.css` `95.41 kB` / `vendor-element-plus-oq0-I-78.js` `438.68 kB`） |
 | 五容器 | `policyguard-app`（已重建）healthy、`policyguard-nginx`（已重启刷新上游）healthy、`policyguard-postgres` healthy、`policyguard-redis` healthy、`policyguard-searxng`（`docker.io/searxng/searxng:latest`，仅内网 `8080/tcp`）healthy |
-| Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（`http://127.0.0.1:8084/` 200 命中 `index-QtKFg1Ex.js`，`/api/health` 200 `"version":"1.0.0"`，`/api/health/ready` 200，未登录 `/api/qa/sessions` 401） |
-| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `migrate_c2_enterprise` 至 `migrate_c9_12_qa_sessions`（首跑补齐 `session_id` 并无损回填 2 条存量问答记录至 2 个会话，二跑幂等 `ok=true`）及 `init_prod.py --skip-import` 双跑幂等 |
+| Nginx 入口 | `0.0.0.0:8084->80/tcp`、`[::]:8084->80/tcp`（`http://127.0.0.1:8084/` 200 命中 `index-EVjbN4kT.js`，`/api/health` 200 `"version":"1.0.0"`，`/api/health/ready` 200，未登录 `POST /api/qa/ask/stream` 401） |
+| PostgreSQL 16 | `127.0.0.1:15434->5432/tcp`；已跑 `migrate_c2_enterprise` 至 `migrate_c9_13_react_qa`（首跑新增 `react_steps_json`/`suggested_questions_json`，二跑幂等 `ok=true`）及 `init_prod.py --skip-import` 双跑幂等 |
 | 本地裸跑后端 | 约定端口 `8020`；当前未启动。需要时：`uvicorn backend.main:app --host 127.0.0.1 --port 8020` |
 | 健康检查 | `http://127.0.0.1:8084/api/health/ready` → `{"status":"ready","checks":{"database":"ok","redis":"ok"},"version":"1.0.0"}` |
 | 容器数据 | 全局政策库：**188 政策**（基线 `pi_export_20261211` 167 篇未动，含 36 `link_only`；增量 `beijing_2027_batch` **21/21 篇** / 21 文件 / 1,424 条款 / 57 `policy_industries` / 6 `application_windows`，`sha_bad=0`/`slice_bad=0`/`cl_sha_bad=0`）；演示企业：`北京双湃智安`（`110000` / `I65` / `confirmed` / `is_active=true` / 默认 4 类 `policy_types=['资质认定','财政补贴','税收优惠','研发创新']`，`strong=9`/`possible=10`/`closed_excluded=9`） |
@@ -71,7 +72,8 @@
 | C9.9 实测 | 已提交 `6acf7d9`；容器化全量 `pytest tests/ -q` **149 passed in 171.13s**（0 warnings）；挂载 `frontend/src:ro` + `components.d.ts:ro` 跑 `test_c9_9_discovery_experience.py` **5 passed in 7.14s**；PG16 `migrate_c9_9_regions.py` 双跑与 `init_prod.py --skip-import` 双跑幂等 |
 | C9.10 实测 | 容器化全量 `pytest tests/ -q`（`-e ENABLE_DEMO_QUICK_LOGIN=0`）**155 passed in 176.64s (0:02:56)**（0 warnings）；挂载 `frontend/src:ro` + `components.d.ts:ro` 跑 `test_c9_5_usage_theme.py tests/test_c9_10_model_pricing.py` **10 passed in 12.01s**；`vue-tsc --noEmit && vite build` 绿（`built in 7.21s`）；PG16 `migrate_c9_10_model_pricing.py` 双跑（首跑补齐 4 列，二跑空数组幂等）与 `init_prod.py --skip-import` 双跑幂等；`package_offline_bundle.py --skip-images --dry-run`（435 项）含 `scripts/migrate_c9_10_model_pricing.py`；重建 `app` 并重启 `nginx` 后五容器全部 `healthy`，`8084` 返回 `200 ready`、新包 `index-BETkAc5a.js` 与未登录 `/api/platform/llm-usage/pricing` 返回 `401` |
 | C9.11 实测 | 已提交 `b209207`；容器化全量 `pytest tests/ -q`（`-e ENABLE_DEMO_QUICK_LOGIN=0`，挂载 `frontend/src:ro` + `components.d.ts:ro`）**160 passed in 234.40s (0:03:54)**（0 failed / 0 skipped / 0 warnings）；`cd frontend; npm run build` 绿；PG16/SQLite `migrate_c9_11_qa_attachments.py` 与 `init_prod.py --skip-import` 双跑幂等 |
-| C9.12 实测 | 容器化全量 `pytest tests/ -q`（`-e ENABLE_DEMO_QUICK_LOGIN=0`，挂载 `frontend/src:ro` + `components.d.ts:ro`）**163 passed in 251.36s (0:04:11)**（0 failed / 0 skipped / 0 warnings，既有 `test_qa`/`test_c9_7b_qa_stream`/`test_c9_11_qa_ux`/`test_c9_deploy` 零改动全绿）；`cd frontend; npm run build` 绿（本地 `7.70s` / 容器 `10.20s`，`index-QtKFg1Ex.js` `344.34 kB`）；SQLite 与容器 PG16 双跑 `scripts/migrate_c9_12_qa_sessions.py`（PG16 首跑新增 `session_id` 列并无损回填 2 条存量问答记录至 2 个会话，二跑 `0` 变更幂等）与 `scripts/init_prod.py --skip-import` 全部 `ok=true`；`package_offline_bundle.py --skip-images --dry-run` 返回 `ok=true`（`version=1.0.0`，`437` 项，自动包含 `scripts/migrate_c9_12_qa_sessions.py` 且未修改打包脚本）；重建 `app` 并重启 `nginx` 后五容器全部 `healthy`，`8084/api/health` 返回 `200 {"version":"1.0.0"}`，`8084/api/health/ready` 返回 `200 ready`，首页命中 `index-QtKFg1Ex.js`，未登录 `/api/qa/sessions` 返回 `401` |
+| C9.12 实测 | 已提交 `527999e`；容器化全量 `pytest tests/ -q` **163 passed in 251.36s (0:04:11)**（0 warnings）；PG16/SQLite `migrate_c9_12_qa_sessions.py` 与 `init_prod.py --skip-import` 双跑幂等；`8084` `v1.0.0` 全通 |
+| C9.13 实测 | 容器化全量 `pytest tests/ -q`（`-e ENABLE_DEMO_QUICK_LOGIN=0`，挂载 `frontend/src:ro` + `components.d.ts:ro`）**168 passed in 256.98s (0:04:16)**（0 failed / 0 skipped / 0 warnings，既有 163 项 0 改动全绿 + `test_c9_13_react_qa_and_pricing.py` 5 passed）；`cd frontend; npm run build` 绿（本地 `6.92s` / 容器 `9.06s`，`index-EVjbN4kT.js` `347.23 kB`）；PG16 与 SQLite 双跑 `scripts/migrate_c9_13_react_qa.py`（PG16 首跑 `react_steps_json_added=true`/`suggested_questions_json_added=true`，二跑双 `false`）与 `scripts/init_prod.py --skip-import` 全部 `ok=true`；`package_offline_bundle.py --skip-images --dry-run` 返回 `ok=true`（`version=1.0.0`，`438` 项，自动收录 `scripts/migrate_c9_13_react_qa.py` 且未修改打包脚本）；重建 `app` 并重启 `nginx` 后五容器全部 `healthy`，`8084/api/health` 返回 `200 {"version":"1.0.0"}`，`8084/api/health/ready` 返回 `200 ready`，首页命中 `index-EVjbN4kT.js`，未登录 `POST /api/qa/ask/stream` 返回 `401` |
 | 8081 | **禁用**（本机 VMware NAT 全局禁用） |
 
 **容器化 pytest 标准复现命令（宿主机无需安装 `.venv`）：**

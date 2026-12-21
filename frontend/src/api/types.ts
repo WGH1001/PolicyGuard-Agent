@@ -720,6 +720,16 @@ export interface QaSessionClearResponse {
   removed_attachments: number
 }
 
+export interface QaReactStep {
+  round: number
+  action: string
+  label: string
+  summary: string
+  observation_preview: string
+  duration_ms: number
+  ok: boolean
+}
+
 export interface QaAskPayload {
   question: string
   policy_id?: string | null
@@ -728,6 +738,7 @@ export interface QaAskPayload {
   history_turns?: number | null
   attachment_ids?: number[]
   replace_record_id?: number | null
+  enable_react?: boolean | null
 }
 
 export interface QaStreamMetaEvent {
@@ -766,6 +777,8 @@ export interface QaRecordItem {
   citations: CitationItem[]
   facts: FactCheckItem[]
   attachments?: QaAttachmentItem[]
+  react_steps?: QaReactStep[]
+  suggested_questions?: string[]
   policy_version: string | null
   latency_ms: number | null
   created_at: string | null

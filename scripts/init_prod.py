@@ -3,7 +3,7 @@
 
 执行顺序：
 1. init_db(engine) 建表 + 演示租户/三角色初始账号；
-2. 串联全部 13 份迁移脚本（C2 → C3 → C5 → C6 → C7 → C8.5a → C8.5b → C9.5 → C9.6a → C9.9 → C9.10 → C9.11 → C9.12）；
+2. 串联全部 14 份迁移脚本（C2 → C3 → C5 → C6 → C7 → C8.5a → C8.5b → C9.5 → C9.6a → C9.9 → C9.10 → C9.11 → C9.12 → C9.13）；
 3. 若数据包目录存在且未传 --skip-import，校验并幂等导入基线与北京增量政策包；
 4. 若 SEED_DEMO_DATA=1，幂等补种演示企业「北京双湃智安」；
 5. 输出无明文口令/密钥的结构化 JSON 报告。
@@ -50,6 +50,7 @@ from scripts import (
     migrate_c9_10_model_pricing,
     migrate_c9_11_qa_attachments,
     migrate_c9_12_qa_sessions,
+    migrate_c9_13_react_qa,
 )
 
 DEFAULT_PI_DIR = ROOT / 'data' / 'migration' / 'pi_export_20261211'
@@ -95,6 +96,7 @@ def run_init_prod(
         'c9_10_model_pricing': migrate_c9_10_model_pricing.migrate(engine=eng),
         'c9_11_qa_attachments': migrate_c9_11_qa_attachments.migrate(engine=eng),
         'c9_12_qa_sessions': migrate_c9_12_qa_sessions.migrate(engine=eng),
+        'c9_13_react_qa': migrate_c9_13_react_qa.migrate(engine=eng),
     }
 
     session_factory = get_session_factory(eng)
