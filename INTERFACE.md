@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.3（2026-12-21）
-> 状态：**C0–C9.10（至 `b48b5c6`）已冻结提交；C9.11 已通过审查复核并随本轮冻结提交。**
+> 版本：v1.0.0（2026-12-21）
+> 状态：**C0–C9.11（至 `b209207`）已冻结提交；C9.12（`v1.0.0`）已通过审查复核并随本轮冻结提交。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -75,36 +75,50 @@ def get_self_check(session, tenant_id: int, policy_id: str, *, profile_id: int |
 def submit_self_check(session, tenant_id: int, policy_id: str, answers: dict[str, str], *,
                       profile_id: int | None = None, note: str | None = None, actor: dict | None = None) -> dict: ...
 
-# backend/services/qa.py（C6/C9.7b/C9.11）
+# backend/services/qa.py（C6/C9.7b/C9.11/C9.12）
 def classify_question(question: str) -> str: ...
 def list_qa_policies(session) -> list[dict]: ...
+def list_qa_sessions(session, tenant_id: int, *, q: str | None = None) -> dict: ...
+def create_qa_session(session, tenant_id: int, *, policy_id: str | None = None,
+                      title: str | None = None, is_pinned: bool = False, actor=None) -> dict: ...
+def update_qa_session(session, tenant_id: int, session_id: int, *, title: str | None = None,
+                      has_title: bool = False, is_pinned: bool | None = None, actor=None) -> dict: ...
+def delete_qa_session(session, tenant_id: int, session_id: int, *, actor=None) -> dict: ...
 def ask_policy_qa(session, tenant_id: int, question: str, *, policy_id: str | None = None,
-                  profile_id: int | None = None, history_turns: int | None = None,
-                  attachment_ids: list[int] | None = None, replace_record_id: int | None = None,
-                  actor: dict | None = None, llm_client=None, embedding_client=None) -> dict: ...
+                  session_id: int | None = None, profile_id: int | None = None,
+                  history_turns: int | None = None, attachment_ids: list[int] | None = None,
+                  replace_record_id: int | None = None, actor: dict | None = None,
+                  llm_client=None, embedding_client=None) -> dict: ...
 def validate_qa_stream_request(session, tenant_id: int, question: str, *, policy_id: str | None = None,
-                               profile_id: int | None = None, attachment_ids: list[int] | None = None,
+                               session_id: int | None = None, profile_id: int | None = None,
+                               attachment_ids: list[int] | None = None,
                                replace_record_id: int | None = None, actor: dict | None = None,
                                llm_client=None) -> None: ...
 def ask_policy_qa_stream(session, tenant_id: int, question: str, *, policy_id: str | None = None,
-                         profile_id: int | None = None, history_turns: int | None = None,
-                         attachment_ids: list[int] | None = None, replace_record_id: int | None = None,
-                         actor: dict | None = None, llm_client=None, embedding_client=None,
-                         cancel_event=None): ...
-def list_qa_records(session, tenant_id: int, *, policy_id=None, profile_id=None,
-                    question_type=None, refused=None) -> dict: ...
+                         session_id: int | None = None, profile_id: int | None = None,
+                         history_turns: int | None = None, attachment_ids: list[int] | None = None,
+                         replace_record_id: int | None = None, actor: dict | None = None,
+                         llm_client=None, embedding_client=None, cancel_event=None): ...
+def list_qa_records(session, tenant_id: int, *, policy_id=None, session_id: int | None = None,
+                    profile_id=None, question_type=None, refused=None) -> dict: ...
 def get_qa_record(session, tenant_id: int, record_id: int) -> dict: ...
 def delete_qa_record(session, tenant_id: int, record_id: int, *, actor=None) -> dict: ...
-def clear_qa_session(session, tenant_id: int, *, policy_id: str | None = None, actor=None) -> dict: ...
-def list_qa_attachments(session, tenant_id: int, *, policy_id: str | None = None) -> list[dict]: ...
+def clear_qa_session(session, tenant_id: int, *, policy_id: str | None = None,
+                     session_id: int | None = None, actor=None) -> dict: ...
+def list_qa_attachments(session, tenant_id: int, *, policy_id: str | None = None,
+                        session_id: int | None = None) -> list[dict]: ...
 def delete_qa_attachment(session, tenant_id: int, attachment_id: int, *, actor=None) -> dict: ...
 def validate_attachment_magic(ext: str, head_bytes: bytes, *, has_nul: bool = False) -> None: ...
 def register_qa_attachment_from_disk(session, tenant_id: int, *, display_name: str, file_ext: str,
                                      disk_path, file_size: int, sha256: str, head_bytes: bytes,
-                                     has_nul: bool = False, policy_id: str | None = None, actor=None) -> dict: ...
+                                     has_nul: bool = False, policy_id: str | None = None,
+                                     session_id: int | None = None, actor=None) -> dict: ...
 def flush_pending_attachment_deletes(session) -> int: ...
 
 # scripts/migrate_c9_11_qa_attachments.py（C9.11）
+def migrate(engine=None) -> dict: ...
+
+# scripts/migrate_c9_12_qa_sessions.py（C9.12）
 def migrate(engine=None) -> dict: ...
 
 # scripts/migrate_c6_qa.py（C6 已冻结）
@@ -414,6 +428,11 @@ class GateResult:
   - 滑动上下文窗口：`QaAskIn` / `QaAskStreamIn` 的 `history_turns` 改为 `Optional[int] = Field(default=None, ge=0)`（移除 `le=5` 硬上限，负数仍 `422`），新增 `attachment_ids: list[int]` 与 `replace_record_id: Optional[int]`；`_load_qa_history` 按 6000 字总预算从最新向早期自动截断（`replace_record_id` 排除当前及之后记录）；
   - 多附件沙盒、撤回删除与原地重生成：新增 `QaAttachment`（`qa_attachments` 表）与 `QaRecord.attachments_json` 列，由 `scripts/migrate_c9_11_qa_attachments.py` 完成 SQLite/PG16 双幂等迁移并接入 `scripts/init_prod.py`，`scripts/package_offline_bundle.py::_FORBIDDEN_PARTS` 补入 `'qa_attachments'`；新增端点 `POST /api/qa/attachments`（兼容 `files`/`file`，无件数与 5MB 人为门槛，流式落盘至 `PI_STORAGE_ROOT/qa_attachments/{tenant_id}/{uuid}_{safe_filename}`，强制校验 `.pdf`/`%PDF-`、`.docx`/`PK`、`.png`/`\x89PNG\r\n\x1a\n`、`.jpg`/`.jpeg`/`\xff\xd8\xff`、`.txt`/`.md` 非 NUL，解析经 `privacy_sanitizer` 脱敏与 18000 字总预算节选后包裹 `<qa_attachment_sandbox filename="...">` 注入）、`GET /api/qa/attachments`、`DELETE /api/qa/attachments/{attachment_id}`、`DELETE /api/qa/records/{record_id}`（写 `qa_record_delete` 审计）、`DELETE /api/qa/sessions`（按可选 `policy_id` 清空并写 `qa_session_clear` 审计）；所有删除在 `session.commit()` 成功后通过 `after_commit` 钩子连带物理清理主文件及伴生 `<storage_path>.ocr.txt`/`.ocr.json`；跨租户一律 `404`，禁传 `tenant_id` 返回 `422`；`replace_record_id` 原地更新记录并保留原 ID，流式断连停止不覆盖原记录；
   - 前端：`QaView.vue` 移除轮次下拉框、新增 `.att-tray` 多文件托盘与气泡附件芯片、顶栏「清空对话」、每条底部「原地重新生成」与「撤回/删除」（`ElPopconfirm`）、移除 `.assistant-bubble.is-refused` 刺眼红框改为柔和中性提示。
+- C9.12 全站体验打磨、独立问答会话治理与 `v1.0.0` 收口契约：
+  - 数据模型与无损迁移：新增 `QaSession`（`qa_sessions` 表及联合索引 `ix_qa_sessions_tenant_pin_upd`），`QaRecord` 与 `QaAttachment` 各增可空 `session_id` 外键列；`scripts/migrate_c9_12_qa_sessions.py`（SQLite/PG16 双兼容，接入 `scripts/init_prod.py` 第 13 项 `c9_12_qa_sessions`）幂等建表加列并按 `(tenant_id, policy_id)` 无损回填存量记录与附件；
+  - 独立会话 CRUD 与双模兼容：新增 `GET /api/qa/sessions`（支持 `?q=` 模糊搜索，按置顶优先 + 最近活跃降序）、`POST /api/qa/sessions`（同政策可建多会话，`link_only` 返回 `409`）、`PATCH /api/qa/sessions/{session_id}`（空标题 `422 invalid_session_title`，置顶切换维护 `pinned_at`）、`DELETE /api/qa/sessions/{session_id}`（删会话+记录+附件，经 `after_commit` 钩子删主文件及 `.ocr.txt`/`.ocr.json` 并写 `AuditLog(action='qa_session_delete')`）；全量接口强验 `tenant_id`（跨租户 `404`、禁传 `tenant_id` `422`），`session_id` 与 `policy_id` 冲突返回 `422 session_policy_mismatch`；未传 `session_id` 时保留 `policy_id` 维度双模兼容（`_load_qa_history` 兼容 `session_id=None` 记录，`DELETE /api/qa/sessions?policy_id=...` 契约不变）；
+  - C9.11 安全加固与中文画像翻译：`</qa_attachment_sandbox>` 闭合标签改用 `re.sub(r'</\s*qa_attachment_sandbox\s*>', ..., flags=re.IGNORECASE)`；`_resolve_qa_attachments` 拒绝新消息重复绑定 `record_id IS NOT NULL` 附件（`409 qa_attachment_already_bound`，`replace_record_id` 仅允许复用自身绑定附件）；`_format_profile_context` 从 `Region`/`Industry` 字典表翻译中文名称，严禁吐出 `210100`/`I65` 裸编码；
+  - 前端体验与 `v1.0.0` 收口：新增零依赖 HTML 转义优先安全 Markdown 渲染器 `frontend/src/utils/markdown.ts` 与通用 `CopyActionBtn.vue`（预列 `components.d.ts`），清理 `clipboard.ts` 旧合同注释；`QaView.vue` 支持多会话置顶/重命名/搜索/删除、`route.query.policy_id` 自动进入、中文政策状态标签与安全 Markdown；打通 `PolicyDetailView.vue`（`pending_review` 直跳复核台、弱化 `review_code`、智能返回、「针对本政策提问」、复制本段/条款/文号）↔ `AdminReviewView.vue`（按 query 展开详情 + 「查看政策详情 →」）↔ `PoliciesView.vue`/`MatchTier.vue`（「提问」）↔ `EnterprisesView.vue`（确认画像后「前往政策匹配雷达 →」与旧文案清理）；`backend/version.py` 与 `frontend/package.json` 升至 `1.0.0`，`App.vue` 侧栏底部通过 `.sidebar-version` 低调展示 `appStore.appVersion`。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：基于原文与补充材料友好作答，严禁编造引文透出与官方资格结论/承诺，`link_only` 政策显式拦截 `409`。
@@ -442,4 +461,5 @@ class GateResult:
 | C9.8 | 五容器默认编排、`DISCOVERY_SEARCH_ENDPOINT` 默认直连 SearXNG 与离线 5 镜像打包 | 已冻结（`5104f31`） |
 | C9.9 | 政策发现会话级临时结果、可逆不再推荐清单、全国 GB/T 2260 地区库与精准度优化 | 已冻结（`6acf7d9`） |
 | C9.10 | 自定义模型参考单价（元 / 百万 Tokens）、逐模型三级回落与历史未定价安全回补 | 已冻结（已提交入库） |
-| C9.11 | 政策问答体验重构、多附件沙盒、非破坏性逐条引文过滤与撤回重生成 | 已冻结（2026-12-21） |
+| C9.11 | 政策问答体验重构、多附件沙盒、非破坏性逐条引文过滤与撤回重生成 | 已冻结（`b209207`） |
+| C9.12 | 全站体验打磨、独立问答会话治理、C9.11 安全加固与 `v1.0.0` 收口 | 已冻结（2026-12-21） |

@@ -621,6 +621,15 @@ onMounted(() => {
           </div>
 
           <div class="card-actions">
+            <el-button
+              v-if="item.content_status !== 'link_only'"
+              size="small"
+              type="primary"
+              plain
+              @click="router.push({ path: '/qa', query: { policy_id: item.policy_id } })"
+            >
+              提问
+            </el-button>
             <el-button size="small" plain @click="openVersions(item)">版本与附件</el-button>
             <el-button
               size="small"

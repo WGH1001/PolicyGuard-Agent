@@ -22,6 +22,7 @@ const includeArchived = ref(false)
 const items = ref<EnterpriseItem[]>([])
 const usedCount = ref(0)
 const archivedCount = ref(0)
+const confirmedGuideName = ref<string | null>(null)
 
 const facets = ref<EnterpriseFacets>({
   regions: [],
@@ -209,6 +210,9 @@ async function saveFromIntake(confirmNow: boolean): Promise<void> {
       profileStore.setActive(latest)
     }
     intakeVisible.value = false
+    if (confirmNow) {
+      confirmedGuideName.value = cleanName
+    }
     ElMessage.success(confirmNow ? '企业画像已保存并确认' : '企业草稿已保存，请稍后人工确认画像')
     await fetchList()
   } catch (err) {
@@ -304,6 +308,9 @@ async function submitEditor(confirmNow: boolean): Promise<void> {
       })
     }
     editorVisible.value = false
+    if (confirmNow) {
+      confirmedGuideName.value = cleanName
+    }
     ElMessage.success(confirmNow ? '画像已保存并确认' : '企业档案已保存')
     await fetchList()
   } catch (err) {
@@ -343,7 +350,7 @@ async function handleActivate(row: EnterpriseItem): Promise<void> {
 async function handleArchive(row: EnterpriseItem): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `归档后「${row.name}」将不再计入 20 个未归档名额，且不可再编辑或激活（历史审计记录仍保留）。确定归档？`,
+      `归档后「${row.name}」将移入已归档列表，且不可再编辑或激活（历史审计记录仍保留）。确定归档？`,
       '归档企业档案',
       {
         confirmButtonText: '确认归档',
@@ -356,7 +363,7 @@ async function handleArchive(row: EnterpriseItem): Promise<void> {
   }
   try {
     await enterpriseApi.archive(row.id)
-    ElMessage.success(`已归档「${row.name}」并释放 1 个名额`)
+    ElMessage.success(`已归档「${row.name}」`)
     await fetchList()
   } catch (err) {
     ElMessage.error(extractErrorMessage(err, '归档失败'))
@@ -405,6 +412,25 @@ onMounted(async () => {
         </el-button>
       </div>
     </div>
+
+    <!-- 画像确认后快捷引导前往政策匹配雷达 -->
+    <el-alert
+      v-if="confirmedGuideName"
+      type="success"
+      show-icon
+      :closable="true"
+      class="confirm-guide-alert"
+      @close="confirmedGuideName = null"
+    >
+      <template #title>
+        <div class="confirm-guide-row">
+          <span>「{{ confirmedGuideName }}」企业画像已确认完成，可立即查看匹配的政策清单。</span>
+          <el-button type="primary" size="small" @click="router.push('/matches')">
+            前往政策匹配雷达 →
+          </el-button>
+        </div>
+      </template>
+    </el-alert>
 
     <!-- 档案计数栏 -->
     <el-card shadow="never" class="quota-card">
@@ -937,6 +963,19 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.confirm-guide-alert {
+  margin-bottom: 12px;
+  border-radius: 10px;
+}
+
+.confirm-guide-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 @media (max-width: 720px) {

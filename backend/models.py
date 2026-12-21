@@ -619,6 +619,7 @@ class QaRecord(Base):
     enterprise_id = Column(Integer, ForeignKey('enterprises.id', ondelete='SET NULL'),
                            nullable=True, index=True)
     policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=True, index=True)
+    session_id = Column(Integer, ForeignKey('qa_sessions.id', ondelete='SET NULL'), nullable=True, index=True)
     question = Column(Text, nullable=False)
     question_type = Column(String(32), nullable=True)
     answer = Column(Text, nullable=True)
@@ -792,6 +793,25 @@ class PolicyDiscoveryCandidate(Base):
     updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
 
 
+class QaSession(Base):
+    """C9.12 · 政策问答独立会话表：支持同政策多会话、置顶、重命名、搜索与整会话删除。"""
+    __tablename__ = 'qa_sessions'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=True, index=True)
+    title = Column(String(160), nullable=False)
+    is_pinned = Column(Boolean, nullable=False, default=False, index=True)
+    pinned_at = Column(DateTime, nullable=True)
+    created_by = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+    updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now, index=True)
+
+    __table_args__ = (
+        Index('ix_qa_sessions_tenant_pin_upd', 'tenant_id', 'is_pinned', 'updated_at'),
+    )
+
+
 class QaAttachment(Base):
     """C9.11 · 政策问答多附件沙盒表：按租户与会话隔离，支持托盘暂存与随消息绑定。"""
     __tablename__ = 'qa_attachments'
@@ -799,6 +819,7 @@ class QaAttachment(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
     policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=True, index=True)
+    session_id = Column(Integer, ForeignKey('qa_sessions.id', ondelete='SET NULL'), nullable=True, index=True)
     record_id = Column(Integer, ForeignKey('qa_records.id', ondelete='SET NULL'), nullable=True, index=True)
     filename = Column(String(255), nullable=False)
     file_ext = Column(String(16), nullable=False)

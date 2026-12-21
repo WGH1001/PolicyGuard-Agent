@@ -286,13 +286,20 @@ function safeExternalUrl(url: string | null): string | null {
             <span v-if="item.content_status === 'link_only'" class="muted-hint">
               仅外链政策，不提供自动解读
             </span>
-            <router-link
-              v-else
-              :to="`/policies/${encodeURIComponent(item.policy_id)}`"
-              class="detail-link"
-            >
-              查看详情 →
-            </router-link>
+            <template v-else>
+              <router-link
+                :to="{ path: '/qa', query: { policy_id: item.policy_id } }"
+                class="qa-link"
+              >
+                提问
+              </router-link>
+              <router-link
+                :to="`/policies/${encodeURIComponent(item.policy_id)}`"
+                class="detail-link"
+              >
+                查看详情 →
+              </router-link>
+            </template>
           </div>
         </div>
 
@@ -505,6 +512,17 @@ function safeExternalUrl(url: string | null): string | null {
 }
 
 .watch-link:hover {
+  text-decoration: underline;
+}
+
+.qa-link {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--indigo, var(--blue));
+  text-decoration: none;
+}
+
+.qa-link:hover {
   text-decoration: underline;
 }
 

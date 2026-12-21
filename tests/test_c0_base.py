@@ -4,6 +4,8 @@ import os
 
 import pytest
 
+from backend.version import APP_VERSION
+
 
 def test_health_and_manifest(client):
     health = client.get('/api/health')
@@ -11,7 +13,7 @@ def test_health_and_manifest(client):
     body = health.json()
     assert body['status'] == 'ok'
     assert body['service'] == 'policyguard-agent'
-    assert body['version'] == '0.1.0'
+    assert body['version'] == APP_VERSION
 
     manifest = client.get('/api/agent/manifest')
     assert manifest.status_code == 200

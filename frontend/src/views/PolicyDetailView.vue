@@ -12,10 +12,25 @@ import type {
 } from '@/api/types'
 import CitationPanel from '@/components/CitationPanel.vue'
 import ClauseDiffDrawer from '@/components/ClauseDiffDrawer.vue'
+import CopyActionBtn from '@/components/CopyActionBtn.vue'
 import SelfCheckPanel from '@/components/SelfCheckPanel.vue'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
+
+const hasHistoryBack = computed(
+  () => typeof window !== 'undefined' && window.history.length > 1 && Boolean(window.history.state?.back),
+)
+
+function goBack(): void {
+  if (hasHistoryBack.value) {
+    router.back()
+  } else {
+    void router.push('/policies')
+  }
+}
 
 const loadingDetail = ref(false)
 const loadingInterp = ref(false)
@@ -290,7 +305,9 @@ watch(currentPolicyId, () => {
 <template>
   <div class="detail-page">
     <div class="top-nav-row">
-      <el-button link type="primary" @click="router.push('/matches')">← 返回政策雷达</el-button>
+      <el-button link type="primary" @click="goBack">
+        {{ hasHistoryBack ? '← 返回上一页' : '← 返回政策库' }}
+      </el-button>
     </div>
 
     <el-card v-if="loadingDetail" shadow="never" class="block-card">
@@ -304,7 +321,9 @@ watch(currentPolicyId, () => {
       :sub-title="detailError"
     >
       <template #extra>
-        <el-button type="primary" @click="router.push('/matches')">返回政策雷达</el-button>
+        <el-button type="primary" @click="goBack">
+          {{ hasHistoryBack ? '返回上一页' : '返回政策库' }}
+        </el-button>
       </template>
     </el-result>
 
@@ -351,6 +370,14 @@ watch(currentPolicyId, () => {
             >
               加入关注台账
             </el-button>
+            <el-button
+              v-if="!isLinkOnly"
+              size="small"
+              type="primary"
+              @click="router.push({ path: '/qa', query: { policy_id: policy.policy_id } })"
+            >
+              针对本政策提问
+            </el-button>
             <el-button size="small" plain @click="diffDrawerOpen = true">
               版本对照
             </el-button>
@@ -382,7 +409,10 @@ watch(currentPolicyId, () => {
           </div>
           <div v-if="policy.document_no" class="meta-item">
             <span class="meta-label">文号</span>
-            <span class="meta-val">{{ policy.document_no }}</span>
+            <span class="meta-val meta-val-inline">
+              <span>{{ policy.document_no }}</span>
+              <CopyActionBtn :text="policy.document_no" label="复制文号" />
+            </span>
           </div>
           <div v-if="policy.published_at" class="meta-item">
             <span class="meta-label">发布日期</span>
@@ -464,8 +494,25 @@ watch(currentPolicyId, () => {
                 title="正在人工复核中"
                 description="本政策最新解读草稿未通过全部自动引用或事实核查规则，已转交人工复核队列，复核通过前不展示未核验正文。"
               />
-              <div v-if="interpretation.review_code" class="neutral-ref">
-                审核编号：{{ interpretation.review_code }}
+              <div v-if="authStore.isReviewer" class="review-jump-row">
+                <el-button
+                  type="primary"
+                  size="small"
+                  @click="
+                    router.push({
+                      path: '/admin/review',
+                      query: {
+                        review_id: interpretation.review_code || undefined,
+                        policy_id: policy.policy_id,
+                      },
+                    })
+                  "
+                >
+                  前往人工复核处理 →
+                </el-button>
+                <span v-if="interpretation.review_code" class="review-code-muted">
+                  队列参考：{{ interpretation.review_code }}
+                </span>
               </div>
             </div>
 
@@ -505,7 +552,10 @@ watch(currentPolicyId, () => {
                   :key="sec.section"
                   class="section-card"
                 >
-                  <h3 class="section-title">{{ sec.section }}</h3>
+                  <div class="section-head-row">
+                    <h3 class="section-title">{{ sec.section }}</h3>
+                    <CopyActionBtn v-if="sec.content" :text="sec.content" label="复制本段" />
+                  </div>
                   <p class="section-body">{{ sec.content || '（暂无内容）' }}</p>
                   <CitationPanel
                     v-if="sec.citations.length"
@@ -564,8 +614,11 @@ watch(currentPolicyId, () => {
                 :class="{ 'is-highlighted': highlighted?.clauseKey === cl.clause_id }"
               >
                 <div class="clause-head">
-                  <el-tag size="small" effect="plain">{{ clauseDisplayLabel(cl) }}</el-tag>
-                  <span v-if="cl.page_no" class="clause-meta">第 {{ cl.page_no }} 页</span>
+                  <div class="clause-head-left">
+                    <el-tag size="small" effect="plain">{{ clauseDisplayLabel(cl) }}</el-tag>
+                    <span v-if="cl.page_no" class="clause-meta">第 {{ cl.page_no }} 页</span>
+                  </div>
+                  <CopyActionBtn :text="cl.text" label="复制条款" />
                 </div>
                 <div class="clause-text">
                   <template v-for="(part, idx) in clauseParts(cl)" :key="idx">
@@ -694,6 +747,13 @@ watch(currentPolicyId, () => {
   font-weight: 500;
 }
 
+.meta-val-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .link-only-action,
 .notice-actions {
   margin-top: 12px;
@@ -711,10 +771,18 @@ watch(currentPolicyId, () => {
   padding: 12px 0;
 }
 
-.neutral-ref {
-  margin-top: 10px;
-  font-size: 12.5px;
+.review-jump-row {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.review-code-muted {
+  font-size: 11.5px;
   color: var(--mut);
+  opacity: 0.78;
 }
 
 .interp-toolbar {
@@ -747,8 +815,16 @@ watch(currentPolicyId, () => {
   background: #ffffff;
 }
 
+.section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
 .section-title {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 15px;
   font-weight: 700;
   color: var(--navy);
@@ -805,8 +881,15 @@ watch(currentPolicyId, () => {
 .clause-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.clause-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .clause-meta {

@@ -1,16 +1,26 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { qaApi } from '@/api'
-import type { CitationItem, QaAttachmentItem, QaPolicyOption, QaRecordItem } from '@/api/types'
+import type {
+  CitationItem,
+  QaAttachmentItem,
+  QaPolicyOption,
+  QaRecordItem,
+  QaSessionItem,
+} from '@/api/types'
 import { useProfileStore } from '@/stores/profile'
+import { renderSafeMarkdown } from '@/utils/markdown'
 import CitationPanel from '@/components/CitationPanel.vue'
+import CopyActionBtn from '@/components/CopyActionBtn.vue'
 
 interface LocalTurn {
   localId: string
   sessionKey: string
   policyId: string | null
+  sessionId: number | null
   question: string
   answer: string
   questionType: string | null
@@ -31,29 +41,25 @@ interface RegenerateState {
   answer: string
 }
 
-interface SessionSummary {
-  key: string
-  policyId: string | null
-  title: string
-  count: number
-  lastTime: string | null
-  status?: string
-}
-
-const GLOBAL_SESSION_KEY = '__ALL__'
+const DEFAULT_EMPTY_SESSION_KEY = '__NEW_GLOBAL__'
+const route = useRoute()
 const router = useRouter()
 const profileStore = useProfileStore()
 
 const loadingPolicies = ref(false)
+const loadingSessions = ref(false)
 const loadingHistory = ref(false)
+const creatingSession = ref(false)
 const uploadingAttachments = ref(false)
 const clearingSession = ref(false)
+
 const policyOptions = ref<QaPolicyOption[]>([])
 const newSessionPolicyId = ref<string>('')
-const extraPolicySessions = ref<string[]>([])
+const sessionSearch = ref<string>('')
+const sessions = ref<QaSessionItem[]>([])
+const activeSessionId = ref<number | null>(null)
 const historyItems = ref<QaRecordItem[]>([])
 const pendingAttachments = ref<QaAttachmentItem[]>([])
-const activeSessionKey = ref<string>(GLOBAL_SESSION_KEY)
 const questionText = ref('')
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
@@ -62,6 +68,7 @@ const activeLocalTurn = ref<LocalTurn | null>(null)
 const regeneratingState = ref<RegenerateState | null>(null)
 const stoppedTurns = ref<LocalTurn[]>([])
 let abortCurrentStream: (() => void) | null = null
+let searchTimer: ReturnType<typeof setTimeout> | null = null
 const chatScrollRef = ref<HTMLElement | null>(null)
 let seqCounter = 0
 
@@ -84,8 +91,29 @@ const QUESTION_TYPE_LABELS: Record<string, string> = {
   next_action: '下一步动作',
 }
 
+const POLICY_STATUS_LABELS: Record<string, string> = {
+  active: '现行有效',
+  closed: '已截止',
+  expired: '已过期',
+  superseded: '已被替代',
+  revoked: '已废止',
+  repealed: '已废止',
+  revised: '已修订',
+}
+
 function qTypeLabel(t: string | null): string {
   return (t && QUESTION_TYPE_LABELS[t]) || '政策问答'
+}
+
+function policyStatusLabel(status: string | null | undefined): string {
+  const key = (status || '').trim().toLowerCase()
+  return POLICY_STATUS_LABELS[key] || '现行有效'
+}
+
+function formatPolicyOptionLabel(opt: QaPolicyOption): string {
+  const st = (opt.status || 'active').trim().toLowerCase()
+  const suffix = st !== 'active' ? `（${policyStatusLabel(st)}）` : ''
+  return `${opt.title}${suffix}`
 }
 
 function formatShortTime(iso: string | null): string {
@@ -97,6 +125,19 @@ function formatFileSize(bytes: number): string {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function extractApiError(err: unknown, fallback: string): string {
+  const anyErr = err as {
+    response?: { data?: { detail?: { message?: string } | string } }
+    message?: string
+  }
+  const detail = anyErr?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) {
+    return detail.message
+  }
+  return anyErr?.message || fallback
 }
 
 function selfCheckTargetPolicyId(item: QaRecordItem): string | null {
@@ -113,89 +154,23 @@ function shouldShowSelfCheckLink(item: QaRecordItem): boolean {
   )
 }
 
-const policyOptionMap = computed(() => {
-  const m = new Map<string, QaPolicyOption>()
-  for (const opt of policyOptions.value) {
-    m.set(opt.policy_id, opt)
-  }
-  return m
-})
-
-const sessionList = computed<SessionSummary[]>(() => {
-  const globalRows = historyItems.value.filter((it) => !it.policy_id)
-  const latestGlobal = globalRows[0]?.created_at || null
-  const result: SessionSummary[] = [
-    {
-      key: GLOBAL_SESSION_KEY,
-      policyId: null,
-      title: '全库综合政策问答',
-      count: globalRows.length,
-      lastTime: latestGlobal,
-    },
-  ]
-
-  const grouped = new Map<
-    string,
-    { title: string; count: number; lastTime: string | null; status?: string }
-  >()
-  for (const pid of extraPolicySessions.value) {
-    const opt = policyOptionMap.value.get(pid)
-    grouped.set(pid, {
-      title: opt?.title || '指定政策问答',
-      count: 0,
-      lastTime: null,
-      status: opt?.status,
-    })
-  }
-  for (const it of historyItems.value) {
-    if (!it.policy_id) continue
-    const existing = grouped.get(it.policy_id)
-    const opt = policyOptionMap.value.get(it.policy_id)
-    if (existing) {
-      existing.count += 1
-      if (!existing.lastTime || (it.created_at && it.created_at > existing.lastTime)) {
-        existing.lastTime = it.created_at
-      }
-      if (existing.title === '指定政策问答' && (it.policy_title || opt?.title)) {
-        existing.title = it.policy_title || opt?.title || existing.title
-      }
-    } else {
-      grouped.set(it.policy_id, {
-        title: it.policy_title || opt?.title || '指定政策问答',
-        count: 1,
-        lastTime: it.created_at,
-        status: opt?.status,
-      })
-    }
-  }
-
-  const policySessions = Array.from(grouped.entries()).map(([pid, info]) => ({
-    key: pid,
-    policyId: pid,
-    title: info.title,
-    count: info.count,
-    lastTime: info.lastTime,
-    status: info.status,
-  }))
-  policySessions.sort((a, b) => (b.lastTime || '').localeCompare(a.lastTime || ''))
-  return [...result, ...policySessions]
-})
-
-const activeSession = computed<SessionSummary>(
-  () => sessionList.value.find((s) => s.key === activeSessionKey.value) || sessionList.value[0],
+const activeSession = computed<QaSessionItem | null>(
+  () => sessions.value.find((s) => s.id === activeSessionId.value) || null,
 )
 
-const activePolicyId = computed<string | null>(() =>
-  activeSessionKey.value === GLOBAL_SESSION_KEY ? null : activeSessionKey.value,
+const activeSessionKey = computed<string>(() =>
+  activeSessionId.value !== null ? `sess-${activeSessionId.value}` : DEFAULT_EMPTY_SESSION_KEY,
+)
+
+const activePolicyId = computed<string | null>(() => activeSession.value?.policy_id ?? null)
+
+const activeSessionTitle = computed<string>(
+  () => activeSession.value?.title || '全库综合政策问答',
 )
 
 const activeMessages = computed<QaRecordItem[]>(() => {
-  const pid = activePolicyId.value
-  const filtered = historyItems.value.filter((it) =>
-    pid === null ? !it.policy_id : it.policy_id === pid,
-  )
   // 对话流按时间正序展示（旧 -> 新）
-  return [...filtered].sort((a, b) => a.id - b.id)
+  return [...historyItems.value].sort((a, b) => a.id - b.id)
 })
 
 const activeStoppedTurns = computed<LocalTurn[]>(() =>
@@ -265,26 +240,6 @@ function stopStreaming(preservePartial = true): void {
   isStreaming.value = false
 }
 
-function switchSession(key: string): void {
-  if (key === activeSessionKey.value) return
-  if (isStreaming.value) {
-    stopStreaming(true)
-    ElMessage.info('已切换会话，上一条未完成的回答已停止')
-  }
-  activeSessionKey.value = key
-  void fetchPendingAttachments()
-  scrollToBottom()
-}
-
-function openNewPolicySession(pid: string): void {
-  if (!pid) return
-  if (!extraPolicySessions.value.includes(pid)) {
-    extraPolicySessions.value.unshift(pid)
-  }
-  newSessionPolicyId.value = ''
-  switchSession(pid)
-}
-
 async function fetchPolicies(): Promise<void> {
   loadingPolicies.value = true
   try {
@@ -296,30 +251,197 @@ async function fetchPolicies(): Promise<void> {
   }
 }
 
+async function fetchSessions(preserveSelection = true): Promise<void> {
+  loadingSessions.value = true
+  try {
+    const res = await qaApi.listSessions(sessionSearch.value)
+    sessions.value = res.items || []
+    if (!preserveSelection || !sessions.value.some((s) => s.id === activeSessionId.value)) {
+      activeSessionId.value = sessions.value.length > 0 ? sessions.value[0].id : null
+    }
+  } catch {
+    sessions.value = []
+    activeSessionId.value = null
+  } finally {
+    loadingSessions.value = false
+  }
+}
+
 async function fetchHistory(): Promise<void> {
+  const sid = activeSessionId.value
+  if (sid === null) {
+    historyItems.value = []
+    return
+  }
   loadingHistory.value = true
   try {
-    const res = await qaApi.records()
-    historyItems.value = res.items || []
+    const res = await qaApi.records({ session_id: sid })
+    if (activeSessionId.value === sid) {
+      historyItems.value = res.items || []
+    }
   } catch {
-    historyItems.value = []
+    if (activeSessionId.value === sid) {
+      historyItems.value = []
+    }
   } finally {
     loadingHistory.value = false
   }
 }
 
 async function fetchPendingAttachments(): Promise<void> {
-  const targetPid = activePolicyId.value
+  const sid = activeSessionId.value
+  if (sid === null) {
+    pendingAttachments.value = []
+    return
+  }
   try {
-    const rows = await qaApi.listAttachments(targetPid)
-    if (activePolicyId.value === targetPid) {
+    const rows = await qaApi.listAttachments(null, sid)
+    if (activeSessionId.value === sid) {
       pendingAttachments.value = rows || []
     }
   } catch {
-    if (activePolicyId.value === targetPid) {
+    if (activeSessionId.value === sid) {
       pendingAttachments.value = []
     }
   }
+}
+
+async function selectSession(sessionId: number): Promise<void> {
+  if (sessionId === activeSessionId.value) return
+  if (isStreaming.value) {
+    stopStreaming(true)
+    ElMessage.info('已切换会话，上一条未完成的回答已停止')
+  }
+  activeSessionId.value = sessionId
+  await Promise.all([fetchHistory(), fetchPendingAttachments()])
+  scrollToBottom()
+}
+
+async function ensureActiveSession(policyId: string | null = null): Promise<QaSessionItem> {
+  if (activeSession.value) return activeSession.value
+  const created = await qaApi.createSession({ policy_id: policyId })
+  sessions.value = [created, ...sessions.value]
+  activeSessionId.value = created.id
+  return created
+}
+
+async function createGlobalSession(): Promise<void> {
+  if (creatingSession.value) return
+  if (isStreaming.value) {
+    stopStreaming(true)
+  }
+  creatingSession.value = true
+  try {
+    const created = await qaApi.createSession({ policy_id: null })
+    sessionSearch.value = ''
+    await fetchSessions(false)
+    activeSessionId.value = created.id
+    historyItems.value = []
+    pendingAttachments.value = []
+    ElMessage.success('已新建全库综合政策问答会话')
+  } catch (err) {
+    ElMessage.warning(extractApiError(err, '新建会话失败'))
+  } finally {
+    creatingSession.value = false
+  }
+}
+
+async function openNewPolicySession(pid: string): Promise<void> {
+  if (!pid) return
+  newSessionPolicyId.value = ''
+  if (isStreaming.value) {
+    stopStreaming(true)
+  }
+  creatingSession.value = true
+  try {
+    const created = await qaApi.createSession({ policy_id: pid })
+    sessionSearch.value = ''
+    await fetchSessions(false)
+    activeSessionId.value = created.id
+    historyItems.value = []
+    pendingAttachments.value = []
+    ElMessage.success('已新建指定政策会话')
+  } catch (err) {
+    ElMessage.warning(extractApiError(err, '新建政策会话失败'))
+  } finally {
+    creatingSession.value = false
+  }
+}
+
+async function openOrCreatePolicyFromQuery(pid: string): Promise<void> {
+  const cleanPid = pid.trim()
+  if (!cleanPid) return
+  const existing = sessions.value.find((s) => s.policy_id === cleanPid)
+  if (existing) {
+    activeSessionId.value = existing.id
+    await Promise.all([fetchHistory(), fetchPendingAttachments()])
+    scrollToBottom()
+    return
+  }
+  try {
+    const created = await qaApi.createSession({ policy_id: cleanPid })
+    await fetchSessions(false)
+    activeSessionId.value = created.id
+    historyItems.value = []
+    pendingAttachments.value = []
+  } catch (err) {
+    ElMessage.warning(extractApiError(err, '无法为该政策创建问答会话'))
+  }
+}
+
+async function togglePinSession(sess: QaSessionItem): Promise<void> {
+  try {
+    await qaApi.updateSession(sess.id, { is_pinned: !sess.is_pinned })
+    await fetchSessions(true)
+    ElMessage.success(sess.is_pinned ? '已取消置顶' : '已置顶会话')
+  } catch (err) {
+    ElMessage.warning(extractApiError(err, '更新置顶状态失败'))
+  }
+}
+
+async function renameSession(sess: QaSessionItem): Promise<void> {
+  try {
+    const result = await ElMessageBox.prompt('请输入新的会话名称（最多 160 字）', '重命名会话', {
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValue: sess.title,
+      inputValidator: (val: string) => {
+        if (!val || !val.trim()) return '会话名称不能为空'
+        if (val.trim().length > 160) return '会话名称不能超过 160 字'
+        return true
+      },
+    })
+    const nextTitle = (result.value || '').trim()
+    if (!nextTitle || nextTitle === sess.title) return
+    await qaApi.updateSession(sess.id, { title: nextTitle })
+    await fetchSessions(true)
+    ElMessage.success('会话名称已更新')
+  } catch {
+    // 用户取消
+  }
+}
+
+async function handleDeleteSession(sess: QaSessionItem): Promise<void> {
+  if (isStreaming.value && activeSessionId.value === sess.id) {
+    stopStreaming(false)
+  }
+  try {
+    await qaApi.deleteSession(sess.id)
+    const wasActive = activeSessionId.value === sess.id
+    stoppedTurns.value = stoppedTurns.value.filter((t) => t.sessionId !== sess.id)
+    await fetchSessions(!wasActive)
+    if (wasActive) {
+      await Promise.all([fetchHistory(), fetchPendingAttachments()])
+    }
+    ElMessage.success('已删除会话及关联记录')
+  } catch (err) {
+    ElMessage.warning(extractApiError(err, '删除会话失败'))
+  }
+}
+
+async function handleRefreshAll(): Promise<void> {
+  await fetchSessions(true)
+  await Promise.all([fetchHistory(), fetchPendingAttachments()])
 }
 
 function triggerFilePicker(): void {
@@ -335,12 +457,12 @@ async function handleFileInputChange(ev: Event): Promise<void> {
 
   uploadingAttachments.value = true
   try {
-    const uploaded = await qaApi.uploadAttachments(files, activePolicyId.value)
+    const sess = await ensureActiveSession(null)
+    const uploaded = await qaApi.uploadAttachments(files, sess.policy_id, sess.id)
     pendingAttachments.value = [...pendingAttachments.value, ...uploaded]
     ElMessage.success(`已添加 ${uploaded.length} 份补充材料`)
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '补充材料上传解析失败，请检查文件格式'
-    ElMessage.warning(msg)
+    ElMessage.warning(extractApiError(err, '补充材料上传解析失败，请检查文件格式'))
   } finally {
     uploadingAttachments.value = false
   }
@@ -351,8 +473,7 @@ async function handleRemoveAttachment(attachmentId: number): Promise<void> {
     await qaApi.deleteAttachment(attachmentId)
     pendingAttachments.value = pendingAttachments.value.filter((a) => a.id !== attachmentId)
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '移除附件失败'
-    ElMessage.warning(msg)
+    ElMessage.warning(extractApiError(err, '移除附件失败'))
   }
 }
 
@@ -361,35 +482,34 @@ async function handleDeleteRecord(recordId: number): Promise<void> {
   try {
     await qaApi.deleteRecord(recordId)
     historyItems.value = historyItems.value.filter((it) => it.id !== recordId)
+    await fetchSessions(true)
     ElMessage.success('已撤回并删除该条问答记录')
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '删除问答记录失败'
-    ElMessage.warning(msg)
+    ElMessage.warning(extractApiError(err, '删除问答记录失败'))
   }
 }
 
 async function handleClearSession(): Promise<void> {
   if (!canClearSession.value) return
   clearingSession.value = true
+  const sid = activeSessionId.value
   const pid = activePolicyId.value
   const sessKey = activeSessionKey.value
   try {
-    await qaApi.clearSession(pid)
-    historyItems.value = historyItems.value.filter((it) =>
-      pid === null ? Boolean(it.policy_id) : it.policy_id !== pid,
-    )
+    await qaApi.clearSession(pid, sid)
+    historyItems.value = []
     stoppedTurns.value = stoppedTurns.value.filter((t) => t.sessionKey !== sessKey)
     pendingAttachments.value = []
+    await fetchSessions(true)
     ElMessage.success('已清空当前会话的对话记录与待发送附件')
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : '清空当前会话失败'
-    ElMessage.warning(msg)
+    ElMessage.warning(extractApiError(err, '清空当前会话失败'))
   } finally {
     clearingSession.value = false
   }
 }
 
-function submitQuestion(preset?: string, isFromStopped = false): void {
+async function submitQuestion(preset?: string, isFromStopped = false): Promise<void> {
   const q = (preset !== undefined ? preset : questionText.value).trim()
   if (!q) {
     ElMessage.warning('请输入问题后再发送')
@@ -399,12 +519,20 @@ function submitQuestion(preset?: string, isFromStopped = false): void {
     stopStreaming(true)
   }
 
+  let targetSession: QaSessionItem
+  try {
+    targetSession = await ensureActiveSession(null)
+  } catch (err) {
+    ElMessage.warning(extractApiError(err, '创建会话失败'))
+    return
+  }
+
   if (preset === undefined && !isFromStopped) {
     questionText.value = ''
   }
 
-  const sessKey = activeSessionKey.value
-  const pid = activePolicyId.value
+  const sessKey = `sess-${targetSession.id}`
+  const pid = targetSession.policy_id
   const attachedSnapshot = isFromStopped ? [] : [...pendingAttachments.value]
   const attachmentIds = attachedSnapshot.map((a) => a.id)
 
@@ -412,10 +540,11 @@ function submitQuestion(preset?: string, isFromStopped = false): void {
     localId: `local-${++seqCounter}`,
     sessionKey: sessKey,
     policyId: pid,
+    sessionId: targetSession.id,
     question: q,
     answer: '',
     questionType: null,
-    policyTitle: activeSession.value.policyId ? activeSession.value.title : null,
+    policyTitle: targetSession.policy_title,
     attachments: attachedSnapshot,
     streaming: true,
     stopped: false,
@@ -433,6 +562,7 @@ function submitQuestion(preset?: string, isFromStopped = false): void {
     {
       question: q,
       policy_id: pid,
+      session_id: targetSession.id,
       attachment_ids: attachmentIds,
     },
     {
@@ -457,7 +587,7 @@ function submitQuestion(preset?: string, isFromStopped = false): void {
         isStreaming.value = false
         activeLocalTurn.value = null
         if (!historyItems.value.some((it) => it.id === record.id)) {
-          historyItems.value = [record, ...historyItems.value]
+          historyItems.value = [...historyItems.value, record]
         }
         if (attachmentIds.length > 0) {
           pendingAttachments.value = pendingAttachments.value.filter(
@@ -465,6 +595,7 @@ function submitQuestion(preset?: string, isFromStopped = false): void {
           )
         }
         void fetchPendingAttachments()
+        void fetchSessions(true)
         scrollToBottom()
       },
       onError: (err) => {
@@ -508,6 +639,7 @@ function regenerateRecordInPlace(item: QaRecordItem): void {
     {
       question: item.question,
       policy_id: item.policy_id,
+      session_id: item.session_id ?? activeSessionId.value,
       replace_record_id: item.id,
     },
     {
@@ -528,6 +660,7 @@ function regenerateRecordInPlace(item: QaRecordItem): void {
         historyItems.value = historyItems.value.map((it) =>
           it.id === updatedRecord.id ? updatedRecord : it,
         )
+        void fetchSessions(true)
         ElMessage.success('已原地重新生成回答')
       },
       onError: (err) => {
@@ -546,7 +679,7 @@ function regenerateRecordInPlace(item: QaRecordItem): void {
 
 function regenerateFromStopped(turn: LocalTurn): void {
   removeStoppedTurn(turn.localId)
-  submitQuestion(turn.question, true)
+  void submitQuestion(turn.question, true)
 }
 
 function removeStoppedTurn(localId: string): void {
@@ -558,32 +691,74 @@ function handleComposerKeydown(ev: Event | KeyboardEvent): void {
   if ((kev.ctrlKey || kev.metaKey) && kev.key === 'Enter') {
     kev.preventDefault()
     if (!isStreaming.value) {
-      submitQuestion()
+      void submitQuestion()
     }
   }
 }
 
-onMounted(() => {
+watch(sessionSearch, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    void fetchSessions(true)
+  }, 220)
+})
+
+watch(
+  () => route.query.policy_id,
+  (pid) => {
+    if (typeof pid === 'string' && pid.trim()) {
+      void openOrCreatePolicyFromQuery(pid).then(() => {
+        void router.replace({ path: '/qa' })
+      })
+    }
+  },
+)
+
+onMounted(async () => {
   void profileStore.fetchActive()
-  void fetchPolicies()
-  void fetchHistory()
-  void fetchPendingAttachments()
+  await Promise.all([fetchPolicies(), fetchSessions(false)])
+  const queryPid = typeof route.query.policy_id === 'string' ? route.query.policy_id.trim() : ''
+  if (queryPid) {
+    await openOrCreatePolicyFromQuery(queryPid)
+    void router.replace({ path: '/qa' })
+  } else if (activeSessionId.value !== null) {
+    await Promise.all([fetchHistory(), fetchPendingAttachments()])
+    scrollToBottom()
+  }
 })
 
 onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
   stopStreaming(false)
 })
 </script>
 
 <template>
   <div class="qa-workspace">
-    <!-- 左栏：按政策分组会话导航 -->
+    <!-- 左栏：独立多会话治理导航 -->
     <aside class="qa-sessions-panel">
       <div class="sessions-head">
         <h3>政策问答会话</h3>
-        <el-button link type="primary" size="small" :loading="loadingHistory" @click="fetchHistory">
-          刷新
-        </el-button>
+        <div class="sessions-head-actions">
+          <el-button
+            link
+            type="primary"
+            size="small"
+            :loading="creatingSession"
+            @click="createGlobalSession"
+          >
+            + 综合会话
+          </el-button>
+          <el-button
+            link
+            type="info"
+            size="small"
+            :loading="loadingSessions || loadingHistory"
+            @click="handleRefreshAll"
+          >
+            刷新
+          </el-button>
+        </div>
       </div>
 
       <div class="new-session-box">
@@ -592,37 +767,84 @@ onBeforeUnmount(() => {
           :loading="loadingPolicies"
           filterable
           size="small"
-          placeholder="+ 新建指定政策会话"
+          placeholder="搜索并新建政策会话"
+          popper-class="qa-policy-select-popper"
           style="width: 100%"
           @change="openNewPolicySession"
         >
           <el-option
             v-for="opt in policyOptions"
             :key="opt.policy_id"
-            :label="`${opt.title}${opt.status !== 'active' ? `（${opt.status}）` : ''}`"
+            :label="formatPolicyOptionLabel(opt)"
             :value="opt.policy_id"
           />
         </el-select>
       </div>
 
+      <div class="session-search-box">
+        <el-input
+          v-model="sessionSearch"
+          size="small"
+          clearable
+          placeholder="搜索会话标题或政策名称…"
+        />
+      </div>
+
       <div class="session-list">
-        <button
-          v-for="sess in sessionList"
-          :key="sess.key"
-          type="button"
+        <div v-if="!loadingSessions && sessions.length === 0" class="session-empty-hint">
+          {{ sessionSearch.trim() ? '未找到匹配的问答会话' : '点击上方新建会话，或直接右侧提问自动创建「全库综合政策问答」' }}
+        </div>
+
+        <div
+          v-for="sess in sessions"
+          :key="sess.id"
           class="session-item"
-          :class="{ active: sess.key === activeSessionKey, pinned: sess.policyId === null }"
-          @click="switchSession(sess.key)"
+          :class="{ active: sess.id === activeSessionId, pinned: sess.is_pinned }"
+          @click="selectSession(sess.id)"
         >
           <div class="session-item-top">
-            <span class="session-name">{{ sess.title }}</span>
-            <el-tag v-if="sess.policyId === null" size="small" effect="plain">置顶</el-tag>
+            <span class="session-name" :title="sess.title">{{ sess.title }}</span>
+            <el-tag v-if="sess.is_pinned" size="small" type="warning" effect="plain">置顶</el-tag>
           </div>
+
+          <div class="session-sub-tags">
+            <span class="scope-pill">
+              {{ sess.policy_id ? '指定政策' : '全库综合政策问答' }}
+            </span>
+            <span
+              v-if="sess.policy_status && sess.policy_status !== 'active'"
+              class="status-pill"
+            >
+              {{ policyStatusLabel(sess.policy_status) }}
+            </span>
+          </div>
+
           <div class="session-meta">
-            <span>{{ sess.count }} 条记录</span>
-            <span v-if="sess.lastTime">{{ formatShortTime(sess.lastTime) }}</span>
+            <span>{{ sess.record_count }} 条记录</span>
+            <span v-if="sess.last_message_at || sess.updated_at">
+              {{ formatShortTime(sess.last_message_at || sess.updated_at) }}
+            </span>
           </div>
-        </button>
+
+          <div class="session-actions" @click.stop>
+            <el-button link size="small" type="info" @click="togglePinSession(sess)">
+              {{ sess.is_pinned ? '取消置顶' : '置顶' }}
+            </el-button>
+            <el-button link size="small" type="info" @click="renameSession(sess)">
+              重命名
+            </el-button>
+            <el-popconfirm
+              title="确认删除整个会话及其全部问答记录与附件吗？"
+              confirm-button-text="确认删除"
+              cancel-button-text="取消"
+              @confirm="handleDeleteSession(sess)"
+            >
+              <template #reference>
+                <el-button link size="small" type="danger">删除</el-button>
+              </template>
+            </el-popconfirm>
+          </div>
+        </div>
       </div>
     </aside>
 
@@ -630,9 +852,20 @@ onBeforeUnmount(() => {
     <section class="qa-chat-panel">
       <header class="chat-head">
         <div class="chat-head-left">
-          <h2 class="chat-title">{{ activeSession.title }}</h2>
+          <div class="chat-title-row">
+            <h2 class="chat-title">{{ activeSessionTitle }}</h2>
+            <el-button
+              v-if="activePolicyId"
+              link
+              type="primary"
+              size="small"
+              @click="router.push(`/policies/${encodeURIComponent(activePolicyId)}`)"
+            >
+              查看政策详情 →
+            </el-button>
+          </div>
           <p class="chat-sub">
-            多轮上下文延续 · 多文件补充材料沙盒 · 原文逐字核验 · 适用条件对照引导
+            独立多会话管理 · 多文件补充材料沙盒 · 原文逐字核验 · 适用条件对照引导
           </p>
         </div>
 
@@ -718,9 +951,10 @@ onBeforeUnmount(() => {
                   {{ qTypeLabel(regeneratingState.questionType) }}
                 </el-tag>
               </div>
-              <div class="answer-body">
+              <div class="answer-body md-body">
                 <template v-if="regeneratingState.answer">
-                  {{ regeneratingState.answer }}<span class="typing-cursor" />
+                  <div v-html="renderSafeMarkdown(regeneratingState.answer)" />
+                  <span class="typing-cursor" />
                 </template>
                 <span v-else class="thinking-hint">正在重新检索依据并生成回答…</span>
               </div>
@@ -755,7 +989,7 @@ onBeforeUnmount(() => {
                 </span>
               </div>
 
-              <div class="answer-body">{{ item.answer }}</div>
+              <div class="answer-body md-body" v-html="renderSafeMarkdown(item.answer)" />
 
               <el-alert
                 v-if="!item.refused && item.has_uncertain_semantics"
@@ -795,6 +1029,7 @@ onBeforeUnmount(() => {
               <div class="bubble-foot">
                 <span class="disclaimer-txt">{{ item.disclaimer }}</span>
                 <div class="foot-actions">
+                  <CopyActionBtn :text="item.answer || ''" label="复制回答" />
                   <el-button
                     link
                     type="primary"
@@ -844,7 +1079,7 @@ onBeforeUnmount(() => {
                   {{ qTypeLabel(turn.questionType) }}
                 </el-tag>
               </div>
-              <div v-if="turn.answer" class="answer-body">{{ turn.answer }}</div>
+              <div v-if="turn.answer" class="answer-body md-body" v-html="renderSafeMarkdown(turn.answer)" />
               <div v-if="turn.errorText" class="err-hint">{{ turn.errorText }}</div>
               <div class="bubble-foot">
                 <span class="disclaimer-txt">本条回答未完成，不写入正式留痕记录。</span>
@@ -887,9 +1122,10 @@ onBeforeUnmount(() => {
                   {{ qTypeLabel(activePendingTurn.questionType) }}
                 </el-tag>
               </div>
-              <div class="answer-body">
+              <div class="answer-body md-body">
                 <template v-if="activePendingTurn.answer">
-                  {{ activePendingTurn.answer }}<span class="typing-cursor" />
+                  <div v-html="renderSafeMarkdown(activePendingTurn.answer)" />
+                  <span class="typing-cursor" />
                 </template>
                 <span v-else class="thinking-hint">正在检索原文依据并组织回复…</span>
               </div>
@@ -968,7 +1204,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .qa-workspace {
   display: grid;
-  grid-template-columns: 276px minmax(0, 1fr);
+  grid-template-columns: 292px minmax(0, 1fr);
   gap: 14px;
   height: calc(100vh - 102px);
   min-height: 560px;
@@ -998,8 +1234,15 @@ onBeforeUnmount(() => {
   color: var(--navy);
 }
 
-.new-session-box {
-  margin-bottom: 10px;
+.sessions-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.new-session-box,
+.session-search-box {
+  margin-bottom: 8px;
 }
 
 .session-list {
@@ -1010,13 +1253,21 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
+.session-empty-hint {
+  font-size: 12px;
+  color: var(--mut);
+  padding: 12px 6px;
+  text-align: center;
+  line-height: 1.5;
+}
+
 .session-item {
   width: 100%;
   text-align: left;
   border: 1px solid var(--line);
   background: var(--header-pill-bg);
   border-radius: 8px;
-  padding: 9px 10px;
+  padding: 8px 10px;
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
 }
@@ -1050,12 +1301,42 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+.session-sub-tags {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.scope-pill,
+.status-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--mut);
+}
+
+.status-pill {
+  color: var(--amber);
+}
+
 .session-meta {
-  margin-top: 5px;
+  margin-top: 4px;
   display: flex;
   justify-content: space-between;
   font-size: 11px;
   color: var(--mut);
+}
+
+.session-actions {
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .qa-chat-panel {
@@ -1076,6 +1357,13 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -1230,8 +1518,96 @@ onBeforeUnmount(() => {
 }
 
 .answer-body {
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.md-body :deep(.md-p) {
+  margin: 0 0 8px;
+}
+
+.md-body :deep(.md-p:last-child) {
+  margin-bottom: 0;
+}
+
+.md-body :deep(.md-h) {
+  margin: 10px 0 6px;
+  font-weight: 700;
+  color: var(--navy);
+  line-height: 1.4;
+}
+
+.md-body :deep(.md-h1) {
+  font-size: 16px;
+}
+
+.md-body :deep(.md-h2) {
+  font-size: 15px;
+}
+
+.md-body :deep(.md-h3),
+.md-body :deep(.md-h4) {
+  font-size: 14px;
+}
+
+.md-body :deep(.md-list) {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.md-body :deep(.md-list li) {
+  margin-bottom: 3px;
+}
+
+.md-body :deep(.md-quote) {
+  margin: 6px 0 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--blue);
+  background: var(--header-pill-bg);
+  color: var(--txt-sec);
+  border-radius: 0 6px 6px 0;
+}
+
+.md-body :deep(.md-inline-code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--header-pill-bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.md-body :deep(.md-pre) {
+  margin: 6px 0 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--header-pill-bg);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.md-body :deep(.md-table-wrap) {
+  overflow-x: auto;
+  margin: 6px 0 8px;
+}
+
+.md-body :deep(.md-table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.md-body :deep(.md-table th),
+.md-body :deep(.md-table td) {
+  border: 1px solid var(--line);
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.md-body :deep(.md-table th) {
+  background: var(--header-pill-bg);
+  font-weight: 700;
+  color: var(--navy);
 }
 
 .neutral-note {
@@ -1400,5 +1776,12 @@ onBeforeUnmount(() => {
   .assistant-bubble {
     max-width: 100%;
   }
+}
+</style>
+
+<style>
+.qa-policy-select-popper {
+  min-width: 440px !important;
+  max-width: 560px;
 }
 </style>

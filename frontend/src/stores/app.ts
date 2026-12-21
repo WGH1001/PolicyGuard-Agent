@@ -19,6 +19,7 @@ export interface UiFlagsConfig {
 
 export const useAppStore = defineStore('app', () => {
   const envBadge = ref<string>('内网预审版')
+  const appVersion = ref<string>('1.0.0')
   const sidebarCollapsed = ref<boolean>(false)
 
   const uiFlags = ref<UiFlagsConfig>({
@@ -62,18 +63,37 @@ export const useAppStore = defineStore('app', () => {
     return uiConfigPromise
   }
 
+  let versionLoaded = false
+  async function fetchVersion(): Promise<string> {
+    if (versionLoaded) return appVersion.value
+    try {
+      const res = await get<{ version?: string }>('/health')
+      if (res && typeof res.version === 'string' && res.version.trim()) {
+        appVersion.value = res.version.trim()
+      }
+    } catch {
+      // 保持默认前端版本号
+    } finally {
+      versionLoaded = true
+    }
+    return appVersion.value
+  }
+
   function toggleSidebar(): void {
     sidebarCollapsed.value = !sidebarCollapsed.value
   }
 
   void fetchUiConfig()
+  void fetchVersion()
 
   return {
     envBadge,
+    appVersion,
     sidebarCollapsed,
     uiFlags,
     uiFlagsLoaded,
     fetchUiConfig,
+    fetchVersion,
     toggleSidebar,
   }
 })

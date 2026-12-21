@@ -14,6 +14,7 @@ declare module 'vue' {
     BrandingThemePanel: typeof import('./src/components/BrandingThemePanel.vue')['default']
     CitationPanel: typeof import('./src/components/CitationPanel.vue')['default']
     ClauseDiffDrawer: typeof import('./src/components/ClauseDiffDrawer.vue')['default']
+    CopyActionBtn: typeof import('./src/components/CopyActionBtn.vue')['default']
     DictionaryPanel: typeof import('./src/components/DictionaryPanel.vue')['default']
     DiscoveryPanel: typeof import('./src/components/DiscoveryPanel.vue')['default']
     ElAlert: typeof import('element-plus/es/components/alert/index')['ElAlert']

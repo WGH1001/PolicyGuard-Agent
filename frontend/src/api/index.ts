@@ -82,6 +82,11 @@ import type {
   QaRecordItem,
   QaRecordListResponse,
   QaSessionClearResponse,
+  QaSessionCreatePayload,
+  QaSessionDeleteResponse,
+  QaSessionItem,
+  QaSessionListResponse,
+  QaSessionUpdatePayload,
   QaStreamDeltaEvent,
   QaStreamMetaEvent,
   ReviewDecisionPayload,
@@ -484,6 +489,20 @@ export const qaApi = {
   policies(): Promise<QaPolicyOption[]> {
     return get<QaPolicyOption[]>('/qa/policies')
   },
+  listSessions(q?: string): Promise<QaSessionListResponse> {
+    return get<QaSessionListResponse>('/qa/sessions', {
+      params: q && q.trim() ? { q: q.trim() } : undefined,
+    })
+  },
+  createSession(payload: QaSessionCreatePayload = {}): Promise<QaSessionItem> {
+    return post<QaSessionItem>('/qa/sessions', payload)
+  },
+  updateSession(sessionId: number, payload: QaSessionUpdatePayload): Promise<QaSessionItem> {
+    return patch<QaSessionItem>(`/qa/sessions/${sessionId}`, payload)
+  },
+  deleteSession(sessionId: number): Promise<QaSessionDeleteResponse> {
+    return del<QaSessionDeleteResponse>(`/qa/sessions/${sessionId}`)
+  },
   ask(payload: QaAskPayload): Promise<QaRecordItem> {
     return post<QaRecordItem>('/qa/ask', payload, { timeout: 120000 })
   },
@@ -533,6 +552,7 @@ export const qaApi = {
   },
   records(params?: {
     policy_id?: string
+    session_id?: number
     profile_id?: number
     question_type?: string
     refused?: boolean
@@ -545,12 +565,19 @@ export const qaApi = {
   deleteRecord(recordId: number): Promise<QaRecordDeleteResponse> {
     return del<QaRecordDeleteResponse>(`/qa/records/${recordId}`)
   },
-  clearSession(policyId?: string | null): Promise<QaSessionClearResponse> {
+  clearSession(policyId?: string | null, sessionId?: number | null): Promise<QaSessionClearResponse> {
+    const params: Record<string, string | number> = {}
+    if (sessionId !== undefined && sessionId !== null) params.session_id = sessionId
+    if (policyId) params.policy_id = policyId
     return del<QaSessionClearResponse>('/qa/sessions', {
-      params: policyId ? { policy_id: policyId } : undefined,
+      params: Object.keys(params).length ? params : undefined,
     })
   },
-  uploadAttachments(files: File[], policyId?: string | null): Promise<QaAttachmentItem[]> {
+  uploadAttachments(
+    files: File[],
+    policyId?: string | null,
+    sessionId?: number | null,
+  ): Promise<QaAttachmentItem[]> {
     const formData = new FormData()
     for (const f of files) {
       formData.append('files', f)
@@ -558,11 +585,17 @@ export const qaApi = {
     if (policyId) {
       formData.append('policy_id', policyId)
     }
+    if (sessionId !== undefined && sessionId !== null) {
+      formData.append('session_id', String(sessionId))
+    }
     return post<QaAttachmentItem[]>('/qa/attachments', formData, { timeout: 120000 })
   },
-  listAttachments(policyId?: string | null): Promise<QaAttachmentItem[]> {
+  listAttachments(policyId?: string | null, sessionId?: number | null): Promise<QaAttachmentItem[]> {
+    const params: Record<string, string | number> = {}
+    if (sessionId !== undefined && sessionId !== null) params.session_id = sessionId
+    else if (policyId) params.policy_id = policyId
     return get<QaAttachmentItem[]>('/qa/attachments', {
-      params: policyId ? { policy_id: policyId } : undefined,
+      params: Object.keys(params).length ? params : undefined,
     })
   },
   deleteAttachment(attachmentId: number): Promise<QaAttachmentDeleteResponse> {

@@ -365,6 +365,9 @@ onMounted(() => {
             </el-menu-item>
           </template>
         </el-menu>
+        <div class="sidebar-version" :title="`当前系统版本 v${appStore.appVersion}`">
+          v{{ appStore.appVersion }}
+        </div>
       </aside>
 
       <main class="app-main">
@@ -706,6 +709,16 @@ onMounted(() => {
   flex: 1;
 }
 
+.sidebar-version {
+  margin-top: 8px;
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  color: var(--sb-muted);
+  opacity: 0.72;
+  letter-spacing: 0.3px;
+  user-select: none;
+}
+
 .menu-group-label {
   font-size: 11px;
   font-weight: 700;
@@ -767,7 +780,8 @@ onMounted(() => {
 @media print {
   .app-header,
   .header-theme-switcher,
-  .app-sidebar {
+  .app-sidebar,
+  .sidebar-version {
     display: none !important;
   }
 

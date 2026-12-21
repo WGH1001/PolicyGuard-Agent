@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { reviewApi } from '@/api'
 import type {
@@ -7,6 +8,9 @@ import type {
   ReviewTaskDetail,
   ReviewTaskSummary,
 } from '@/api/types'
+
+const route = useRoute()
+const router = useRouter()
 
 const loading = ref(false)
 const list = ref<ReviewTaskSummary[]>([])
@@ -173,8 +177,53 @@ async function handleDecision(action: 'approve' | 'reject' | 'request_revision' 
   }
 }
 
-onMounted(() => {
-  void fetchList()
+async function focusReviewFromRoute(): Promise<void> {
+  const qReviewId = typeof route.query.review_id === 'string' ? route.query.review_id.trim() : ''
+  const qPolicyId = typeof route.query.policy_id === 'string' ? route.query.policy_id.trim() : ''
+  if (!qReviewId && !qPolicyId) return
+
+  const findMatch = (): ReviewTaskSummary | undefined => {
+    if (qReviewId) {
+      const exact = list.value.find((it) => it.review_code === qReviewId)
+      if (exact) return exact
+    }
+    if (qPolicyId) {
+      return list.value.find((it) => it.policy_id === qPolicyId)
+    }
+    return undefined
+  }
+
+  let matched = findMatch()
+  if (!matched && filterStatus.value) {
+    filterStatus.value = ''
+    await fetchList()
+    matched = findMatch()
+  }
+  if (matched) {
+    keyword.value = qReviewId || matched.policy_title || ''
+    await openDetail(matched)
+  } else if (qReviewId) {
+    keyword.value = qReviewId
+  }
+}
+
+function goPolicyDetail(policyId: string): void {
+  dialogVisible.value = false
+  void router.push(`/policies/${encodeURIComponent(policyId)}`)
+}
+
+watch(
+  () => [route.query.review_id, route.query.policy_id] as const,
+  ([rid, pid]) => {
+    if (rid || pid) {
+      void focusReviewFromRoute()
+    }
+  },
+)
+
+onMounted(async () => {
+  await fetchList()
+  await focusReviewFromRoute()
 })
 </script>
 
@@ -234,6 +283,15 @@ onMounted(() => {
         <div class="detail-summary-row">
           <div><strong>关联政策：</strong>{{ activeDetail.policy_title || '未命名政策' }}</div>
           <div class="summary-tags">
+            <el-button
+              v-if="activeDetail.policy_id"
+              link
+              type="primary"
+              size="small"
+              @click="goPolicyDetail(activeDetail.policy_id)"
+            >
+              查看政策详情 →
+            </el-button>
             <el-tag :type="statusTagType(activeDetail.status)" size="small">
               {{ statusLabel(activeDetail.status) }}
             </el-tag>

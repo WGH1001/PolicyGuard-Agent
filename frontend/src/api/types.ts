@@ -653,9 +653,47 @@ export interface QaPolicyOption {
   region_name: string | null
 }
 
+export interface QaSessionItem {
+  id: number
+  policy_id: string | null
+  policy_title: string | null
+  policy_status: string | null
+  title: string
+  is_pinned: boolean
+  pinned_at: string | null
+  record_count: number
+  last_message_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface QaSessionListResponse {
+  items: QaSessionItem[]
+  total: number
+}
+
+export interface QaSessionCreatePayload {
+  policy_id?: string | null
+  title?: string | null
+  is_pinned?: boolean
+}
+
+export interface QaSessionUpdatePayload {
+  title?: string
+  is_pinned?: boolean
+}
+
+export interface QaSessionDeleteResponse {
+  ok: boolean
+  deleted_id: number
+  deleted_records: number
+  removed_attachments: number
+}
+
 export interface QaAttachmentItem {
   id: number
   policy_id?: string | null
+  session_id?: number | null
   record_id?: number | null
   filename: string
   file_ext: string
@@ -685,6 +723,7 @@ export interface QaSessionClearResponse {
 export interface QaAskPayload {
   question: string
   policy_id?: string | null
+  session_id?: number | null
   profile_id?: number
   history_turns?: number | null
   attachment_ids?: number[]
@@ -694,6 +733,7 @@ export interface QaAskPayload {
 export interface QaStreamMetaEvent {
   question_type: string
   policy_id: string | null
+  session_id?: number | null
   policy_title: string | null
   refused: boolean
   refusal_reason?: string | null
@@ -714,6 +754,7 @@ export interface QaStreamErrorEvent {
 export interface QaRecordItem {
   id: number
   policy_id: string | null
+  session_id?: number | null
   policy_title: string | null
   enterprise_id: number | null
   question: string

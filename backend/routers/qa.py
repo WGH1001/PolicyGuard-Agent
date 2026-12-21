@@ -25,6 +25,11 @@ from backend.schemas import (
     QaRecordListOut,
     QaRecordOut,
     QaSessionClearOut,
+    QaSessionCreateIn,
+    QaSessionDeleteOut,
+    QaSessionListOut,
+    QaSessionOut,
+    QaSessionUpdateIn,
 )
 from backend.services import qa as qa_svc
 from backend.services.enterprise import EnterpriseServiceError
@@ -100,6 +105,116 @@ def create_qa_router(session_factory) -> APIRouter:
         with session_factory() as session:
             return qa_svc.list_qa_policies(session)
 
+    @router.get('/sessions', response_model=QaSessionListOut)
+    def list_sessions(
+        request: Request,
+        q: Optional[str] = None,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        _actor, tid = _require_tenant_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        with session_factory() as session:
+            return qa_svc.list_qa_sessions(session, tid, q=q)
+
+    @router.post('/sessions', response_model=QaSessionOut)
+    async def create_session(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor, tid = _require_tenant_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        if any(str(k).strip().lower() == 'tenant_id' for k in raw.keys()):
+            raise _http_error(
+                422, 'tenant_id_not_allowed',
+                '不允许在请求体中传入 tenant_id，租户身份由登录凭据决定',
+            )
+        try:
+            body = QaSessionCreateIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '创建会话参数格式不合法') from exc
+
+        with session_factory() as session:
+            try:
+                result = qa_svc.create_qa_session(
+                    session,
+                    tid,
+                    policy_id=body.policy_id,
+                    title=body.title,
+                    is_pinned=body.is_pinned,
+                    actor=actor,
+                )
+                session.commit()
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.patch('/sessions/{session_id}', response_model=QaSessionOut)
+    async def update_session(
+        session_id: int,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor, tid = _require_tenant_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        try:
+            raw = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+        if not isinstance(raw, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+        if any(str(k).strip().lower() == 'tenant_id' for k in raw.keys()):
+            raise _http_error(
+                422, 'tenant_id_not_allowed',
+                '不允许在请求体中传入 tenant_id，租户身份由登录凭据决定',
+            )
+        try:
+            body = QaSessionUpdateIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '更新会话参数格式不合法') from exc
+
+        has_title = 'title' in raw
+        with session_factory() as session:
+            try:
+                result = qa_svc.update_qa_session(
+                    session,
+                    tid,
+                    session_id,
+                    title=body.title,
+                    has_title=has_title,
+                    is_pinned=body.is_pinned,
+                    actor=actor,
+                )
+                session.commit()
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.delete('/sessions/{session_id}', response_model=QaSessionDeleteOut)
+    def delete_session(
+        session_id: int,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor, tid = _require_tenant_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        with session_factory() as session:
+            try:
+                result = qa_svc.delete_qa_session(session, tid, session_id, actor=actor)
+                session.commit()
+                qa_svc.flush_pending_attachment_deletes(session)
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
     @router.post('/attachments', response_model=list[QaAttachmentOut])
     async def upload_attachments(
         request: Request,
@@ -123,6 +238,16 @@ def create_qa_router(session_factory) -> APIRouter:
         if raw_policy_id is None:
             raw_policy_id = request.query_params.get('policy_id')
         policy_id = str(raw_policy_id).strip() if isinstance(raw_policy_id, str) and raw_policy_id.strip() else None
+
+        raw_session_id = form.get('session_id')
+        if raw_session_id is None:
+            raw_session_id = request.query_params.get('session_id')
+        session_id: Optional[int] = None
+        if isinstance(raw_session_id, str) and raw_session_id.strip():
+            try:
+                session_id = int(raw_session_id.strip())
+            except ValueError as exc:
+                raise _http_error(422, 'invalid_session_id', '会话编号格式不合法') from exc
 
         uploads = []
         for field_name in ('files', 'file'):
@@ -177,6 +302,7 @@ def create_qa_router(session_factory) -> APIRouter:
                             head_bytes=item['head_bytes'],
                             has_nul=item['has_nul'],
                             policy_id=policy_id,
+                            session_id=session_id,
                             actor=actor,
                         ))
                     session.commit()
@@ -198,12 +324,16 @@ def create_qa_router(session_factory) -> APIRouter:
     def list_attachments(
         request: Request,
         policy_id: Optional[str] = None,
+        session_id: Optional[int] = None,
         user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
     ):
         _actor, tid = _require_tenant_actor(user_payload)
         _assert_no_query_tenant_id(request)
         with session_factory() as session:
-            return qa_svc.list_qa_attachments(session, tid, policy_id=policy_id)
+            try:
+                return qa_svc.list_qa_attachments(session, tid, policy_id=policy_id, session_id=session_id)
+            except EnterpriseServiceError as exc:
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
 
     @router.delete('/attachments/{attachment_id}', response_model=QaAttachmentDeleteOut)
     def delete_attachment(
@@ -254,6 +384,7 @@ def create_qa_router(session_factory) -> APIRouter:
                         tid,
                         body.question,
                         policy_id=body.policy_id,
+                        session_id=body.session_id,
                         profile_id=body.profile_id,
                         history_turns=body.history_turns,
                         attachment_ids=body.attachment_ids,
@@ -299,6 +430,7 @@ def create_qa_router(session_factory) -> APIRouter:
                     tid,
                     body.question,
                     policy_id=body.policy_id,
+                    session_id=body.session_id,
                     profile_id=body.profile_id,
                     attachment_ids=body.attachment_ids,
                     replace_record_id=body.replace_record_id,
@@ -322,6 +454,7 @@ def create_qa_router(session_factory) -> APIRouter:
                     tid,
                     body.question,
                     policy_id=body.policy_id,
+                    session_id=body.session_id,
                     profile_id=body.profile_id,
                     history_turns=body.history_turns,
                     attachment_ids=body.attachment_ids,
@@ -395,6 +528,7 @@ def create_qa_router(session_factory) -> APIRouter:
     def list_records(
         request: Request,
         policy_id: Optional[str] = None,
+        session_id: Optional[int] = None,
         profile_id: Optional[int] = None,
         question_type: Optional[str] = None,
         refused: Optional[bool] = None,
@@ -408,6 +542,7 @@ def create_qa_router(session_factory) -> APIRouter:
                     session,
                     tid,
                     policy_id=policy_id,
+                    session_id=session_id,
                     profile_id=profile_id,
                     question_type=question_type,
                     refused=refused,
@@ -451,13 +586,16 @@ def create_qa_router(session_factory) -> APIRouter:
     def clear_session(
         request: Request,
         policy_id: Optional[str] = None,
+        session_id: Optional[int] = None,
         user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
     ):
         actor, tid = _require_tenant_actor(user_payload)
         _assert_no_query_tenant_id(request)
         with session_factory() as session:
             try:
-                result = qa_svc.clear_qa_session(session, tid, policy_id=policy_id, actor=actor)
+                result = qa_svc.clear_qa_session(
+                    session, tid, policy_id=policy_id, session_id=session_id, actor=actor,
+                )
                 session.commit()
                 qa_svc.flush_pending_attachment_deletes(session)
                 return result

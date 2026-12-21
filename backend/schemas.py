@@ -537,6 +537,43 @@ class QaPolicyOptionOut(BaseModel):
     region_name: Optional[str] = None
 
 
+class QaSessionCreateIn(BaseModel):
+    policy_id: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=160)
+    is_pinned: bool = False
+
+
+class QaSessionUpdateIn(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=160)
+    is_pinned: Optional[bool] = None
+
+
+class QaSessionOut(BaseModel):
+    id: int
+    policy_id: Optional[str] = None
+    policy_title: Optional[str] = None
+    policy_status: Optional[str] = None
+    title: str
+    is_pinned: bool = False
+    pinned_at: Optional[str] = None
+    record_count: int = 0
+    last_message_at: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class QaSessionListOut(BaseModel):
+    items: list[QaSessionOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class QaSessionDeleteOut(BaseModel):
+    ok: bool = True
+    deleted_id: int
+    deleted_records: int = 0
+    removed_attachments: int = 0
+
+
 class QaAttachmentSummaryOut(BaseModel):
     id: int
     filename: str
@@ -548,6 +585,7 @@ class QaAttachmentSummaryOut(BaseModel):
 class QaAttachmentOut(BaseModel):
     id: int
     policy_id: Optional[str] = None
+    session_id: Optional[int] = None
     record_id: Optional[int] = None
     filename: str
     file_ext: str
@@ -577,6 +615,7 @@ class QaSessionClearOut(BaseModel):
 class QaAskIn(BaseModel):
     question: str
     policy_id: Optional[str] = None
+    session_id: Optional[int] = None
     profile_id: Optional[int] = None
     history_turns: Optional[int] = Field(default=None, ge=0)
     attachment_ids: list[int] = Field(default_factory=list)
@@ -590,6 +629,7 @@ class QaAskStreamIn(QaAskIn):
 class QaRecordOut(BaseModel):
     id: int
     policy_id: Optional[str] = None
+    session_id: Optional[int] = None
     policy_title: Optional[str] = None
     enterprise_id: Optional[int] = None
     question: str
