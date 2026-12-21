@@ -75,9 +75,13 @@ import type {
   PolicyVersionsResponse,
   ProfileConfirmPayload,
   QaAskPayload,
+  QaAttachmentDeleteResponse,
+  QaAttachmentItem,
   QaPolicyOption,
+  QaRecordDeleteResponse,
   QaRecordItem,
   QaRecordListResponse,
+  QaSessionClearResponse,
   QaStreamDeltaEvent,
   QaStreamMetaEvent,
   ReviewDecisionPayload,
@@ -537,6 +541,32 @@ export const qaApi = {
   },
   record(recordId: number): Promise<QaRecordItem> {
     return get<QaRecordItem>(`/qa/records/${recordId}`)
+  },
+  deleteRecord(recordId: number): Promise<QaRecordDeleteResponse> {
+    return del<QaRecordDeleteResponse>(`/qa/records/${recordId}`)
+  },
+  clearSession(policyId?: string | null): Promise<QaSessionClearResponse> {
+    return del<QaSessionClearResponse>('/qa/sessions', {
+      params: policyId ? { policy_id: policyId } : undefined,
+    })
+  },
+  uploadAttachments(files: File[], policyId?: string | null): Promise<QaAttachmentItem[]> {
+    const formData = new FormData()
+    for (const f of files) {
+      formData.append('files', f)
+    }
+    if (policyId) {
+      formData.append('policy_id', policyId)
+    }
+    return post<QaAttachmentItem[]>('/qa/attachments', formData, { timeout: 120000 })
+  },
+  listAttachments(policyId?: string | null): Promise<QaAttachmentItem[]> {
+    return get<QaAttachmentItem[]>('/qa/attachments', {
+      params: policyId ? { policy_id: policyId } : undefined,
+    })
+  },
+  deleteAttachment(attachmentId: number): Promise<QaAttachmentDeleteResponse> {
+    return del<QaAttachmentDeleteResponse>(`/qa/attachments/${attachmentId}`)
   },
 }
 

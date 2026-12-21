@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import create_engine, inspect
 
 from backend.models import (
@@ -21,7 +22,7 @@ from backend.models import (
     Region,
     Tenant,
 )
-from backend.services.enterprise import smart_intake
+from backend.services.enterprise import EnterpriseServiceError, smart_intake
 from backend.services.interpretation import generate_interpretation
 from backend.services.qa import ask_policy_qa
 from core.interfaces import LLMResponse
@@ -250,11 +251,15 @@ def test_three_business_chains_usage_and_zero_token_gates(client, session_factor
             pass
         s.rollback()
     with session_factory() as s:
-        ask_policy_qa(s, 1, '双湃智安符合高新技术企业认定吗？', policy_id=full_pid, actor=actor)
-        s.commit()
+        with pytest.raises(EnterpriseServiceError) as exc_q1:
+            ask_policy_qa(s, 1, '双湃智安符合高新技术企业认定吗？', policy_id=full_pid, actor=actor)
+        assert exc_q1.value.status_code == 503
+        s.rollback()
     with session_factory() as s:
-        ask_policy_qa(s, 1, '完全不存在于原文中的火星飞船补贴是多少', policy_id=full_pid, actor=actor)
-        s.commit()
+        with pytest.raises(EnterpriseServiceError) as exc_q2:
+            ask_policy_qa(s, 1, '完全不存在于原文中的火星飞船补贴是多少', policy_id=full_pid, actor=actor)
+        assert exc_q2.value.status_code == 503
+        s.rollback()
     with session_factory() as s:
         smart_intake(s, 1, '北京双湃智安科技有限公司', actor=actor)
         s.commit()

@@ -611,7 +611,7 @@ class CalendarObligation(Base):
 
 
 class QaRecord(Base):
-    """政策问答记录：按租户隔离，只追加不覆盖，引用列表存 JSON。"""
+    """政策问答记录：按租户隔离，支持单条撤回、会话清空与原地重新生成，引用与附件摘要存 JSON。"""
     __tablename__ = 'qa_records'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -627,6 +627,7 @@ class QaRecord(Base):
     policy_version = Column(String(64), nullable=True)
     citations = Column(JSON, nullable=True)
     facts = Column(JSON, nullable=True)
+    attachments_json = Column(JSON, nullable=True)
     model_env = Column(String(64), nullable=True)
     model_name = Column(String(128), nullable=True)
     created_by = Column(String(64), nullable=True)
@@ -789,6 +790,29 @@ class PolicyDiscoveryCandidate(Base):
     reviewed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
     updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
+
+
+class QaAttachment(Base):
+    """C9.11 · 政策问答多附件沙盒表：按租户与会话隔离，支持托盘暂存与随消息绑定。"""
+    __tablename__ = 'qa_attachments'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
+    policy_id = Column(String(64), ForeignKey('policies.policy_id'), nullable=True, index=True)
+    record_id = Column(Integer, ForeignKey('qa_records.id', ondelete='SET NULL'), nullable=True, index=True)
+    filename = Column(String(255), nullable=False)
+    file_ext = Column(String(16), nullable=False)
+    file_size = Column(Integer, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    storage_path = Column(String(500), nullable=False)
+    extracted_text = Column(Text, nullable=True)
+    char_count = Column(Integer, nullable=False, default=0)
+    created_by = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+
+    __table_args__ = (
+        Index('ix_qa_att_tenant_policy_record', 'tenant_id', 'policy_id', 'record_id'),
+    )
 
 
 def get_default_database_url() -> str:

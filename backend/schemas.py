@@ -537,15 +537,54 @@ class QaPolicyOptionOut(BaseModel):
     region_name: Optional[str] = None
 
 
+class QaAttachmentSummaryOut(BaseModel):
+    id: int
+    filename: str
+    file_ext: str
+    file_size: int
+    char_count: int = 0
+
+
+class QaAttachmentOut(BaseModel):
+    id: int
+    policy_id: Optional[str] = None
+    record_id: Optional[int] = None
+    filename: str
+    file_ext: str
+    file_size: int
+    char_count: int = 0
+    created_at: Optional[str] = None
+
+
+class QaAttachmentDeleteOut(BaseModel):
+    ok: bool = True
+    deleted_id: int
+
+
+class QaRecordDeleteOut(BaseModel):
+    ok: bool = True
+    deleted_id: int
+    removed_attachments: int = 0
+
+
+class QaSessionClearOut(BaseModel):
+    ok: bool = True
+    policy_id: Optional[str] = None
+    deleted_records: int = 0
+    removed_attachments: int = 0
+
+
 class QaAskIn(BaseModel):
     question: str
     policy_id: Optional[str] = None
     profile_id: Optional[int] = None
-    history_turns: int = Field(default=0, ge=0, le=5)
+    history_turns: Optional[int] = Field(default=None, ge=0)
+    attachment_ids: list[int] = Field(default_factory=list)
+    replace_record_id: Optional[int] = None
 
 
 class QaAskStreamIn(QaAskIn):
-    history_turns: int = Field(default=3, ge=0, le=5)
+    history_turns: Optional[int] = Field(default=None, ge=0)
 
 
 class QaRecordOut(BaseModel):
@@ -561,10 +600,11 @@ class QaRecordOut(BaseModel):
     has_uncertain_semantics: bool = False
     citations: list[dict[str, Any]] = Field(default_factory=list)
     facts: list[FactCheckItemOut] = Field(default_factory=list)
+    attachments: list[QaAttachmentSummaryOut] = Field(default_factory=list)
     policy_version: Optional[str] = None
     latency_ms: Optional[int] = None
     created_at: Optional[str] = None
-    disclaimer: str = '本回答仅基于政策库原文片段生成，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
+    disclaimer: str = '本回答仅基于政策库原文片段与已上传参考材料生成，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
 
 
 class QaRecordListOut(BaseModel):

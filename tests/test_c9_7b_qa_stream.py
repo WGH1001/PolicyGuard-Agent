@@ -313,38 +313,30 @@ def test_qa_stream_zero_token_interceptors_and_http_guards(
         headers=auth_headers(admin_token),
     ).status_code == 422
 
-    # schema 限制 history_turns 0..5
+    # C9.11：取消 history_turns le=5 上限，允许任意非负整数；负数仍报 ValidationError
+    assert QaAskStreamIn(question='测试', history_turns=6).history_turns == 6
     with pytest.raises(ValidationError):
-        QaAskStreamIn(question='测试', history_turns=6)
+        QaAskStreamIn(question='测试', history_turns=-1)
 
+    # C9.11：四类问题不再 0-Token 秒拒；无 PRIVATE_API_KEY 时在开流前返回 503 且绝不写 llm_usage_logs
     cases = [
-        ('双湃智安符合专精特新小巨人吗？', 'qualification_judgment_forbidden'),
-        ('这个政策的新旧版本有什么变化？', 'no_comparable_version'),
-        ('量子引力太空采矿补贴标准是什么？', 'no_evidence_found'),
-        ('这个政策跟我司地区和行业有什么关系？', 'profile_required_for_relation'),
+        '双湃智安符合专精特新小巨人吗？',
+        '这个政策的新旧版本有什么变化？',
+        '量子引力太空采矿补贴标准是什么？',
+        '这个政策跟我司地区和行业有什么关系？',
     ]
-    for q_txt, expected_reason in cases:
-        with client.stream(
-            'POST',
+    for q_txt in cases:
+        resp = client.post(
             '/api/qa/ask/stream',
             json={'question': q_txt, 'policy_id': 'POL-QAS-A', 'history_turns': 3},
             headers=auth_headers(admin_token),
-        ) as resp:
-            assert resp.status_code == 200
-            assert 'text/event-stream' in resp.headers.get('content-type', '')
-            assert resp.headers.get('cache-control') == 'no-cache'
-            assert resp.headers.get('x-accel-buffering') == 'no'
-            raw_body = resp.read().decode('utf-8')
-        events = _parse_sse_blocks(raw_body)
-        assert events[0][0] == 'meta'
-        assert events[0][1]['zero_token'] is True
-        assert events[-1][0] == 'done'
-        assert events[-1][1]['refused'] is True
-        assert events[-1][1]['refusal_reason'] == expected_reason
+        )
+        assert resp.status_code == 503
+        assert resp.json()['detail']['code'] == 'llm_not_configured'
 
     with session_factory() as session:
         assert session.query(m.LlmUsageLog).count() == 0
-        assert session.query(m.QaRecord).filter_by(tenant_id=meta['tenant_id']).count() == 4
+        assert session.query(m.QaRecord).filter_by(tenant_id=meta['tenant_id']).count() == 0
 
 
 def test_qa_stream_history_isolation_citation_gate_billing_and_cancel(
@@ -462,9 +454,9 @@ def test_qa_stream_history_isolation_citation_gate_billing_and_cancel(
         assert len(usage_rows) == 1
         assert usage_rows[0].call_type == 'chat_stream'
 
-        # 2. 流结束引用闸门失败：覆盖气泡为拒答文案，绝不落库脏正文，且写审计
+        # 2. C9.11 流结束温和引用过滤：剔除伪造引文并写 qa_citation_filtered 审计，严禁吞字变红框
         bad_llm = _FakeStreamLlmClient([
-            '保证最高可获批99999万元人民币！',
+            '结合现行条款为您说明：研发费用占比请参照高企认定要求。',
             '\n---CITATIONS_JSON---\n',
             json.dumps({'citations': [{'clause_id': clause_id, 'char_start': 0, 'char_end': 5, 'quote': '伪造引文'}]}, ensure_ascii=False),
         ], fire_hook=True)
@@ -479,16 +471,16 @@ def test_qa_stream_history_isolation_citation_gate_billing_and_cancel(
         ))
         done_bad = evts_bad[-1]
         assert done_bad['event'] == 'done'
-        assert done_bad['data']['refused'] is True
-        assert done_bad['data']['refusal_reason'] == 'citation_verification_failed'
-        assert done_bad['data']['answer'] == _CITATION_FAILED_REFUSAL_TEXT
+        assert done_bad['data']['refused'] is False
+        assert done_bad['data']['answer'] != _CITATION_FAILED_REFUSAL_TEXT
+        assert '研发费用占比请参照高企认定要求' in done_bad['data']['answer']
         assert done_bad['data']['citations'] == []
 
         saved_bad = session.get(m.QaRecord, done_bad['data']['id'])
         assert saved_bad is not None
-        assert saved_bad.answer == _CITATION_FAILED_REFUSAL_TEXT
-        assert '99999' not in (saved_bad.answer or '')
-        audit_row = session.query(m.AuditLog).filter_by(action='qa_citation_rejected').first()
+        assert saved_bad.refused is False
+        assert '研发费用占比请参照高企认定要求' in (saved_bad.answer or '')
+        audit_row = session.query(m.AuditLog).filter_by(action='qa_citation_filtered').first()
         assert audit_row is not None
 
         # 3. 断连/手动停止：立刻关闭 stream_gen 且不向 qa_records 写入半截记录

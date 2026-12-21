@@ -33,6 +33,7 @@ _FORBIDDEN_PARTS = frozenset({
     'pgdata',
     'uploads',
     'discovery_cache',
+    'qa_attachments',
     'tests',
 })
 _FLAT_ROOT_SCRIPTS = ('install.sh', 'ctl.sh', 'uninstall.sh')

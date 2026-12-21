@@ -653,11 +653,42 @@ export interface QaPolicyOption {
   region_name: string | null
 }
 
+export interface QaAttachmentItem {
+  id: number
+  policy_id?: string | null
+  record_id?: number | null
+  filename: string
+  file_ext: string
+  file_size: number
+  char_count: number
+  created_at?: string | null
+}
+
+export interface QaAttachmentDeleteResponse {
+  ok: boolean
+  deleted_id: number
+}
+
+export interface QaRecordDeleteResponse {
+  ok: boolean
+  deleted_id: number
+  removed_attachments: number
+}
+
+export interface QaSessionClearResponse {
+  ok: boolean
+  policy_id: string | null
+  deleted_records: number
+  removed_attachments: number
+}
+
 export interface QaAskPayload {
   question: string
   policy_id?: string | null
   profile_id?: number
-  history_turns?: number
+  history_turns?: number | null
+  attachment_ids?: number[]
+  replace_record_id?: number | null
 }
 
 export interface QaStreamMetaEvent {
@@ -667,6 +698,7 @@ export interface QaStreamMetaEvent {
   refused: boolean
   refusal_reason?: string | null
   zero_token?: boolean
+  replace_record_id?: number | null
 }
 
 export interface QaStreamDeltaEvent {
@@ -692,6 +724,7 @@ export interface QaRecordItem {
   has_uncertain_semantics: boolean
   citations: CitationItem[]
   facts: FactCheckItem[]
+  attachments?: QaAttachmentItem[]
   policy_version: string | null
   latency_ms: number | null
   created_at: string | null

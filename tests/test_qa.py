@@ -131,25 +131,21 @@ def test_qa_gates_link_only_no_key_and_citation_refusal(
     assert lo.status_code == 409
     assert lo.json()['detail']['code'] == 'policy_not_interpretable'
 
-    # 资格裁决类 -> 200 确定性拒答（0-Token，不报 503）
+    # 资格类提问与无直接命中提问均取消 0-Token 秒拒，无 PRIVATE_API_KEY 时合法报 503
     qb = client.post('/api/qa/ask', json={'question': '双湃智安符合专精特新小巨人吗？', 'policy_id': 'POL-HITECH-CUR'}, headers=ah)
-    assert qb.status_code == 200
-    assert qb.json()['refused'] is True
-    assert qb.json()['refusal_reason'] == 'qualification_judgment_forbidden'
-    assert qb.json()['citations'] == []
+    assert qb.status_code == 503
+    assert qb.json()['detail']['code'] == 'llm_not_configured'
 
-    # 无原文依据 -> 200 确定性拒答（0-Token）
     ne = client.post('/api/qa/ask', json={'question': '今天火星上气压多少帕？', 'policy_id': 'POL-HITECH-CUR'}, headers=ah)
-    assert ne.status_code == 200
-    assert ne.json()['refused'] is True
-    assert ne.json()['refusal_reason'] == 'no_evidence_found'
+    assert ne.status_code == 503
+    assert ne.json()['detail']['code'] == 'llm_not_configured'
 
     # 有证据且无 PRIVATE_API_KEY -> 503 llm_not_configured
     nk = client.post('/api/qa/ask', json={'question': '高新技术企业研发费用占比要求是什么？', 'policy_id': 'POL-HITECH-CUR'}, headers=ah)
     assert nk.status_code == 503
     assert nk.json()['detail']['code'] == 'llm_not_configured'
 
-    # Mock LLM 返回 fake clause_id / quote_mismatch / fact_not_found -> 整条转拒答
+    # Mock LLM 返回 fake clause_id / quote_mismatch / fact_not_found -> 非破坏性过滤：剔除坏引文 + 写审计 + 保留正文不吞字变红框
     h = ctx['active_hitech']
     with session_factory() as s:
         tid = s.query(m.Tenant).filter_by(code='policyguard').first().id
@@ -161,10 +157,12 @@ def test_qa_gates_link_only_no_key_and_citation_refusal(
             mock_llm = SimpleNamespace(chat=lambda *a, p=payload, **kw: SimpleNamespace(content=json.dumps(p, ensure_ascii=False)))
             res = ask_policy_qa(s, tid, '高新技术企业研发费用占比要求是什么？', policy_id='POL-HITECH-CUR', llm_client=mock_llm)
             s.commit()
-            assert res['refused'] is True, bad_label
-            assert res['refusal_reason'] == 'citation_verification_failed', bad_label
+            assert res['refused'] is False, bad_label
+            assert res['answer'] == payload['answer'], bad_label
             assert res['citations'] == [], bad_label
             assert 'model_env' not in res and 'model_name' not in res
+        filtered_audits = s.query(m.AuditLog).filter_by(action='qa_citation_filtered').all()
+        assert len(filtered_audits) == 3
 
         # 非现行政策 closed 缺 [状态:closed] 被拦截；含标记通过
         cl_p = ctx['closed_sme']
@@ -228,8 +226,10 @@ def test_qa_eval_50_questions_offline(
             )
             assert res['question_type'] == case['expected_type'], (case['id'], res['question_type'], case['expected_type'])
             assert res['refused'] is case['expected_refused'], (case['id'], res['refused'], res['refusal_reason'])
-            if case.get('expected_reason'):
-                assert res['refusal_reason'] == case['expected_reason'], (case['id'], res['refusal_reason'])
+            if case.get('expect_qualification_notice'):
+                assert '不构成' in (res['answer'] or ''), case['id']
+            if case.get('expect_version_degraded'):
+                assert '暂未收录' in (res['answer'] or ''), case['id']
             if not res['refused']:
                 assert len(res['citations']) >= 1, case['id']
             assert 'model_env' not in res and 'model_name' not in res
@@ -253,7 +253,7 @@ def test_qa_version_comparison_dual_citation_whitelist(
     ]
     with session_factory() as s:
         tid = s.query(m.Tenant).filter_by(code='policyguard').first().id
-        # 1) 缺少 [状态:superseded] 标记 -> 被拦截转拒答
+        # 1) 缺少 [状态:superseded] 标记 -> 非破坏性逐条过滤：剔除缺标记的旧版引文，保留合法现行引文且保留正文
         missing_marker_payload = {
             'answer': f"新版规定：{cur['quote']} 旧版规定：{old['quote']}",
             'citations': dual_cites,
@@ -265,9 +265,10 @@ def test_qa_version_comparison_dual_citation_whitelist(
             s, tid, '北京高企新版和旧版有什么区别？', policy_id='POL-HITECH-CUR', llm_client=mock_missing,
         )
         assert res_missing['question_type'] == 'version_comparison'
-        assert res_missing['refused'] is True
-        assert res_missing['refusal_reason'] == 'citation_verification_failed'
-        assert res_missing['citations'] == []
+        assert res_missing['refused'] is False
+        assert all(c['policy_id'] != 'POL-HITECH-OLD' for c in res_missing['citations'])
+        assert len(res_missing['citations']) == 1
+        assert res_missing['citations'][0]['policy_id'] == 'POL-HITECH-CUR'
 
         # 直接核验 citation_gate 返回 status_marker_missing
         gate_missing = validate_qa_citations(s, tid, {
@@ -294,7 +295,7 @@ def test_qa_version_comparison_dual_citation_whitelist(
         assert len(res_valid['citations']) == 2
         assert {c['policy_id'] for c in res_valid['citations']} == {'POL-HITECH-CUR', 'POL-HITECH-OLD'}
 
-        # 3) 夹带白名单之外第三篇政策（POL-TAX-CUR）-> cross_policy_clause 拦截转拒答
+        # 3) 夹带白名单之外第三篇政策（POL-TAX-CUR）-> cross_policy_clause 仅剔除越界引文，保留 2 条合法双版引文
         extra_cite_payload = {
             'answer': f"[状态:superseded] 新版：{cur['quote']} 旧版：{old['quote']}",
             'citations': dual_cites + [
@@ -315,13 +316,13 @@ def test_qa_version_comparison_dual_citation_whitelist(
         res_extra = ask_policy_qa(
             s, tid, '北京高企新版和旧版有什么区别？', policy_id='POL-HITECH-CUR', llm_client=mock_extra,
         )
-        assert res_extra['refused'] is True
-        assert res_extra['refusal_reason'] == 'citation_verification_failed'
-        assert res_extra['citations'] == []
+        assert res_extra['refused'] is False
+        assert {c['policy_id'] for c in res_extra['citations']} == {'POL-HITECH-CUR', 'POL-HITECH-OLD'}
+        assert s.query(m.AuditLog).filter_by(action='qa_citation_filtered').count() >= 2
 
-        # 4) 补贴/资助/可申请金额问法均走资格裁决拦截（0-Token）
+        # 4) 补贴/资助/可申请金额问法均归类为适用条件对照分析（qualification_analysis）
         for q_text in ('我司能拿多少补贴？', '今年能拿多少资助？', '最多能申请多少？'):
-            assert classify_question(q_text) == 'qualification_blocked', q_text
+            assert classify_question(q_text) == 'qualification_analysis', q_text
         s.commit()
 
 

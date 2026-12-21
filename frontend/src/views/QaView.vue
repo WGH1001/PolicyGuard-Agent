@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { qaApi } from '@/api'
-import type { CitationItem, QaPolicyOption, QaRecordItem } from '@/api/types'
+import type { CitationItem, QaAttachmentItem, QaPolicyOption, QaRecordItem } from '@/api/types'
 import { useProfileStore } from '@/stores/profile'
 import CitationPanel from '@/components/CitationPanel.vue'
 
@@ -15,12 +15,20 @@ interface LocalTurn {
   answer: string
   questionType: string | null
   policyTitle: string | null
+  attachments: QaAttachmentItem[]
   streaming: boolean
   stopped: boolean
   refused: boolean
   refusalReason: string | null
   errorText: string | null
   createdAt: string
+}
+
+interface RegenerateState {
+  recordId: number
+  sessionKey: string
+  questionType: string | null
+  answer: string
 }
 
 interface SessionSummary {
@@ -38,16 +46,20 @@ const profileStore = useProfileStore()
 
 const loadingPolicies = ref(false)
 const loadingHistory = ref(false)
+const uploadingAttachments = ref(false)
+const clearingSession = ref(false)
 const policyOptions = ref<QaPolicyOption[]>([])
 const newSessionPolicyId = ref<string>('')
 const extraPolicySessions = ref<string[]>([])
 const historyItems = ref<QaRecordItem[]>([])
+const pendingAttachments = ref<QaAttachmentItem[]>([])
 const activeSessionKey = ref<string>(GLOBAL_SESSION_KEY)
 const questionText = ref('')
-const historyTurns = ref<number>(3)
+const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const isStreaming = ref(false)
 const activeLocalTurn = ref<LocalTurn | null>(null)
+const regeneratingState = ref<RegenerateState | null>(null)
 const stoppedTurns = ref<LocalTurn[]>([])
 let abortCurrentStream: (() => void) | null = null
 const chatScrollRef = ref<HTMLElement | null>(null)
@@ -61,7 +73,10 @@ const QUICK_QUESTIONS = [
 ]
 
 const QUESTION_TYPE_LABELS: Record<string, string> = {
-  qualification_blocked: '资格裁决拦截',
+  greeting_guide: '日常问候与使用引导',
+  qualification_analysis: '适用条件对照分析',
+  qualification_blocked: '适用条件说明',
+  general_policy_qa: '政策通用咨询',
   policy_fact: '政策事实',
   policy_understanding: '政策理解',
   version_comparison: '新旧版本比较',
@@ -69,25 +84,33 @@ const QUESTION_TYPE_LABELS: Record<string, string> = {
   next_action: '下一步动作',
 }
 
-const REFUSAL_REASON_LABELS: Record<string, string> = {
-  qualification_judgment_forbidden: '禁止资格裁决与结果承诺（已引导自评清单）',
-  no_evidence_found: '未检索到直接原文依据',
-  no_comparable_version: '库内暂无关联新旧版本对照原文',
-  profile_required_for_relation: '需先确认激活企业画像',
-  citation_verification_failed: '未通过逐字引用或事实核查（已整条拦截）',
-}
-
 function qTypeLabel(t: string | null): string {
-  return (t && QUESTION_TYPE_LABELS[t]) || '政策事实'
-}
-
-function refusalLabel(r: string | null): string {
-  return (r && REFUSAL_REASON_LABELS[r]) || '已拒答'
+  return (t && QUESTION_TYPE_LABELS[t]) || '政策问答'
 }
 
 function formatShortTime(iso: string | null): string {
   if (!iso) return ''
   return iso.replace('T', ' ').slice(5, 16)
+}
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function selfCheckTargetPolicyId(item: QaRecordItem): string | null {
+  if (item.policy_id) return item.policy_id
+  const cited = item.citations.find((c) => Boolean(c.policy_id))
+  return cited?.policy_id || null
+}
+
+function shouldShowSelfCheckLink(item: QaRecordItem): boolean {
+  return (
+    (item.question_type === 'qualification_analysis' ||
+      item.question_type === 'qualification_blocked') &&
+    Boolean(selfCheckTargetPolicyId(item))
+  )
 }
 
 const policyOptionMap = computed(() => {
@@ -111,7 +134,10 @@ const sessionList = computed<SessionSummary[]>(() => {
     },
   ]
 
-  const grouped = new Map<string, { title: string; count: number; lastTime: string | null; status?: string }>()
+  const grouped = new Map<
+    string,
+    { title: string; count: number; lastTime: string | null; status?: string }
+  >()
   for (const pid of extraPolicySessions.value) {
     const opt = policyOptionMap.value.get(pid)
     grouped.set(pid, {
@@ -155,8 +181,8 @@ const sessionList = computed<SessionSummary[]>(() => {
   return [...result, ...policySessions]
 })
 
-const activeSession = computed<SessionSummary>(() =>
-  sessionList.value.find((s) => s.key === activeSessionKey.value) || sessionList.value[0],
+const activeSession = computed<SessionSummary>(
+  () => sessionList.value.find((s) => s.key === activeSessionKey.value) || sessionList.value[0],
 )
 
 const activePolicyId = computed<string | null>(() =>
@@ -189,6 +215,15 @@ const hasAnyTurn = computed(
     activePendingTurn.value !== null,
 )
 
+const canClearSession = computed(
+  () =>
+    !isStreaming.value &&
+    !clearingSession.value &&
+    (activeMessages.value.length > 0 ||
+      activeStoppedTurns.value.length > 0 ||
+      pendingAttachments.value.length > 0),
+)
+
 function scrollToBottom(): void {
   void nextTick(() => {
     const el = chatScrollRef.value
@@ -210,6 +245,14 @@ function stopStreaming(preservePartial = true): void {
     abortCurrentStream()
     abortCurrentStream = null
   }
+  if (regeneratingState.value) {
+    regeneratingState.value = null
+    isStreaming.value = false
+    if (preservePartial) {
+      ElMessage.info('已停止重新生成，原问答记录已保留')
+    }
+    return
+  }
   const cur = activeLocalTurn.value
   if (cur && cur.streaming && preservePartial) {
     stoppedTurns.value.push({
@@ -229,6 +272,7 @@ function switchSession(key: string): void {
     ElMessage.info('已切换会话，上一条未完成的回答已停止')
   }
   activeSessionKey.value = key
+  void fetchPendingAttachments()
   scrollToBottom()
 }
 
@@ -264,7 +308,88 @@ async function fetchHistory(): Promise<void> {
   }
 }
 
-function submitQuestion(preset?: string, isRegenerate = false): void {
+async function fetchPendingAttachments(): Promise<void> {
+  const targetPid = activePolicyId.value
+  try {
+    const rows = await qaApi.listAttachments(targetPid)
+    if (activePolicyId.value === targetPid) {
+      pendingAttachments.value = rows || []
+    }
+  } catch {
+    if (activePolicyId.value === targetPid) {
+      pendingAttachments.value = []
+    }
+  }
+}
+
+function triggerFilePicker(): void {
+  if (uploadingAttachments.value || isStreaming.value) return
+  fileInputRef.value?.click()
+}
+
+async function handleFileInputChange(ev: Event): Promise<void> {
+  const input = ev.target as HTMLInputElement
+  const files = input.files ? Array.from(input.files) : []
+  input.value = ''
+  if (!files.length) return
+
+  uploadingAttachments.value = true
+  try {
+    const uploaded = await qaApi.uploadAttachments(files, activePolicyId.value)
+    pendingAttachments.value = [...pendingAttachments.value, ...uploaded]
+    ElMessage.success(`已添加 ${uploaded.length} 份补充材料`)
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '补充材料上传解析失败，请检查文件格式'
+    ElMessage.warning(msg)
+  } finally {
+    uploadingAttachments.value = false
+  }
+}
+
+async function handleRemoveAttachment(attachmentId: number): Promise<void> {
+  try {
+    await qaApi.deleteAttachment(attachmentId)
+    pendingAttachments.value = pendingAttachments.value.filter((a) => a.id !== attachmentId)
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '移除附件失败'
+    ElMessage.warning(msg)
+  }
+}
+
+async function handleDeleteRecord(recordId: number): Promise<void> {
+  if (isStreaming.value) return
+  try {
+    await qaApi.deleteRecord(recordId)
+    historyItems.value = historyItems.value.filter((it) => it.id !== recordId)
+    ElMessage.success('已撤回并删除该条问答记录')
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '删除问答记录失败'
+    ElMessage.warning(msg)
+  }
+}
+
+async function handleClearSession(): Promise<void> {
+  if (!canClearSession.value) return
+  clearingSession.value = true
+  const pid = activePolicyId.value
+  const sessKey = activeSessionKey.value
+  try {
+    await qaApi.clearSession(pid)
+    historyItems.value = historyItems.value.filter((it) =>
+      pid === null ? Boolean(it.policy_id) : it.policy_id !== pid,
+    )
+    stoppedTurns.value = stoppedTurns.value.filter((t) => t.sessionKey !== sessKey)
+    pendingAttachments.value = []
+    ElMessage.success('已清空当前会话的对话记录与待发送附件')
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '清空当前会话失败'
+    ElMessage.warning(msg)
+  } finally {
+    clearingSession.value = false
+  }
+}
+
+function submitQuestion(preset?: string, isFromStopped = false): void {
   const q = (preset !== undefined ? preset : questionText.value).trim()
   if (!q) {
     ElMessage.warning('请输入问题后再发送')
@@ -274,12 +399,15 @@ function submitQuestion(preset?: string, isRegenerate = false): void {
     stopStreaming(true)
   }
 
-  if (preset === undefined && !isRegenerate) {
+  if (preset === undefined && !isFromStopped) {
     questionText.value = ''
   }
 
   const sessKey = activeSessionKey.value
   const pid = activePolicyId.value
+  const attachedSnapshot = isFromStopped ? [] : [...pendingAttachments.value]
+  const attachmentIds = attachedSnapshot.map((a) => a.id)
+
   const turn: LocalTurn = {
     localId: `local-${++seqCounter}`,
     sessionKey: sessKey,
@@ -288,6 +416,7 @@ function submitQuestion(preset?: string, isRegenerate = false): void {
     answer: '',
     questionType: null,
     policyTitle: activeSession.value.policyId ? activeSession.value.title : null,
+    attachments: attachedSnapshot,
     streaming: true,
     stopped: false,
     refused: false,
@@ -304,7 +433,7 @@ function submitQuestion(preset?: string, isRegenerate = false): void {
     {
       question: q,
       policy_id: pid,
-      history_turns: historyTurns.value,
+      attachment_ids: attachmentIds,
     },
     {
       onMeta: (meta) => {
@@ -330,6 +459,12 @@ function submitQuestion(preset?: string, isRegenerate = false): void {
         if (!historyItems.value.some((it) => it.id === record.id)) {
           historyItems.value = [record, ...historyItems.value]
         }
+        if (attachmentIds.length > 0) {
+          pendingAttachments.value = pendingAttachments.value.filter(
+            (a) => !attachmentIds.includes(a.id),
+          )
+        }
+        void fetchPendingAttachments()
         scrollToBottom()
       },
       onError: (err) => {
@@ -339,8 +474,6 @@ function submitQuestion(preset?: string, isRegenerate = false): void {
         let friendly = err.message || '回答生成失败，请稍后重试'
         if (err.code === 'llm_not_configured' || err.code === 'strict_inner_policy_blocked') {
           friendly = '当前内网生成服务尚未完成配置，暂无法生成问答回复。'
-        } else if (err.code === 'no_active_enterprise' || err.code === 'profile_not_confirmed') {
-          friendly = `${err.message}（也可在左侧新建并选定单条政策进行客观事实提问）`
         }
         if (cur && cur.localId === turn.localId) {
           stoppedTurns.value.push({
@@ -358,8 +491,62 @@ function submitQuestion(preset?: string, isRegenerate = false): void {
   )
 }
 
-function regenerateFromQuestion(question: string): void {
-  submitQuestion(question, true)
+function regenerateRecordInPlace(item: QaRecordItem): void {
+  if (isStreaming.value) {
+    stopStreaming(true)
+  }
+  const sessKey = activeSessionKey.value
+  regeneratingState.value = {
+    recordId: item.id,
+    sessionKey: sessKey,
+    questionType: item.question_type,
+    answer: '',
+  }
+  isStreaming.value = true
+
+  abortCurrentStream = qaApi.askStream(
+    {
+      question: item.question,
+      policy_id: item.policy_id,
+      replace_record_id: item.id,
+    },
+    {
+      onMeta: (meta) => {
+        if (!regeneratingState.value || regeneratingState.value.recordId !== item.id) return
+        regeneratingState.value.questionType = meta.question_type
+      },
+      onDelta: (delta) => {
+        if (!regeneratingState.value || regeneratingState.value.recordId !== item.id) return
+        if (delta.text) {
+          regeneratingState.value.answer += delta.text
+        }
+      },
+      onDone: (updatedRecord) => {
+        abortCurrentStream = null
+        isStreaming.value = false
+        regeneratingState.value = null
+        historyItems.value = historyItems.value.map((it) =>
+          it.id === updatedRecord.id ? updatedRecord : it,
+        )
+        ElMessage.success('已原地重新生成回答')
+      },
+      onError: (err) => {
+        abortCurrentStream = null
+        isStreaming.value = false
+        regeneratingState.value = null
+        let friendly = err.message || '重新生成失败，已保留原回答'
+        if (err.code === 'llm_not_configured' || err.code === 'strict_inner_policy_blocked') {
+          friendly = '当前内网生成服务尚未完成配置，已保留原回答。'
+        }
+        ElMessage.warning(friendly)
+      },
+    },
+  )
+}
+
+function regenerateFromStopped(turn: LocalTurn): void {
+  removeStoppedTurn(turn.localId)
+  submitQuestion(turn.question, true)
 }
 
 function removeStoppedTurn(localId: string): void {
@@ -380,6 +567,7 @@ onMounted(() => {
   void profileStore.fetchActive()
   void fetchPolicies()
   void fetchHistory()
+  void fetchPendingAttachments()
 })
 
 onBeforeUnmount(() => {
@@ -444,31 +632,51 @@ onBeforeUnmount(() => {
         <div class="chat-head-left">
           <h2 class="chat-title">{{ activeSession.title }}</h2>
           <p class="chat-sub">
-            五类问题分流 · 资格裁决前置拦截 · 原文逐字核验 · 无依据必拒答
+            多轮上下文延续 · 多文件补充材料沙盒 · 原文逐字核验 · 适用条件对照引导
           </p>
         </div>
 
-        <div class="profile-chip">
-          <template v-if="profileStore.activeProfile">
-            <span class="chip-label">当前画像：</span>
-            <strong>{{ profileStore.activeProfile.name }}</strong>
-            <el-tag
-              :type="profileStore.activeProfile.profile_status === 'confirmed' ? 'success' : 'warning'"
-              size="small"
-              effect="plain"
-            >
-              {{ profileStore.activeProfile.profile_status === 'confirmed' ? '已确认' : '待确认' }}
-            </el-tag>
-          </template>
-          <el-button v-else link type="primary" @click="router.push('/enterprises')">
-            前往建档/激活画像 →
-          </el-button>
+        <div class="chat-head-right">
+          <div class="profile-chip">
+            <template v-if="profileStore.activeProfile">
+              <span class="chip-label">当前画像：</span>
+              <strong>{{ profileStore.activeProfile.name }}</strong>
+              <el-tag
+                :type="profileStore.activeProfile.profile_status === 'confirmed' ? 'success' : 'warning'"
+                size="small"
+                effect="plain"
+              >
+                {{ profileStore.activeProfile.profile_status === 'confirmed' ? '已确认' : '待确认' }}
+              </el-tag>
+            </template>
+            <el-button v-else link type="primary" @click="router.push('/enterprises')">
+              前往建档/激活画像 →
+            </el-button>
+          </div>
+
+          <el-popconfirm
+            title="确认清空当前会话的所有对话记录及待发送附件吗？"
+            confirm-button-text="确认清空"
+            cancel-button-text="取消"
+            @confirm="handleClearSession"
+          >
+            <template #reference>
+              <el-button
+                size="small"
+                plain
+                :loading="clearingSession"
+                :disabled="!canClearSession"
+              >
+                清空对话
+              </el-button>
+            </template>
+          </el-popconfirm>
         </div>
       </header>
 
       <div ref="chatScrollRef" class="chat-stream">
         <div v-if="!hasAnyTurn" class="empty-guide">
-          <el-empty description="当前会话暂无问答记录，可点击下方示例快速开始多轮政策预审问答" />
+          <el-empty description="当前会话暂无问答记录，可直接提问、上传补充材料或点击下方示例开始对话" />
           <div class="quick-grid">
             <button
               v-for="pq in QUICK_QUESTIONS"
@@ -486,21 +694,61 @@ onBeforeUnmount(() => {
         <template v-for="item in activeMessages" :key="item.id">
           <div class="msg-row msg-user">
             <div class="bubble user-bubble">
-              {{ item.question }}
+              <div>{{ item.question }}</div>
+              <div v-if="item.attachments && item.attachments.length" class="user-att-list">
+                <span
+                  v-for="att in item.attachments"
+                  :key="`${item.id}-${att.filename}-${att.file_size}`"
+                  class="user-att-chip"
+                >
+                  {{ att.filename }}（{{ formatFileSize(att.file_size) }}）
+                </span>
+              </div>
             </div>
           </div>
 
           <div class="msg-row msg-assistant">
-            <div class="bubble assistant-bubble" :class="{ 'is-refused': item.refused }">
+            <div
+              v-if="regeneratingState && regeneratingState.recordId === item.id"
+              class="bubble assistant-bubble is-streaming"
+            >
               <div class="bubble-meta">
-                <el-tag :type="item.refused ? 'danger' : 'success'" effect="dark" size="small">
-                  {{ item.refused ? '已拒答' : '已溯源回复' }}
+                <el-tag type="primary" effect="plain" size="small">原地重新生成中</el-tag>
+                <el-tag v-if="regeneratingState.questionType" type="info" effect="plain" size="small">
+                  {{ qTypeLabel(regeneratingState.questionType) }}
+                </el-tag>
+              </div>
+              <div class="answer-body">
+                <template v-if="regeneratingState.answer">
+                  {{ regeneratingState.answer }}<span class="typing-cursor" />
+                </template>
+                <span v-else class="thinking-hint">正在重新检索依据并生成回答…</span>
+              </div>
+            </div>
+
+            <div v-else class="bubble assistant-bubble">
+              <div class="bubble-meta">
+                <el-tag
+                  v-if="item.citations.length > 0"
+                  type="success"
+                  effect="plain"
+                  size="small"
+                >
+                  已核验原文引文
+                </el-tag>
+                <el-tag
+                  v-else-if="item.question_type === 'greeting_guide'"
+                  type="info"
+                  effect="plain"
+                  size="small"
+                >
+                  智能引导
+                </el-tag>
+                <el-tag v-else type="info" effect="plain" size="small">
+                  综合答复
                 </el-tag>
                 <el-tag type="info" effect="plain" size="small">
                   {{ qTypeLabel(item.question_type) }}
-                </el-tag>
-                <el-tag v-if="item.refused && item.refusal_reason" type="warning" size="small" effect="plain">
-                  {{ refusalLabel(item.refusal_reason) }}
                 </el-tag>
                 <span v-if="item.latency_ms !== null" class="meta-dim">
                   耗时 {{ item.latency_ms }}ms
@@ -519,13 +767,18 @@ onBeforeUnmount(() => {
               />
 
               <div
-                v-if="item.refused && item.refusal_reason === 'qualification_judgment_forbidden' && item.policy_id"
-                class="guide-action"
+                v-if="!item.refused && item.citations.length === 0 && item.question_type !== 'greeting_guide'"
+                class="neutral-note"
               >
+                提示：本条回答未附带经逐字核验的政策库引文，正式申报决策请结合官方政策原文与最新通知核实。
+              </div>
+
+              <div v-if="shouldShowSelfCheckLink(item)" class="guide-action">
                 <el-button
                   type="primary"
                   size="small"
-                  @click="router.push(`/policies/${encodeURIComponent(item.policy_id)}`)"
+                  plain
+                  @click="router.push(`/policies/${encodeURIComponent(selfCheckTargetPolicyId(item)!)}`)"
                 >
                   前往该政策适用条件自评清单 →
                 </el-button>
@@ -541,15 +794,29 @@ onBeforeUnmount(() => {
 
               <div class="bubble-foot">
                 <span class="disclaimer-txt">{{ item.disclaimer }}</span>
-                <el-button
-                  link
-                  type="primary"
-                  size="small"
-                  :disabled="isStreaming"
-                  @click="regenerateFromQuestion(item.question)"
-                >
-                  重新生成
-                </el-button>
+                <div class="foot-actions">
+                  <el-button
+                    link
+                    type="primary"
+                    size="small"
+                    :disabled="isStreaming"
+                    @click="regenerateRecordInPlace(item)"
+                  >
+                    重新生成
+                  </el-button>
+                  <el-popconfirm
+                    title="确认撤回并删除该条问答记录及关联附件吗？"
+                    confirm-button-text="确认删除"
+                    cancel-button-text="取消"
+                    @confirm="handleDeleteRecord(item.id)"
+                  >
+                    <template #reference>
+                      <el-button link type="info" size="small" :disabled="isStreaming">
+                        撤回/删除
+                      </el-button>
+                    </template>
+                  </el-popconfirm>
+                </div>
               </div>
             </div>
           </div>
@@ -558,7 +825,14 @@ onBeforeUnmount(() => {
         <!-- 本地已手动停止或异常中断的未保存气泡 -->
         <template v-for="turn in activeStoppedTurns" :key="turn.localId">
           <div class="msg-row msg-user">
-            <div class="bubble user-bubble">{{ turn.question }}</div>
+            <div class="bubble user-bubble">
+              <div>{{ turn.question }}</div>
+              <div v-if="turn.attachments.length" class="user-att-list">
+                <span v-for="att in turn.attachments" :key="att.id" class="user-att-chip">
+                  {{ att.filename }}（{{ formatFileSize(att.file_size) }}）
+                </span>
+              </div>
+            </div>
           </div>
           <div class="msg-row msg-assistant">
             <div class="bubble assistant-bubble is-stopped">
@@ -573,7 +847,7 @@ onBeforeUnmount(() => {
               <div v-if="turn.answer" class="answer-body">{{ turn.answer }}</div>
               <div v-if="turn.errorText" class="err-hint">{{ turn.errorText }}</div>
               <div class="bubble-foot">
-                <span class="disclaimer-txt">本条回答未完成原文核验，不写入正式留痕记录。</span>
+                <span class="disclaimer-txt">本条回答未完成，不写入正式留痕记录。</span>
                 <div class="foot-actions">
                   <el-button link type="info" size="small" @click="removeStoppedTurn(turn.localId)">
                     清除
@@ -583,7 +857,7 @@ onBeforeUnmount(() => {
                     type="primary"
                     size="small"
                     :disabled="isStreaming"
-                    @click="regenerateFromQuestion(turn.question)"
+                    @click="regenerateFromStopped(turn)"
                   >
                     重新生成
                   </el-button>
@@ -596,7 +870,14 @@ onBeforeUnmount(() => {
         <!-- 正在实时流式生成的气泡 -->
         <template v-if="activePendingTurn">
           <div class="msg-row msg-user">
-            <div class="bubble user-bubble">{{ activePendingTurn.question }}</div>
+            <div class="bubble user-bubble">
+              <div>{{ activePendingTurn.question }}</div>
+              <div v-if="activePendingTurn.attachments.length" class="user-att-list">
+                <span v-for="att in activePendingTurn.attachments" :key="att.id" class="user-att-chip">
+                  {{ att.filename }}（{{ formatFileSize(att.file_size) }}）
+                </span>
+              </div>
+            </div>
           </div>
           <div class="msg-row msg-assistant">
             <div class="bubble assistant-bubble is-streaming">
@@ -610,35 +891,64 @@ onBeforeUnmount(() => {
                 <template v-if="activePendingTurn.answer">
                   {{ activePendingTurn.answer }}<span class="typing-cursor" />
                 </template>
-                <span v-else class="thinking-hint">正在检索原文依据并核验引用…</span>
+                <span v-else class="thinking-hint">正在检索原文依据并组织回复…</span>
               </div>
             </div>
           </div>
         </template>
       </div>
 
-      <!-- 输入与控制栏 -->
+      <!-- 输入与多附件托盘控制栏 -->
       <footer class="chat-composer">
+        <div v-if="pendingAttachments.length || uploadingAttachments" class="att-tray">
+          <span v-if="uploadingAttachments" class="att-status-hint">正在解析补充材料…</span>
+          <span v-for="att in pendingAttachments" :key="att.id" class="att-chip">
+            <span class="att-chip-name">{{ att.filename }}</span>
+            <span class="att-chip-meta">
+              {{ formatFileSize(att.file_size) }} · {{ att.char_count }} 字
+            </span>
+            <button
+              type="button"
+              class="att-chip-remove"
+              title="移除附件"
+              :disabled="isStreaming"
+              @click="handleRemoveAttachment(att.id)"
+            >
+              ×
+            </button>
+          </span>
+        </div>
+
+        <input
+          ref="fileInputRef"
+          type="file"
+          multiple
+          accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg"
+          class="hidden-file-input"
+          @change="handleFileInputChange"
+        />
+
         <el-input
           v-model="questionText"
           type="textarea"
           :rows="2"
           resize="none"
-          placeholder="请输入围绕当前会话政策的问题（Ctrl+Enter 发送）"
+          placeholder="请输入政策相关问题，或上传补充材料后结合提问（Ctrl+Enter 发送）"
           @keydown="handleComposerKeydown"
         />
+
         <div class="composer-bar">
           <div class="composer-left">
-            <span class="context-hint">携带最近</span>
-            <el-select v-model="historyTurns" size="small" style="width: 72px" :disabled="isStreaming">
-              <el-option label="0 轮" :value="0" />
-              <el-option label="1 轮" :value="1" />
-              <el-option label="2 轮" :value="2" />
-              <el-option label="3 轮" :value="3" />
-              <el-option label="4 轮" :value="4" />
-              <el-option label="5 轮" :value="5" />
-            </el-select>
-            <span class="context-hint">有效历史问答作为上下文</span>
+            <el-button
+              size="small"
+              plain
+              :loading="uploadingAttachments"
+              :disabled="isStreaming"
+              @click="triggerFilePicker"
+            >
+              + 添加补充材料
+            </el-button>
+            <span class="context-hint">自动延续当前会话有效上下文（支持 PDF/DOCX/TXT/MD/图片）</span>
           </div>
 
           <div class="composer-actions">
@@ -769,6 +1079,13 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
+.chat-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .chat-title {
   margin: 0;
   font-size: 16px;
@@ -869,6 +1186,23 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
 }
 
+.user-att-list {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.user-att-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
 .assistant-bubble {
   width: 100%;
   max-width: 88%;
@@ -876,11 +1210,6 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line);
   border-bottom-left-radius: 4px;
   color: var(--txt);
-}
-
-.assistant-bubble.is-refused {
-  border-color: var(--red);
-  background: color-mix(in srgb, var(--red) 7%, var(--card));
 }
 
 .assistant-bubble.is-stopped {
@@ -903,6 +1232,16 @@ onBeforeUnmount(() => {
 .answer-body {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.neutral-note {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--header-pill-bg);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--txt-sec);
 }
 
 .thinking-hint {
@@ -935,7 +1274,7 @@ onBeforeUnmount(() => {
 .err-hint {
   margin-top: 6px;
   font-size: 12.5px;
-  color: var(--red);
+  color: var(--orange);
 }
 
 .bubble-foot {
@@ -956,6 +1295,7 @@ onBeforeUnmount(() => {
 
 .foot-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -966,6 +1306,66 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.att-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px dashed var(--line);
+}
+
+.att-status-hint {
+  font-size: 12px;
+  color: var(--mut);
+}
+
+.att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--txt);
+}
+
+.att-chip-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.att-chip-meta {
+  font-size: 11px;
+  color: var(--mut);
+}
+
+.att-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--mut);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.att-chip-remove:hover:not(:disabled) {
+  color: var(--navy);
+}
+
+.hidden-file-input {
+  display: none;
 }
 
 .composer-bar {
@@ -979,7 +1379,8 @@ onBeforeUnmount(() => {
 .composer-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .context-hint {
