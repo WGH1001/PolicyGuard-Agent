@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
 > 版本：v1.0.0（2026-12-22）
-> 状态：**C0–C9.13（至 `4e90d20`）已冻结提交；C9.14（政策解读分级发布与人工复核台可视化重构）已通过审查复核并随本轮冻结提交。**
+> 状态：**C0–C9.16（至 `d4d7b48`）已冻结提交；C9.17（高校科研团队双主体视角与科研政策通道接入）已验收待复核提交。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -38,6 +38,9 @@ def import_package(session: Session, package: PiPackage) -> dict: ...
 # core/matching.py
 def region_prefix(region_code: str | None) -> str: ...
 def window_reason(policy, as_of: date) -> str | None: ...
+def infer_eligible_subjects(title: str | None, issuer: str | None = None,
+                            raw_text: str | None = None, policy_type: str | None = None) -> list[str]: ...
+def is_subject_excluded(subject_type: str | None, eligible_subjects: list[str] | None) -> bool: ...
 def load_matching_weights(config_path: Path | None = None) -> MatchingWeights: ...
 def score_pair(profile, policy, industries, as_of=None, include_closed=False,
                weights=None) -> dict | None: ...
@@ -470,6 +473,13 @@ class GateResult:
   - 官方/科研域名统一与 AI 发现松绑：`core/source_guard.py::ALLOWED_DOMAIN_SUFFIXES = ('.gov.cn', '.edu.cn', '.org.cn', '.ac.cn')`（保留商业黑名单与反 SSRF）；`backend/services/policy_discovery_agent.py::validate_strict_gov_url` 复用 `validate_source_url`，`_ensure_site_gov_query` 去强拼 `site:gov.cn`（保留空白整理与 `max_len` 截断），移除 `_HARD_MAX_CHANNELS`（6）与 `_HARD_MAX_CANDIDATES`（50）；`backend/schemas.py::DiscoveryAiSearchIn.max_candidates` 移除 `le=50`；`DiscoveryPanel.vue` 改用 `<el-input-number :min="1" :step="10" />` 并保留 10 个既有源码锚点；
   - 政策库手动导入放开 `.pdf`/`.md` 与去 10 MB：`backend/services/policy.py::ALLOWED_IMPORT_EXTS = ('.html', '.htm', '.txt', '.md', '.docx', '.pdf')`，`_MIME_BY_EXT` 补入 `'.md': 'text/markdown; charset=utf-8'`；服务层与 `backend/routers/policies.py` 双处移除 `MAX_IMPORT_BYTES` 413 拦截；复用 `core/policy_fetcher.py::_validate_file_magic` 拦截伪装 PDF/DOCX（`422 invalid_file_magic`），无文本层 PDF 报 `422 extracted_text_too_short` 并提示「纯图片扫描件或加密 PDF」；`PoliciesView.vue` 同步放开 `.pdf`/`.md`、移除 10 MB 校验并更新官方/科研域名提示；
   - 企业建档去字数/项数拦截并保留自定义标签：`backend/schemas.py` 移除 `SmartIntakeRequest.intro` 2000 字上限及 `EnterpriseCreateRequest`/`EnterpriseUpdateRequest`/`ProfileConfirmRequest` 列表 20/30 项上限；`backend/services/enterprise.py` 移除 `MAX_INTRO_CHARS` 422 拒收改以 `LLM_INTRO_BUDGET_CHARS = 12000` 软裁剪，`_ensure_str_list` 与 `backend/services/profile.py` 取消项数硬拦截（保留单项 `<= 64` 字符校验）；`backend/services/dictionary.py` 三类 `normalize_*` 先标准词/别名映射、再原样保留合理自定义非空业务词去重（过滤纯标点/控制字符/超 64 字项）；`EnterprisesView.vue` 移除 `maxlength="2000"` 并为 `policy_types` 下拉补上 `filterable allow-create default-first-option`。
+- C9.17 高校科研团队双主体视角与科研政策通道接入契约（版本号保持 `1.0.0` 不递增）：
+  - 数据模型与双库幂等迁移：`Enterprise.subject_type`（`String(32), default='enterprise', index=True`）、`EnterpriseProfile.research_meta`（`JSON(none_as_null=True), nullable=True`，严格 9 键公开白名单 `institution`/`leader_name`/`leader_title`/`research_fields`/`representative_projects`/`lab_platforms`/`partner_enterprises`/`secondary_regions`/`team_summary`）、`Policy.eligible_subjects`（`JSON(none_as_null=True), nullable=True`）；`scripts/migrate_c9_17_research_team.py` 实现 SQLite/PG16 双兼容幂等加列加索引并仅对 `eligible_subjects IS NULL` 存量政策确定性回填（绝不覆写已标注记录），接入 `scripts/init_prod.py` 第 15 项 `c9_17_research_team`；`backend/services/policy.py::import_manual_policy` 自动填充 `eligible_subjects`；
+  - 隐私键加固与非抢占科研演示种子：`backend/services/enterprise.py` 扩展 `_SENSITIVE_KEY_EXACT`/`_SENSITIVE_KEY_SUBSTRINGS` 拦截 `phone`/`mobile`/`telephone`/`email`/`mail`/`birthday`/`birth_date`/`date_of_birth`/`home_address`/`address` 及中文个人隐私键（仅校验键名，不误伤 `research_fields` 值中的「商用密码」）；保持既有 `ensure_demo_enterprise()` 100% 不变，新增 `ensure_demo_research_team(session, tenant_id=None)` 仅在 `SEED_DEMO_DATA=1` 下由 `scripts/init_prod.py` 调用，幂等创建「北京交通大学工业互联网安全研究中心」（`subject_type='research_team'`、`is_active=False` 绝不抢占「北京双湃智安」激活态、零个人隐私字段）；`backend/services/profile.py::confirm_profile` 支持 `subject_type`/`research_meta` 并为科研团队缺省行业补 `M73`、不强求 `scale`；
+  - 双轨确定性匹配与跨行业防误杀：`core/matching.py` 新增 `infer_eligible_subjects` / `is_subject_excluded`，`score_pair` 对 `subject_type=='enterprise'` 100% 保持原样；对 `subject_type=='research_team'` 排除纯 `['enterprise']` 政策（计入 `counts.subject_excluded` 并以 `snapshot_subject_excluded` 存入 `PolicyMatch.matched_conditions` 供快照摘要读取）、支持 `secondary_regions` 跨区匹配、`research_fields`+`keywords` 融合加权、科研方向命中跨行业政策时降档放行（「科研方向命中，跨行业参考」）防止工信/网安 `I65` 政策被误杀，并生成 `application_mode_hint`（`高校/科研团队可独立牵头` / `支持与 <协同企业> 产学研联合申报`）；`backend/services/matching.py` 保持 `_compute_all_for_profile` 3 元组向后兼容并增设 4 元组内部辅助函数；
+  - 科研官方通道扩充：`config/discovery_channels.yaml` 在原有 18 条基础上追加 8 条 `*.gov.cn` 官方科研/基金/网信/教育栏目（共 26 条：NSFC、科技部、国家密码管理局、中央网信办、教育部、北京科委、北京教委、辽宁教育厅），`backend/services/policy_discovery.py::load_discovery_channels` 透传可选 `target_subjects` 列表；
+  - 问答、ReAct 与批量导出自适应联动：`backend/services/qa.py::_format_profile_context(session, prof, ent=None)`、`core/policy_react_agent.py::tool_get_match_breakdown`、`backend/services/match_export.py::build_content_disposition(..., subject_type='enterprise')` 与 `_build_docx_bytes` 均支持科研团队中文画像、中文协同地区、申报方式提示与独立文件名前缀（`科研团队有效可申报政策汇总_`），全程零裸编码/内部 ID，企业主体输出 100% 保持原样；
+  - 前端双主体体验：`frontend/src/api/types.ts`、`EnterprisesView.vue`、`ProfileCard.vue`、`App.vue` 新增「企业 / 高校科研团队」主体切换、筛选、9 键科研公开表单与隐私警示、`ProfileCard` 中文展示及顶栏主体徽章（智能建档仅向 `/api/enterprises/smart-intake` 提交 `{ name, intro }`，不动 `routers/enterprises.py` 与 `components.d.ts`）。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：基于原文与补充材料友好作答，严禁编造引文透出与官方资格结论/承诺，`link_only` 政策显式拦截 `409`。
@@ -503,4 +513,5 @@ class GateResult:
 | C9.13 | 政策问答轻量 ReAct 工具代理、SSE `step`/推荐追问与 `models.yaml` 百万 Token 口径统一 | 已冻结（`4e90d20`） |
 | C9.14 | 政策解读分级发布、旧待审单只追加收口与人工复核台可视化重构 | 已冻结（`1317c5e`） |
 | C9.15 | 企业有效政策批量导出（`.docx`/`.csv`）、建档修复、Redis AOF 挂载与版本纪律固化 | 已冻结（`f5d0f4c`） |
-| C9.16 | 全站去人为限制（ReAct 自主联网、`.ac.cn`/去 6 栏 50 条、手动 `.pdf`/`.md` 去 10 MB、画像去字数/项数并保留自定义标签） | 已冻结（2026-12-22） |
+| C9.16 | 全站去人为限制（ReAct 自主联网、`.ac.cn`/去 6 栏 50 条、手动 `.pdf`/`.md` 去 10 MB、画像去字数/项数并保留自定义标签） | 已冻结（`d4d7b48`） |
+| C9.17 | 高校科研团队双主体视角、双轨匹配与跨行业防误杀、8 条科研通道（共 26 条）及问答/ReAct/批量导出联动 | 已冻结（2026-12-22） |

@@ -248,12 +248,18 @@ onMounted(() => {
         type="button"
         class="active-profile-pill"
         :class="{ empty: !profileStore.activeProfile }"
-        title="点击管理或切换当前激活企业画像"
+        title="点击管理或切换当前激活画像"
         @click="router.push('/enterprises')"
       >
         <el-icon class="trigger-icon"><Aim /></el-icon>
-        <span v-if="profileStore.activeProfile">
+        <span v-if="profileStore.activeProfile" class="active-profile-text">
           当前画像：<b>{{ profileStore.activeProfile.name }}</b>
+          <span
+            class="profile-subject-tag"
+            :class="profileStore.activeProfile.subject_type === 'research_team' ? 'is-research' : 'is-enterprise'"
+          >
+            {{ profileStore.activeProfile.subject_type === 'research_team' ? '科研团队' : '企业' }}
+          </span>
         </span>
         <span v-else>未选择激活画像 · 去建档</span>
       </button>
@@ -571,6 +577,31 @@ onMounted(() => {
   font-weight: 700;
   line-height: 16px;
   text-align: center;
+}
+
+.active-profile-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.profile-subject-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.profile-subject-tag.is-research {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.profile-subject-tag.is-enterprise {
+  background: #dbeafe;
+  color: #1e40af;
 }
 
 @media (max-width: 1320px) {

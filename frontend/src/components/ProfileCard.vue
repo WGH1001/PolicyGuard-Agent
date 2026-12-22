@@ -5,6 +5,7 @@ import type { AttributeState, EnterpriseItem } from '@/api/types'
 const props = defineProps<{
   item: EnterpriseItem
   compact?: boolean
+  regionOptions?: Array<{ code: string; name: string }>
 }>()
 
 const emit = defineEmits<{
@@ -36,6 +37,26 @@ function stateTagType(state?: AttributeState | string): 'success' | 'info' | 'wa
 
 const isConfirmed = computed(() => props.item.profile_status === 'confirmed')
 const isArchived = computed(() => Boolean(props.item.archived_at))
+const isResearchTeam = computed(() => props.item.subject_type === 'research_team')
+const researchMeta = computed(() => props.item.research_meta || null)
+const regionNameMap = computed<Record<string, string>>(() => {
+  const m: Record<string, string> = {}
+  for (const r of props.regionOptions || []) {
+    m[r.code] = r.name
+  }
+  return m
+})
+const secondaryRegionLabels = computed<string[]>(() => {
+  const codes = researchMeta.value?.secondary_regions || []
+  const labels: string[] = []
+  for (const code of codes) {
+    const nm = regionNameMap.value[code]
+    if (nm && !labels.includes(nm)) {
+      labels.push(nm)
+    }
+  }
+  return labels
+})
 const confirmedAtLabel = computed(() => {
   if (!props.item.confirmed_at) return '尚未确认'
   return props.item.confirmed_at.replace('T', ' ').slice(0, 16)
@@ -46,7 +67,16 @@ const confirmedAtLabel = computed(() => {
   <el-card shadow="never" class="profile-card" :class="{ 'is-active': item.is_active, 'is-archived': isArchived }">
     <div class="card-top">
       <div class="title-wrap">
-        <div class="ent-name">{{ item.name }}</div>
+        <div class="ent-name-row">
+          <span class="ent-name">{{ item.name }}</span>
+          <el-tag
+            :type="isResearchTeam ? 'success' : 'info'"
+            effect="light"
+            size="small"
+          >
+            {{ isResearchTeam ? '科研团队' : '企业' }}
+          </el-tag>
+        </div>
         <div class="badge-row">
           <el-tag v-if="item.is_active && !isArchived" type="primary" effect="dark" size="small">当前激活</el-tag>
           <el-tag v-if="isArchived" type="info" effect="plain" size="small">已归档</el-tag>
@@ -66,7 +96,71 @@ const confirmedAtLabel = computed(() => {
       </div>
     </div>
 
-    <div class="fact-grid">
+    <div v-if="isResearchTeam" class="fact-grid">
+      <div class="fact-cell wide">
+        <span class="fact-label">依托高校 / 科研机构</span>
+        <span class="fact-value">{{ researchMeta?.institution || item.name }}</span>
+      </div>
+      <div class="fact-cell">
+        <span class="fact-label">带头人及职称</span>
+        <span class="fact-value">
+          {{ [researchMeta?.leader_name, researchMeta?.leader_title].filter(Boolean).join(' · ') || '待补充' }}
+        </span>
+      </div>
+      <div class="fact-cell">
+        <span class="fact-label">主地区 / 所属领域</span>
+        <span class="fact-value">{{ item.region_name || '待补充' }} · {{ item.industry_name || '待补充' }}</span>
+      </div>
+      <div class="fact-cell wide">
+        <span class="fact-label">核心研究方向</span>
+        <div v-if="researchMeta?.research_fields?.length" class="tag-list">
+          <el-tag v-for="rf in researchMeta.research_fields" :key="rf" size="small" type="primary" effect="light">{{ rf }}</el-tag>
+        </div>
+        <span v-else class="fact-muted">待补充</span>
+      </div>
+      <div class="fact-cell wide">
+        <span class="fact-label">产学研协同企业与协同地区</span>
+        <div class="tag-list">
+          <el-tag
+            v-for="ce in (researchMeta?.collab_enterprises || [])"
+            :key="ce"
+            size="small"
+            type="success"
+            effect="plain"
+          >
+            {{ ce }}
+          </el-tag>
+          <el-tag
+            v-for="sr in secondaryRegionLabels"
+            :key="sr"
+            size="small"
+            type="warning"
+            effect="plain"
+          >
+            协同：{{ sr }}
+          </el-tag>
+          <span v-if="!researchMeta?.collab_enterprises?.length && !secondaryRegionLabels.length" class="fact-muted">待补充</span>
+        </div>
+      </div>
+      <div class="fact-cell wide">
+        <span class="fact-label">代表性纵向项目与科技奖励</span>
+        <div v-if="(researchMeta?.prior_projects?.length || researchMeta?.awards?.length)" class="tag-list">
+          <el-tag v-for="pj in (researchMeta?.prior_projects || [])" :key="pj" size="small" type="info" effect="plain">{{ pj }}</el-tag>
+          <el-tag v-for="aw in (researchMeta?.awards || [])" :key="aw" size="small" type="warning" effect="light">{{ aw }}</el-tag>
+        </div>
+        <span v-else class="fact-muted">待补充</span>
+      </div>
+      <div class="fact-cell wide">
+        <span class="fact-label">关注政策类型与关键词</span>
+        <div v-if="item.policy_types.length || item.keywords.length" class="tag-list">
+          <el-tag v-for="pt in item.policy_types" :key="'pt-' + pt" size="small" type="info" effect="plain">{{ pt }}</el-tag>
+          <el-tag v-for="kw in item.keywords" :key="'kw-' + kw" size="small" effect="plain">{{ kw }}</el-tag>
+        </div>
+        <span v-else class="fact-muted">待补充</span>
+      </div>
+    </div>
+
+    <div v-else class="fact-grid">
       <div class="fact-cell">
         <span class="fact-label">所在地区</span>
         <span class="fact-value">{{ item.region_name || '待补充' }}</span>
@@ -113,7 +207,11 @@ const confirmedAtLabel = computed(() => {
     </div>
 
     <div class="card-note">
-      仅保存轻量画像信息用于后续政策预检，不采集财务报表、人员明细、社保记录及申报材料原件，不构成资格认定。
+      {{
+        isResearchTeam
+          ? '仅保存公开学术与团队信息用于政策预检，严禁采集手机号、邮箱、出生日期、住址、财务报表及合同原件，不构成资格认定。'
+          : '仅保存轻量画像信息用于后续政策预检，不采集财务报表、人员明细、社保记录及申报材料原件，不构成资格认定。'
+      }}
     </div>
   </el-card>
 </template>
@@ -140,6 +238,13 @@ const confirmedAtLabel = computed(() => {
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ent-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
 }
 

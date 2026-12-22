@@ -7,7 +7,9 @@ import type {
   EnterpriseFacets,
   EnterpriseItem,
   IntakeMode,
+  ResearchMeta,
   SmartIntakeResponse,
+  SubjectType,
 } from '@/api/types'
 import { useProfileStore } from '@/stores/profile'
 import ProfileCard from '@/components/ProfileCard.vue'
@@ -19,10 +21,51 @@ const profileStore = useProfileStore()
 const loading = ref(false)
 const loadError = ref('')
 const includeArchived = ref(false)
+const subjectFilter = ref<'all' | SubjectType>('all')
 const items = ref<EnterpriseItem[]>([])
 const usedCount = ref(0)
 const archivedCount = ref(0)
 const confirmedGuideName = ref<string | null>(null)
+
+function emptyResearchMeta(): ResearchMeta {
+  return {
+    institution: '',
+    leader_name: '',
+    leader_title: '',
+    research_fields: [],
+    academic_roles: [],
+    prior_projects: [],
+    awards: [],
+    collab_enterprises: [],
+    secondary_regions: [],
+  }
+}
+
+function buildResearchMetaPayload(rm: ResearchMeta): ResearchMeta {
+  return {
+    institution: (rm.institution || '').trim() || null,
+    leader_name: (rm.leader_name || '').trim() || null,
+    leader_title: (rm.leader_title || '').trim() || null,
+    research_fields: [...(rm.research_fields || [])],
+    academic_roles: [...(rm.academic_roles || [])],
+    prior_projects: [...(rm.prior_projects || [])],
+    awards: [...(rm.awards || [])],
+    collab_enterprises: [...(rm.collab_enterprises || [])],
+    secondary_regions: [...(rm.secondary_regions || [])],
+  }
+}
+
+const filteredItems = computed<EnterpriseItem[]>(() => {
+  if (subjectFilter.value === 'all') return items.value
+  return items.value.filter((it) => (it.subject_type || 'enterprise') === subjectFilter.value)
+})
+
+function defaultResearchIndustryCode(): string {
+  const list = facets.value.industries || []
+  if (list.some((i) => i.code === 'M73')) return 'M73'
+  if (list.some((i) => i.code === 'I65')) return 'I65'
+  return list[0]?.code || ''
+}
 
 const facets = ref<EnterpriseFacets>({
   regions: [],
@@ -123,6 +166,7 @@ const intakeVisible = ref(false)
 const intakeLoading = ref(false)
 const intakeSaving = ref(false)
 const intakeForm = reactive({
+  subject_type: 'enterprise' as SubjectType,
   name: '',
   intro: '',
 })
@@ -139,6 +183,7 @@ const intakeSourceNotice = computed(() => {
   return '数据来源：未提供公开简介，仅按企业名称推断（建议补充官网公开简介或人工核对）。'
 })
 const draftEdit = reactive({
+  subject_type: 'enterprise' as SubjectType,
   name: '',
   region_code: '' as string | null,
   industry_code: '' as string | null,
@@ -146,10 +191,12 @@ const draftEdit = reactive({
   policy_types: [] as string[],
   qualifications: [] as string[],
   keywords: [] as string[],
+  research_meta: emptyResearchMeta(),
   activateAfterSave: true,
 })
 
 function openSmartIntake(prefillName?: unknown): void {
+  intakeForm.subject_type = 'enterprise'
   intakeForm.name = typeof prefillName === 'string' ? prefillName : ''
   intakeForm.intro = ''
   intakeUsedIntro.value = false
@@ -160,26 +207,34 @@ function openSmartIntake(prefillName?: unknown): void {
 async function runSmartIntake(): Promise<void> {
   const cleanName = intakeForm.name.trim()
   if (!cleanName) {
-    ElMessage.warning('请先输入企业名称')
+    ElMessage.warning(intakeForm.subject_type === 'research_team' ? '请先输入团队或机构名称' : '请先输入企业名称')
     return
   }
   const cleanIntro = intakeForm.intro.trim()
   const usedIntro = Boolean(cleanIntro)
   intakeLoading.value = true
   try {
+    // 严格仅传 { name, intro }，严禁向 /smart-intake 传入 subject_type
     const res = await enterpriseApi.smartIntake({
       name: cleanName,
       intro: cleanIntro || null,
     })
     intakeUsedIntro.value = usedIntro
     intakeResult.value = res
+    draftEdit.subject_type = intakeForm.subject_type
     draftEdit.name = res.draft.name
     draftEdit.region_code = res.draft.region_code || ''
-    draftEdit.industry_code = res.draft.industry_code || ''
-    draftEdit.scale = res.draft.scale || ''
+    draftEdit.industry_code =
+      res.draft.industry_code || (intakeForm.subject_type === 'research_team' ? defaultResearchIndustryCode() : '')
+    draftEdit.scale = intakeForm.subject_type === 'research_team' ? '' : (res.draft.scale || '')
     draftEdit.policy_types = [...(res.draft.policy_types || [])]
     draftEdit.qualifications = [...(res.draft.qualifications || [])]
     draftEdit.keywords = [...(res.draft.keywords || [])]
+    draftEdit.research_meta = {
+      ...emptyResearchMeta(),
+      institution: intakeForm.subject_type === 'research_team' ? res.draft.name : '',
+      research_fields: intakeForm.subject_type === 'research_team' ? [...(res.draft.keywords || [])] : [],
+    }
     draftEdit.activateAfterSave = !activeItem.value
   } catch (err) {
     ElMessage.error(extractErrorMessage(err, '智能建档解析失败'))
@@ -190,34 +245,41 @@ async function runSmartIntake(): Promise<void> {
 
 async function saveFromIntake(confirmNow: boolean): Promise<void> {
   const cleanName = draftEdit.name.trim()
+  const isResearch = draftEdit.subject_type === 'research_team'
   if (!cleanName) {
-    ElMessage.warning('企业名称不能为空')
+    ElMessage.warning(isResearch ? '科研团队/机构名称不能为空' : '企业名称不能为空')
     return
   }
-  if (confirmNow && (!draftEdit.region_code || !draftEdit.industry_code)) {
-    ElMessage.warning('确认画像时必须选择所在地区与所属行业')
+  const effIndustry = draftEdit.industry_code || (isResearch ? defaultResearchIndustryCode() : '')
+  if (confirmNow && (!draftEdit.region_code || !effIndustry)) {
+    ElMessage.warning('确认画像时必须选择所在地区与所属领域/行业')
     return
   }
+  const rmPayload = isResearch ? buildResearchMetaPayload(draftEdit.research_meta) : null
   intakeSaving.value = true
   try {
     const created = await enterpriseApi.create({
       name: cleanName,
+      subject_type: draftEdit.subject_type,
       region_code: draftEdit.region_code || null,
-      industry_code: draftEdit.industry_code || null,
-      scale: draftEdit.scale || null,
+      industry_code: effIndustry || null,
+      scale: isResearch ? null : (draftEdit.scale || null),
       policy_types: draftEdit.policy_types,
       qualifications: draftEdit.qualifications,
       keywords: draftEdit.keywords,
+      research_meta: rmPayload,
     })
     let latest = created
     if (confirmNow) {
       latest = await enterpriseApi.confirmProfile(created.id, {
+        subject_type: draftEdit.subject_type,
         region_code: draftEdit.region_code as string,
-        industry_code: draftEdit.industry_code as string,
-        scale: draftEdit.scale || null,
+        industry_code: effIndustry || null,
+        scale: isResearch ? null : (draftEdit.scale || null),
         policy_types: draftEdit.policy_types,
         qualifications: draftEdit.qualifications,
         keywords: draftEdit.keywords,
+        research_meta: rmPayload,
       })
     }
     if (draftEdit.activateAfterSave) {
@@ -228,10 +290,10 @@ async function saveFromIntake(confirmNow: boolean): Promise<void> {
     if (confirmNow) {
       confirmedGuideName.value = cleanName
     }
-    ElMessage.success(confirmNow ? '企业画像已保存并确认' : '企业草稿已保存，请稍后人工确认画像')
+    ElMessage.success(confirmNow ? '主体画像已保存并确认' : '主体草稿已保存，请稍后人工确认画像')
     await fetchList()
   } catch (err) {
-    ElMessage.error(extractErrorMessage(err, '保存企业档案失败'))
+    ElMessage.error(extractErrorMessage(err, '保存主体档案失败'))
   } finally {
     intakeSaving.value = false
   }
@@ -244,6 +306,7 @@ const editorVisible = ref(false)
 const editorSaving = ref(false)
 const editingId = ref<number | null>(null)
 const editorForm = reactive({
+  subject_type: 'enterprise' as SubjectType,
   name: '',
   region_code: '' as string,
   industry_code: '' as string,
@@ -251,10 +314,12 @@ const editorForm = reactive({
   policy_types: [] as string[],
   qualifications: [] as string[],
   keywords: [] as string[],
+  research_meta: emptyResearchMeta(),
 })
 
 function openCreateDialog(): void {
   editingId.value = null
+  editorForm.subject_type = 'enterprise'
   editorForm.name = ''
   editorForm.region_code = ''
   editorForm.industry_code = ''
@@ -262,11 +327,13 @@ function openCreateDialog(): void {
   editorForm.policy_types = []
   editorForm.qualifications = []
   editorForm.keywords = []
+  editorForm.research_meta = emptyResearchMeta()
   editorVisible.value = true
 }
 
 function openEditDialog(row: EnterpriseItem): void {
   editingId.value = row.id
+  editorForm.subject_type = row.subject_type === 'research_team' ? 'research_team' : 'enterprise'
   editorForm.name = row.name
   editorForm.region_code = row.region_code || ''
   editorForm.industry_code = row.industry_code || ''
@@ -274,59 +341,80 @@ function openEditDialog(row: EnterpriseItem): void {
   editorForm.policy_types = [...(row.policy_types || [])]
   editorForm.qualifications = [...(row.qualifications || [])]
   editorForm.keywords = [...(row.keywords || [])]
+  const rm = row.research_meta
+  editorForm.research_meta = {
+    institution: rm?.institution || '',
+    leader_name: rm?.leader_name || '',
+    leader_title: rm?.leader_title || '',
+    research_fields: [...(rm?.research_fields || [])],
+    academic_roles: [...(rm?.academic_roles || [])],
+    prior_projects: [...(rm?.prior_projects || [])],
+    awards: [...(rm?.awards || [])],
+    collab_enterprises: [...(rm?.collab_enterprises || [])],
+    secondary_regions: [...(rm?.secondary_regions || [])],
+  }
   editorVisible.value = true
 }
 
 async function submitEditor(confirmNow: boolean): Promise<void> {
   const cleanName = editorForm.name.trim()
+  const isResearch = editorForm.subject_type === 'research_team'
   if (!cleanName) {
-    ElMessage.warning('请填写企业名称')
+    ElMessage.warning(isResearch ? '请填写科研团队/机构名称' : '请填写企业名称')
     return
   }
-  if (confirmNow && (!editorForm.region_code || !editorForm.industry_code)) {
-    ElMessage.warning('确认画像时必须选择所在地区与所属行业')
+  const effIndustry = editorForm.industry_code || (isResearch ? defaultResearchIndustryCode() : '')
+  if (confirmNow && (!editorForm.region_code || !effIndustry)) {
+    ElMessage.warning('确认画像时必须选择所在地区与所属领域/行业')
     return
   }
+  const rmPayload = isResearch ? buildResearchMetaPayload(editorForm.research_meta) : null
   editorSaving.value = true
   try {
     let targetId = editingId.value
     if (targetId === null) {
       const created = await enterpriseApi.create({
         name: cleanName,
+        subject_type: editorForm.subject_type,
         region_code: editorForm.region_code || null,
-        industry_code: editorForm.industry_code || null,
-        scale: editorForm.scale || null,
+        industry_code: effIndustry || null,
+        scale: isResearch ? null : (editorForm.scale || null),
         policy_types: editorForm.policy_types,
         qualifications: editorForm.qualifications,
         keywords: editorForm.keywords,
+        research_meta: rmPayload,
       })
       targetId = created.id
     } else {
       await enterpriseApi.update(targetId, {
         name: cleanName,
+        subject_type: editorForm.subject_type,
         region_code: editorForm.region_code || null,
-        industry_code: editorForm.industry_code || null,
-        scale: editorForm.scale || null,
+        industry_code: effIndustry || null,
+        scale: isResearch ? null : (editorForm.scale || null),
         policy_types: editorForm.policy_types,
         qualifications: editorForm.qualifications,
         keywords: editorForm.keywords,
+        research_meta: rmPayload,
       })
     }
     if (confirmNow && targetId !== null) {
       await enterpriseApi.confirmProfile(targetId, {
+        subject_type: editorForm.subject_type,
         region_code: editorForm.region_code,
-        industry_code: editorForm.industry_code,
-        scale: editorForm.scale || null,
+        industry_code: effIndustry || null,
+        scale: isResearch ? null : (editorForm.scale || null),
         policy_types: editorForm.policy_types,
         qualifications: editorForm.qualifications,
         keywords: editorForm.keywords,
+        research_meta: rmPayload,
       })
     }
     editorVisible.value = false
     if (confirmNow) {
       confirmedGuideName.value = cleanName
     }
-    ElMessage.success(confirmNow ? '画像已保存并确认' : '企业档案已保存')
+    ElMessage.success(confirmNow ? '画像已保存并确认' : '主体档案已保存')
     await fetchList()
   } catch (err) {
     ElMessage.error(extractErrorMessage(err, '保存失败'))
@@ -456,6 +544,11 @@ onMounted(async () => {
           <span class="quota-sub">（另有已归档 {{ archivedCount }} 个，不计入有效列表）</span>
         </div>
         <div class="quota-controls">
+          <el-radio-group v-model="subjectFilter" size="small">
+            <el-radio-button value="all">全部</el-radio-button>
+            <el-radio-button value="enterprise">企业</el-radio-button>
+            <el-radio-button value="research_team">高校科研团队</el-radio-button>
+          </el-radio-group>
           <el-switch
             v-model="includeArchived"
             inline-prompt
@@ -483,30 +576,31 @@ onMounted(async () => {
     <ProfileCard
       v-if="activeItem"
       :item="activeItem"
+      :region-options="facets.regions"
       @edit="openEditDialog"
       @activate="handleActivate"
       @archive="handleArchive"
     />
 
-    <!-- 企业列表 -->
+    <!-- 主体档案列表 -->
     <el-card shadow="never" class="list-card">
       <template #header>
         <div class="card-head">
-          <span>企业档案列表</span>
+          <span>企业 / 高校科研团队档案列表</span>
           <span class="card-sub">仅展示当前租户数据，跨租户完全隔离</span>
         </div>
       </template>
 
       <div v-loading="loading">
         <el-empty
-          v-if="!loading && !loadError && items.length === 0"
-          description="当前租户尚未建立任何企业档案，可点击「智能建档」快速录入。"
+          v-if="!loading && !loadError && filteredItems.length === 0"
+          description="当前筛选下暂无档案，可点击「智能建档」或「新建」快速录入。"
         >
           <el-button type="primary" @click="openSmartIntake()">立即智能建档</el-button>
         </el-empty>
 
-        <el-table v-else :data="items" stripe style="width: 100%">
-          <el-table-column label="企业名称" min-width="210">
+        <el-table v-else :data="filteredItems" stripe style="width: 100%">
+          <el-table-column label="主体名称" min-width="210">
             <template #default="{ row }">
               <div class="name-cell">
                 <span class="name-text">{{ row.name }}</span>
@@ -517,6 +611,18 @@ onMounted(async () => {
                   已归档
                 </el-tag>
               </div>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="主体类型" width="115">
+            <template #default="{ row }">
+              <el-tag
+                :type="row.subject_type === 'research_team' ? 'success' : 'info'"
+                size="small"
+                effect="light"
+              >
+                {{ row.subject_type === 'research_team' ? '科研团队' : '企业' }}
+              </el-tag>
             </template>
           </el-table-column>
 
@@ -604,16 +710,26 @@ onMounted(async () => {
         type="warning"
         show-icon
         :closable="false"
-        title="隐私边界：请仅填写企业名称与公开简介，严禁输入财务报表、工资社保、员工明细、身份证/银行账号或申报材料原件。"
+        :title="
+          intakeForm.subject_type === 'research_team'
+            ? '仅填写公开学术与团队信息，严禁输入手机号、邮箱、出生日期、身份证号、住址或财务/合同原件。'
+            : '隐私边界：请仅填写企业名称与公开简介，严禁输入财务报表、工资社保、员工明细、身份证/银行账号或申报材料原件。'
+        "
         class="dialog-alert"
       />
 
       <el-form label-position="top">
-        <el-form-item label="企业名称（必填）" required>
+        <el-form-item label="主体类型">
+          <el-radio-group v-model="intakeForm.subject_type" size="small">
+            <el-radio-button value="enterprise">企业</el-radio-button>
+            <el-radio-button value="research_team">高校科研团队</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item :label="intakeForm.subject_type === 'research_team' ? '科研团队 / 机构名称（必填）' : '企业名称（必填）'" required>
           <el-input
             v-model="intakeForm.name"
             maxlength="256"
-            placeholder="例如：北京双湃智安"
+            :placeholder="intakeForm.subject_type === 'research_team' ? '例如：北京交通大学工业互联网安全研究中心' : '例如：北京双湃智安'"
             clearable
             @keyup.enter="runSmartIntake"
           />
@@ -674,14 +790,31 @@ onMounted(async () => {
         </div>
 
         <el-form label-position="top" class="draft-form">
+          <el-form-item label="主体类型">
+            <el-radio-group v-model="draftEdit.subject_type" size="small">
+              <el-radio-button value="enterprise">企业</el-radio-button>
+              <el-radio-button value="research_team">高校科研团队</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
           <div class="two-col">
-            <el-form-item label="企业名称">
+            <el-form-item :label="draftEdit.subject_type === 'research_team' ? '科研团队 / 机构名称' : '企业名称'">
               <el-input v-model="draftEdit.name" maxlength="256" />
             </el-form-item>
-            <el-form-item label="企业规模（可选）">
+            <el-form-item v-if="draftEdit.subject_type !== 'research_team'" label="企业规模（可选）">
               <el-select v-model="draftEdit.scale" clearable placeholder="待补充" style="width: 100%">
                 <el-option v-for="s in facets.scales" :key="s" :label="s" :value="s" />
               </el-select>
+            </el-form-item>
+            <el-form-item v-else label="依托高校 / 科研机构（公开）">
+              <el-input v-model="draftEdit.research_meta.institution" maxlength="256" placeholder="例如：北京交通大学工业互联网安全研究中心" />
+            </el-form-item>
+          </div>
+          <div v-if="draftEdit.subject_type === 'research_team'" class="two-col">
+            <el-form-item label="带头人姓名（公开，可选）">
+              <el-input v-model="draftEdit.research_meta.leader_name" maxlength="64" placeholder="例如：陶耀东" />
+            </el-form-item>
+            <el-form-item label="带头人职称/职务（公开，可选）">
+              <el-input v-model="draftEdit.research_meta.leader_title" maxlength="128" placeholder="例如：教授 / 研究员" />
             </el-form-item>
           </div>
           <div class="two-col">
@@ -690,12 +823,25 @@ onMounted(async () => {
                 <el-option v-for="r in facets.regions" :key="r.code" :label="r.name" :value="r.code" />
               </el-select>
             </el-form-item>
-            <el-form-item label="所属行业（确认时必填）" required>
+            <el-form-item :label="draftEdit.subject_type === 'research_team' ? '所属学科/领域（科研团队可默认科学研究）' : '所属行业（确认时必填）'" :required="draftEdit.subject_type !== 'research_team'">
               <el-select v-model="draftEdit.industry_code" clearable filterable placeholder="请选择标准行业" style="width: 100%">
                 <el-option v-for="i in facets.industries" :key="i.code" :label="i.name" :value="i.code" />
               </el-select>
             </el-form-item>
           </div>
+          <template v-if="draftEdit.subject_type === 'research_team'">
+            <el-form-item label="核心研究方向（公开标签，可回车新增）">
+              <el-select v-model="draftEdit.research_meta.research_fields" multiple clearable filterable allow-create default-first-option placeholder="例如：工业互联网安全、工控安全、工业软件" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="协同关联地区（跨区域产学研匹配，可选）">
+              <el-select v-model="draftEdit.research_meta.secondary_regions" multiple clearable filterable placeholder="选择协同落地省市" style="width: 100%">
+                <el-option v-for="r in facets.regions" :key="r.code" :label="r.name" :value="r.code" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="产学研协同企业（公开名称，可选）">
+              <el-select v-model="draftEdit.research_meta.collab_enterprises" multiple clearable filterable allow-create default-first-option placeholder="例如：北京双湃智安科技有限公司" style="width: 100%" />
+            </el-form-item>
+          </template>
           <el-form-item label="关注政策类型（可选）">
             <el-select v-model="draftEdit.policy_types" multiple clearable filterable allow-create default-first-option placeholder="选择或输入关注的政策类型" style="width: 100%">
               <el-option v-for="pt in facets.policy_types" :key="pt" :label="pt" :value="pt" />
@@ -737,27 +883,48 @@ onMounted(async () => {
     <!-- 新建 / 编辑与确认弹窗（纯 JSON，不含文件上传与敏感字段） -->
     <el-dialog
       v-model="editorVisible"
-      :title="editingId === null ? '新建企业档案' : '编辑并确认企业画像'"
-      width="680px"
+      :title="editingId === null ? '新建主体档案' : '编辑并确认主体画像'"
+      width="720px"
       :close-on-click-modal="false"
       destroy-on-close
     >
       <el-alert
-        type="info"
+        :type="editorForm.subject_type === 'research_team' ? 'warning' : 'info'"
         show-icon
         :closable="false"
-        title="仅采集地区、行业、政策类型、关键词、企业规模与已有资质；确认画像需填写所在地区与所属行业。"
+        :title="
+          editorForm.subject_type === 'research_team'
+            ? '仅填写公开学术与团队信息，严禁输入手机号、邮箱、出生日期、身份证号、住址或财务/合同原件。'
+            : '仅采集地区、行业、政策类型、关键词、企业规模与已有资质；确认画像需填写所在地区与所属行业。'
+        "
         class="dialog-alert"
       />
       <el-form label-position="top">
+        <el-form-item label="主体类型">
+          <el-radio-group v-model="editorForm.subject_type" size="small">
+            <el-radio-button value="enterprise">企业</el-radio-button>
+            <el-radio-button value="research_team">高校科研团队</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
         <div class="two-col">
-          <el-form-item label="企业名称" required>
-            <el-input v-model="editorForm.name" maxlength="256" placeholder="请输入企业名称" />
+          <el-form-item :label="editorForm.subject_type === 'research_team' ? '科研团队 / 机构名称' : '企业名称'" required>
+            <el-input v-model="editorForm.name" maxlength="256" :placeholder="editorForm.subject_type === 'research_team' ? '请输入团队或科研机构名称' : '请输入企业名称'" />
           </el-form-item>
-          <el-form-item label="企业规模（可选）">
+          <el-form-item v-if="editorForm.subject_type !== 'research_team'" label="企业规模（可选）">
             <el-select v-model="editorForm.scale" clearable placeholder="请选择规模" style="width: 100%">
               <el-option v-for="s in facets.scales" :key="s" :label="s" :value="s" />
             </el-select>
+          </el-form-item>
+          <el-form-item v-else label="依托高校 / 科研机构（公开）">
+            <el-input v-model="editorForm.research_meta.institution" maxlength="256" placeholder="例如：北京交通大学工业互联网安全研究中心" />
+          </el-form-item>
+        </div>
+        <div v-if="editorForm.subject_type === 'research_team'" class="two-col">
+          <el-form-item label="带头人姓名（公开，可选）">
+            <el-input v-model="editorForm.research_meta.leader_name" maxlength="64" placeholder="例如：陶耀东" />
+          </el-form-item>
+          <el-form-item label="带头人职称/职务（公开，可选）">
+            <el-input v-model="editorForm.research_meta.leader_title" maxlength="128" placeholder="例如：教授 / 研究员" />
           </el-form-item>
         </div>
         <div class="two-col">
@@ -766,12 +933,36 @@ onMounted(async () => {
               <el-option v-for="r in facets.regions" :key="r.code" :label="r.name" :value="r.code" />
             </el-select>
           </el-form-item>
-          <el-form-item label="所属行业（确认时必填）" required>
+          <el-form-item :label="editorForm.subject_type === 'research_team' ? '所属学科/领域（科研团队可默认科学研究）' : '所属行业（确认时必填）'" :required="editorForm.subject_type !== 'research_team'">
             <el-select v-model="editorForm.industry_code" clearable filterable placeholder="请选择标准行业" style="width: 100%">
               <el-option v-for="i in facets.industries" :key="i.code" :label="i.name" :value="i.code" />
             </el-select>
           </el-form-item>
         </div>
+        <template v-if="editorForm.subject_type === 'research_team'">
+          <el-form-item label="核心研究方向（公开标签，可回车新增）">
+            <el-select v-model="editorForm.research_meta.research_fields" multiple clearable filterable allow-create default-first-option placeholder="例如：工业互联网安全、工控安全、工业软件、商用密码" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="协同关联地区（跨区域产学研匹配，可选）">
+            <el-select v-model="editorForm.research_meta.secondary_regions" multiple clearable filterable placeholder="选择协同落地省市（如辽宁省、沈阳市）" style="width: 100%">
+              <el-option v-for="r in facets.regions" :key="r.code" :label="r.name" :value="r.code" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="产学研协同企业（公开名称，可选）">
+            <el-select v-model="editorForm.research_meta.collab_enterprises" multiple clearable filterable allow-create default-first-option placeholder="例如：北京双湃智安科技有限公司" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="代表性公开纵向项目（名称/类别摘要，可选）">
+            <el-select v-model="editorForm.research_meta.prior_projects" multiple clearable filterable allow-create default-first-option placeholder="输入公开纵向项目名称后回车" style="width: 100%" />
+          </el-form-item>
+          <div class="two-col">
+            <el-form-item label="公开学术/联盟任职（可选）">
+              <el-select v-model="editorForm.research_meta.academic_roles" multiple clearable filterable allow-create default-first-option placeholder="输入公开学术兼职后回车" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="代表性科技奖励与荣誉（可选）">
+              <el-select v-model="editorForm.research_meta.awards" multiple clearable filterable allow-create default-first-option placeholder="输入省部级/国家级奖项后回车" style="width: 100%" />
+            </el-form-item>
+          </div>
+        </template>
         <el-form-item label="关注政策类型（可选）">
           <el-select v-model="editorForm.policy_types" multiple clearable filterable allow-create default-first-option placeholder="选择或输入关注的政策类型" style="width: 100%">
             <el-option v-for="pt in facets.policy_types" :key="pt" :label="pt" :value="pt" />

@@ -102,19 +102,37 @@ class AdminUserResetPasswordRequest(BaseModel):
 # =============================================================================
 
 AttributeState = Literal['KNOWN', 'UNKNOWN', 'NOT_APPLICABLE']
+SubjectType = Literal['enterprise', 'research_team']
+
+
+class ResearchMetaSchema(BaseModel):
+    """高校/科研团队公开学术与团队元数据（严格 9 键白名单，严禁个人隐私与财务字段）。"""
+    model_config = ConfigDict(extra='forbid')
+
+    institution: Optional[str] = Field(default=None, max_length=256)
+    leader_name: Optional[str] = Field(default=None, max_length=64)
+    leader_title: Optional[str] = Field(default=None, max_length=128)
+    research_fields: list[str] = Field(default_factory=list)
+    academic_roles: list[str] = Field(default_factory=list)
+    prior_projects: list[str] = Field(default_factory=list)
+    awards: list[str] = Field(default_factory=list)
+    collab_enterprises: list[str] = Field(default_factory=list)
+    secondary_regions: list[str] = Field(default_factory=list)
 
 
 class EnterpriseCreateRequest(BaseModel):
-    """POST /api/enterprises 新建企业轻量档案请求体（严禁额外/敏感字段）。"""
+    """POST /api/enterprises 新建企业/科研团队轻量档案请求体（严禁额外/敏感字段）。"""
     model_config = ConfigDict(extra='forbid')
 
     name: str = Field(min_length=1, max_length=256)
+    subject_type: SubjectType = 'enterprise'
     region_code: Optional[str] = Field(default=None, max_length=16)
     industry_code: Optional[str] = Field(default=None, max_length=16)
     scale: Optional[str] = Field(default=None, max_length=64)
     policy_types: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
     qualifications: list[str] = Field(default_factory=list)
+    research_meta: Optional[ResearchMetaSchema] = None
     attributes: dict[str, AttributeState] = Field(default_factory=dict)
 
 
@@ -123,12 +141,14 @@ class EnterpriseUpdateRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     name: Optional[str] = Field(default=None, min_length=1, max_length=256)
+    subject_type: Optional[SubjectType] = None
     region_code: Optional[str] = Field(default=None, max_length=16)
     industry_code: Optional[str] = Field(default=None, max_length=16)
     scale: Optional[str] = Field(default=None, max_length=64)
     policy_types: Optional[list[str]] = Field(default=None)
     keywords: Optional[list[str]] = Field(default=None)
     qualifications: Optional[list[str]] = Field(default=None)
+    research_meta: Optional[ResearchMetaSchema] = None
     attributes: Optional[dict[str, AttributeState]] = None
 
 
@@ -144,19 +164,22 @@ class ProfileConfirmRequest(BaseModel):
     """POST /api/enterprises/{id}/profile/confirm 人工确认画像请求体。"""
     model_config = ConfigDict(extra='forbid')
 
+    subject_type: Optional[SubjectType] = None
     region_code: str = Field(min_length=1, max_length=16)
-    industry_code: str = Field(min_length=1, max_length=16)
+    industry_code: Optional[str] = Field(default=None, max_length=16)
     scale: Optional[str] = Field(default=None, max_length=64)
     policy_types: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
     qualifications: list[str] = Field(default_factory=list)
+    research_meta: Optional[ResearchMetaSchema] = None
     attributes: dict[str, AttributeState] = Field(default_factory=dict)
 
 
 class EnterpriseOut(BaseModel):
-    """企业档案 + 1:1 画像输出（不返回敏感或内部租户以外字段）。"""
+    """企业/科研团队档案 + 1:1 画像输出（不返回敏感或内部租户以外字段）。"""
     id: int
     name: str
+    subject_type: str = 'enterprise'
     region_code: Optional[str] = None
     region_name: Optional[str] = None
     industry_code: Optional[str] = None
@@ -165,6 +188,7 @@ class EnterpriseOut(BaseModel):
     policy_types: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
     qualifications: list[str] = Field(default_factory=list)
+    research_meta: Optional[dict[str, Any]] = None
     attributes: dict[str, str] = Field(default_factory=dict)
     attribute_status: dict[str, str] = Field(default_factory=dict)
     provenance: dict[str, Any] = Field(default_factory=dict)
@@ -243,6 +267,8 @@ class MatchItemOut(BaseModel):
     content_status: str = 'link_only'
     body_status_label: Optional[str] = None
     auto_interpretation_enabled: bool = False
+    eligible_subjects: Optional[list[str]] = None
+    application_mode_hint: Optional[str] = None
     application_windows: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_serializer('score')
@@ -256,12 +282,14 @@ class MatchCountsOut(BaseModel):
     low: int = 0
     closed: int = 0
     closed_excluded: int = 0
+    subject_excluded: int = 0
     total: int = 0
 
 
 class MatchProfileSummaryOut(BaseModel):
     enterprise_id: int
     name: str
+    subject_type: str = 'enterprise'
     region_code: Optional[str] = None
     region_name: Optional[str] = None
     industry_code: Optional[str] = None
@@ -270,6 +298,7 @@ class MatchProfileSummaryOut(BaseModel):
     policy_types: list[str] = Field(default_factory=list)
     keywords: list[str] = Field(default_factory=list)
     qualifications: list[str] = Field(default_factory=list)
+    research_meta: Optional[dict[str, Any]] = None
     profile_status: str = 'draft'
     is_active: bool = False
 

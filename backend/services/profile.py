@@ -63,16 +63,35 @@ def confirm_profile(
     if ent.archived_at is not None:
         raise ent_svc.EnterpriseServiceError(409, 'enterprise_archived', '已归档企业不可确认画像')
 
+    subject_type = (
+        ent_svc._validate_subject_type(
+            clean_payload.get('subject_type'),
+            default=(ent.subject_type or 'enterprise'),
+        )
+        if 'subject_type' in clean_payload
+        else (ent.subject_type or 'enterprise')
+    )
+    raw_ind = clean_payload.get('industry_code')
+    if subject_type == 'research_team' and (raw_ind is None or not str(raw_ind).strip()):
+        ind_map = dict_svc.get_industry_map(session, selectable_only=True)
+        raw_ind = 'M73' if 'M73' in ind_map else ('I65' if 'I65' in ind_map else next(iter(ind_map.keys()), None))
+
     region_code, industry_code = ent_svc._validate_region_and_industry(
         session,
         clean_payload.get('region_code'),
-        clean_payload.get('industry_code'),
+        raw_ind,
         required=True,
     )
     scale = ent_svc._validate_scale(clean_payload.get('scale'))
     policy_types = ent_svc._ensure_str_list(clean_payload.get('policy_types'), '政策类型')
     keywords = ent_svc._ensure_str_list(clean_payload.get('keywords'), '关键词')
     qualifications = ent_svc._ensure_str_list(clean_payload.get('qualifications'), '已有资质')
+    research_meta_provided = 'research_meta' in clean_payload
+    research_meta = (
+        ent_svc._validate_research_meta(session, clean_payload.get('research_meta'))
+        if research_meta_provided
+        else None
+    )
     attr_hints = ent_svc._validate_attr_hints(clean_payload.get('attributes'))
 
     attr_status = dict_svc.build_attribute_status(
@@ -86,6 +105,7 @@ def confirm_profile(
     )
 
     now = datetime.now()
+    ent.subject_type = subject_type
     ent.region_code = region_code
     ent.industry_code = industry_code
     ent.profile_status = 'confirmed'
@@ -106,6 +126,7 @@ def confirm_profile(
             policy_types=policy_types,
             qualifications=qualifications,
             keywords=keywords,
+            research_meta=research_meta,
             attributes=attr_status,
             provenance={'source': 'user_confirmed', 'confirmed_by': str((actor or {}).get('sub') or '')},
             confirmed_at=now,
@@ -124,6 +145,8 @@ def confirm_profile(
         prof.policy_types = policy_types
         prof.qualifications = qualifications
         prof.keywords = keywords
+        if research_meta_provided:
+            prof.research_meta = research_meta
         prof.attributes = attr_status
         prof.provenance = existing_prov
         prof.confirmed_at = now

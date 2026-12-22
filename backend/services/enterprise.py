@@ -49,6 +49,8 @@ _SENSITIVE_KEY_EXACT = frozenset({
     'ip_certificate_original', 'patent_original', 'application_original',
     'application_materials', 'declaration_original', 'attachment',
     'attachments', 'file', 'files', 'upload', 'uploads', 'ocr', 'ocr_text',
+    'phone', 'mobile', 'telephone', 'email', 'mail',
+    'birthday', 'birth_date', 'date_of_birth', 'home_address', 'address',
 })
 
 _SENSITIVE_KEY_SUBSTRINGS = (
@@ -57,25 +59,49 @@ _SENSITIVE_KEY_SUBSTRINGS = (
     'bank_card', 'password', 'certificate_original', 'application_original',
     'employee_detail', 'employee_list', 'employee_roster', 'staff_detail',
     'staff_list', 'rd_ledger',
+    'phone', 'mobile', 'telephone', 'email', 'birthday', 'birth_date',
+    'date_of_birth', 'home_address',
     '财务', '财报', '研发辅助账', '营收', '营业收入', '利润', '纳税', '税额',
     '工资', '薪酬', '薪资', '员工明细', '人员明细', '人员花名册', '花名册',
     '社保', '五险一金', '公积金', '审计报告', '审计', '身份证', '银行卡',
     '银行账号', '开户行', '账号密码', '密码', '证书原件', '知产原件',
     '专利原件', '申报材料', '申报原件', '附件', '上传文件',
+    '手机号', '联系电话', '电子邮箱', '邮箱', '出生日期', '个人住址', '家庭住址',
 )
 
+ALLOWED_SUBJECT_TYPES = frozenset({'enterprise', 'research_team'})
+DEMO_RESEARCH_TEAM_NAME = '北京交通大学工业互联网安全研究中心'
+_RESEARCH_META_STR_LIMITS: dict[str, int] = {
+    'institution': 256,
+    'leader_name': 64,
+    'leader_title': 128,
+}
+_RESEARCH_META_LIST_KEYS: tuple[str, ...] = (
+    'research_fields',
+    'academic_roles',
+    'prior_projects',
+    'awards',
+    'collab_enterprises',
+    'secondary_regions',
+)
+_ALLOWED_RESEARCH_META_KEYS = frozenset({
+    *_RESEARCH_META_STR_LIMITS.keys(),
+    *_RESEARCH_META_LIST_KEYS,
+})
+_REGION_CODE_6_RE = re.compile(r'^\d{6}$')
+
 _ALLOWED_ENTERPRISE_CREATE_KEYS = frozenset({
-    'name', 'region_code', 'industry_code', 'scale',
-    'policy_types', 'keywords', 'qualifications', 'attributes',
+    'name', 'subject_type', 'region_code', 'industry_code', 'scale',
+    'policy_types', 'keywords', 'qualifications', 'research_meta', 'attributes',
 })
 _ALLOWED_ENTERPRISE_UPDATE_KEYS = frozenset({
-    'name', 'region_code', 'industry_code', 'scale',
-    'policy_types', 'keywords', 'qualifications', 'attributes',
+    'name', 'subject_type', 'region_code', 'industry_code', 'scale',
+    'policy_types', 'keywords', 'qualifications', 'research_meta', 'attributes',
 })
 _ALLOWED_SMART_INTAKE_KEYS = frozenset({'name', 'intro'})
 _ALLOWED_PROFILE_CONFIRM_KEYS = frozenset({
-    'region_code', 'industry_code', 'scale',
-    'policy_types', 'keywords', 'qualifications', 'attributes',
+    'subject_type', 'region_code', 'industry_code', 'scale',
+    'policy_types', 'keywords', 'qualifications', 'research_meta', 'attributes',
 })
 _ALLOWED_ATTRIBUTE_STATES = frozenset({
     dict_svc.ATTR_KNOWN,
@@ -234,6 +260,78 @@ def _validate_clean_name(raw: Any) -> str:
     return cleaned
 
 
+def _validate_subject_type(raw: Any, *, default: str = 'enterprise') -> str:
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise EnterpriseServiceError(422, 'invalid_subject_type', '主体类型仅支持 enterprise 或 research_team')
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return default
+    if cleaned not in ALLOWED_SUBJECT_TYPES:
+        raise EnterpriseServiceError(422, 'invalid_subject_type', '主体类型仅支持 enterprise 或 research_team')
+    return cleaned
+
+
+def _validate_research_meta(session: Session, raw: Any) -> Optional[dict[str, Any]]:
+    """严格 9 键公开学术/团队元数据白名单校验（拦截个人隐私与未知键）。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise EnterpriseServiceError(422, 'invalid_research_meta', 'research_meta 必须是 JSON 对象')
+
+    err_code, err_msg = _find_forbidden_keys(raw)
+    if err_code and err_msg:
+        raise EnterpriseServiceError(422, err_code, err_msg)
+
+    unknown = sorted(str(k) for k in raw.keys() if str(k) not in _ALLOWED_RESEARCH_META_KEYS)
+    if unknown:
+        raise EnterpriseServiceError(
+            422,
+            'field_not_allowed',
+            f'research_meta 包含不支持的字段：{", ".join(unknown)}',
+        )
+
+    out: dict[str, Any] = {}
+    for sk, limit in _RESEARCH_META_STR_LIMITS.items():
+        val = raw.get(sk)
+        if val is None:
+            out[sk] = None
+        elif isinstance(val, str):
+            trimmed = val.strip()
+            if len(trimmed) > limit:
+                raise EnterpriseServiceError(422, 'invalid_field', f'{sk} 长度不能超过 {limit} 字符')
+            out[sk] = trimmed or None
+        else:
+            raise EnterpriseServiceError(422, 'invalid_field', f'{sk} 必须是字符串')
+
+    region_map = dict_svc.get_region_map(session)
+    for lk in _RESEARCH_META_LIST_KEYS:
+        val = raw.get(lk)
+        if val is None:
+            out[lk] = []
+            continue
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            raise EnterpriseServiceError(422, 'invalid_field', f'{lk} 必须是字符串列表')
+        seen: set[str] = set()
+        cleaned_items: list[str] = []
+        for item in val:
+            t = item.strip()
+            if not t:
+                continue
+            if lk == 'secondary_regions':
+                if t not in region_map and not _REGION_CODE_6_RE.match(t):
+                    raise EnterpriseServiceError(422, 'invalid_region_code', f'协同地区编码不合法：{t}')
+            elif len(t) > 128:
+                raise EnterpriseServiceError(422, 'invalid_field', f'{lk} 单项长度不能超过 128 字符')
+            if t not in seen:
+                seen.add(t)
+                cleaned_items.append(t)
+        out[lk] = cleaned_items
+
+    return out
+
+
 def _validate_region_and_industry(
     session: Session,
     region_code: Optional[str],
@@ -310,10 +408,12 @@ def serialize_enterprise(
         existing=stored_attrs,
     )
     provenance = dict(profile.provenance) if (profile and isinstance(profile.provenance, dict)) else {}
+    research_meta = dict(profile.research_meta) if (profile and isinstance(profile.research_meta, dict)) else None
 
     return {
         'id': ent.id,
         'name': ent.name,
+        'subject_type': (ent.subject_type or 'enterprise'),
         'region_code': region_code,
         'region_name': region_map.get(region_code) if region_code else None,
         'industry_code': industry_code,
@@ -322,6 +422,7 @@ def serialize_enterprise(
         'policy_types': policy_types,
         'keywords': keywords,
         'qualifications': qualifications,
+        'research_meta': research_meta,
         'attributes': attr_status,
         'attribute_status': attr_status,
         'provenance': provenance,
@@ -412,6 +513,7 @@ def create_enterprise(
     tid = _require_tenant_id(tenant_id)
     clean_payload = validate_raw_payload(payload, allowed_keys=_ALLOWED_ENTERPRISE_CREATE_KEYS)
     name = _validate_clean_name(clean_payload.get('name'))
+    subject_type = _validate_subject_type(clean_payload.get('subject_type'))
     region_code, industry_code = _validate_region_and_industry(
         session, clean_payload.get('region_code'), clean_payload.get('industry_code'), required=False,
     )
@@ -419,6 +521,7 @@ def create_enterprise(
     policy_types = _ensure_str_list(clean_payload.get('policy_types'), '政策类型')
     keywords = _ensure_str_list(clean_payload.get('keywords'), '关键词')
     qualifications = _ensure_str_list(clean_payload.get('qualifications'), '已有资质')
+    research_meta = _validate_research_meta(session, clean_payload.get('research_meta'))
     attr_hints = _validate_attr_hints(clean_payload.get('attributes'))
 
     _lock_tenant(session, tid)
@@ -444,6 +547,7 @@ def create_enterprise(
     ent = Enterprise(
         tenant_id=tid,
         name=name,
+        subject_type=subject_type,
         region_code=region_code,
         industry_code=industry_code,
         profile_status='draft',
@@ -469,6 +573,7 @@ def create_enterprise(
         policy_types=policy_types,
         qualifications=qualifications,
         keywords=keywords,
+        research_meta=research_meta,
         attributes=attr_status,
         provenance={'source': 'manual'},
         confirmed_at=None,
@@ -584,11 +689,25 @@ def update_enterprise(
             changed_fields.append('keywords')
             profile_changed = True
 
+    if 'subject_type' in clean_payload:
+        new_st = _validate_subject_type(clean_payload.get('subject_type'), default=(ent.subject_type or 'enterprise'))
+        if new_st != (ent.subject_type or 'enterprise'):
+            ent.subject_type = new_st
+            changed_fields.append('subject_type')
+            profile_changed = True
+
     if 'qualifications' in clean_payload:
         new_qual = _ensure_str_list(clean_payload['qualifications'], '已有资质')
         if new_qual != (prof.qualifications or []):
             prof.qualifications = new_qual
             changed_fields.append('qualifications')
+            profile_changed = True
+
+    if 'research_meta' in clean_payload:
+        new_rm = _validate_research_meta(session, clean_payload.get('research_meta'))
+        if new_rm != prof.research_meta:
+            prof.research_meta = new_rm
+            changed_fields.append('research_meta')
             profile_changed = True
 
     attr_hints = _validate_attr_hints(clean_payload.get('attributes')) if 'attributes' in clean_payload else (
@@ -1330,5 +1449,152 @@ def ensure_demo_enterprise(session: Session, tenant_id: Optional[int] = None) ->
         'created': created,
         'enterprise_id': ent.id,
         'name': ent.name,
+        'is_active': bool(ent.is_active),
+    }
+
+
+def ensure_demo_research_team(session: Session, tenant_id: Optional[int] = None) -> dict[str, Any]:
+    """独立幂等预置「北京交通大学工业互联网安全研究中心」科研团队画像（受 SEED_DEMO_DATA=0 约束，绝不抢占激活态）。"""
+    if not is_seed_demo_enabled():
+        return {'skipped': True, 'reason': 'SEED_DEMO_DATA disabled'}
+
+    if tenant_id is None:
+        tenant = session.query(Tenant).filter(Tenant.code == 'policyguard').first()
+        if tenant is None:
+            raise RuntimeError('未找到 code=policyguard 租户，请先运行 init_db() 初始化基础租户')
+        tid = int(tenant.id)
+    else:
+        tid = int(tenant_id)
+        _lock_tenant(session, tid)
+
+    _lock_tenant(session, tid)
+
+    industry_map = dict_svc.get_industry_map(session, selectable_only=True)
+    eff_industry = 'M73' if 'M73' in industry_map else 'I65'
+    default_policy_types = ['研发创新', '科研项目', '财政补贴', '资质认定']
+    default_keywords = ['工业互联网安全', '工控安全', '工业软件', '商用密码', '人工智能安全']
+    default_research_meta: dict[str, Any] = {
+        'institution': '北京交通大学工业互联网安全研究中心',
+        'leader_name': '陶耀东',
+        'leader_title': '教授 / 研究员',
+        'research_fields': ['工业互联网安全', '工控安全', '工业软件', '商用密码', '人工智能安全'],
+        'academic_roles': ['中国通信学会工业互联网安全专委会委员', '工业信息安全产业发展联盟专家'],
+        'prior_projects': ['工信部工业互联网创新发展工程项目', '国家级重点研发计划工业控制系统安全专项'],
+        'awards': ['省部级科学技术进步奖'],
+        'collab_enterprises': ['北京双湃智安科技有限公司'],
+        'secondary_regions': ['210000', '210100'],
+    }
+
+    now = datetime.now()
+    ent = (
+        session.query(Enterprise)
+        .filter(Enterprise.tenant_id == tid, Enterprise.name == DEMO_RESEARCH_TEAM_NAME)
+        .first()
+    )
+    created = False
+    if ent is None:
+        ent = Enterprise(
+            tenant_id=tid,
+            name=DEMO_RESEARCH_TEAM_NAME,
+            subject_type='research_team',
+            region_code='110000',
+            industry_code=eff_industry,
+            profile_status='confirmed',
+            is_active=False,
+            archived_at=None,
+            created_by='seed',
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(ent)
+        session.flush()
+        created = True
+    else:
+        ent.subject_type = 'research_team'
+        ent.region_code = '110000'
+        ent.industry_code = eff_industry
+        ent.profile_status = 'confirmed'
+        ent.updated_at = now
+
+    prof = (
+        session.query(EnterpriseProfile)
+        .filter(EnterpriseProfile.tenant_id == tid, EnterpriseProfile.enterprise_id == ent.id)
+        .first()
+    )
+    if prof is None:
+        attr_status = dict_svc.build_attribute_status(
+            region_code='110000',
+            industry_code=eff_industry,
+            scale=None,
+            policy_types=default_policy_types,
+            qualifications=[],
+            keywords=default_keywords,
+        )
+        prof = EnterpriseProfile(
+            tenant_id=tid,
+            enterprise_id=ent.id,
+            region_code='110000',
+            industry_code=eff_industry,
+            scale=None,
+            policy_types=list(default_policy_types),
+            qualifications=[],
+            keywords=list(default_keywords),
+            research_meta=dict(default_research_meta),
+            attributes=attr_status,
+            provenance={'source': 'seed', 'source_note': 'C9.17 demo research team seed'},
+            confirmed_at=now,
+            updated_at=now,
+        )
+        session.add(prof)
+    else:
+        prof.region_code = '110000'
+        prof.industry_code = eff_industry
+        if not prof.policy_types:
+            prof.policy_types = list(default_policy_types)
+        if not prof.keywords:
+            prof.keywords = list(default_keywords)
+        if not prof.research_meta:
+            prof.research_meta = dict(default_research_meta)
+        prof.attributes = dict_svc.build_attribute_status(
+            region_code=prof.region_code,
+            industry_code=prof.industry_code,
+            scale=prof.scale,
+            policy_types=list(prof.policy_types or []),
+            qualifications=list(prof.qualifications or []),
+            keywords=list(prof.keywords or []),
+        )
+        if prof.confirmed_at is None:
+            prof.confirmed_at = now
+        prof.updated_at = now
+
+    # 绝不抢占已有激活企业/科研团队
+    has_any_active = (
+        session.query(Enterprise.id)
+        .filter(
+            Enterprise.tenant_id == tid,
+            Enterprise.is_active.is_(True),
+            Enterprise.archived_at.is_(None),
+        )
+        .first()
+        is not None
+    )
+    if not has_any_active and ent.archived_at is None:
+        ent.is_active = True
+
+    _write_audit(
+        session,
+        tenant_id=tid,
+        actor={'sub': 'seed', 'role': 'system'},
+        action='seed_demo_research_team',
+        target=f'enterprise:{ent.id}',
+        detail={'name': ent.name, 'subject_type': 'research_team', 'created': created, 'is_active': bool(ent.is_active)},
+    )
+    session.flush()
+    return {
+        'skipped': False,
+        'created': created,
+        'enterprise_id': ent.id,
+        'name': ent.name,
+        'subject_type': 'research_team',
         'is_active': bool(ent.is_active),
     }

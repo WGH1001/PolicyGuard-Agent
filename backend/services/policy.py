@@ -35,6 +35,7 @@ from backend.services.calendar import parse_iso_date
 from backend.services.dictionary import ALLOWED_POLICY_TYPES
 from backend.services.enterprise import EnterpriseServiceError
 from backend.services.policy_guard import LINK_ONLY_LABEL
+from core.matching import infer_eligible_subjects
 from core.policy_fetcher import _validate_file_magic
 from core.source_guard import SourceGuardError, split_text_into_clauses, validate_source_url
 from core.text_normalize import extract_text_bj27, sha256_bytes, sha256_text
@@ -497,10 +498,11 @@ def import_manual_policy(
     target_path.write_bytes(raw_bytes)
 
     try:
+        eff_issuer = issuer.strip() if issuer and issuer.strip() else src.publisher
         pol = Policy(
             policy_id=pid,
             title=clean_title,
-            issuer=(issuer.strip() if issuer and issuer.strip() else src.publisher),
+            issuer=eff_issuer,
             document_no=(document_no.strip() if document_no and document_no.strip() else None),
             policy_type=clean_pt,
             source_id=src.source_id,
@@ -522,6 +524,7 @@ def import_manual_policy(
             content_status='full_text',
             body_status_label=None,
             auto_interpretation_enabled=True,
+            eligible_subjects=infer_eligible_subjects(clean_title, eff_issuer, extracted, clean_pt),
             last_verified_at=now,
             created_at=now,
             updated_at=now,

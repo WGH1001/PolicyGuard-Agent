@@ -24,6 +24,66 @@ ZERO = Decimal('0')
 ONE = Decimal('1')
 LINK_ONLY_LABEL = '正文待补充（仅外链）'
 
+_RESEARCH_TEAM_KWS: tuple[str, ...] = (
+    '高校', '高等学校', '科研院所', '研究院所', '自然科学基金', '重点研发计划',
+    '国家重点实验室', '重点实验室', '实验室', '科研项目', '博士后', '基础研究',
+    '教育厅', '教委', '教育部', '基金委', '科研团队', '科研机构',
+)
+_CONSORTIUM_KWS: tuple[str, ...] = (
+    '产学研', '创新联合体', '联合申报', '校企合作', '协同创新',
+)
+_ENTERPRISE_KWS: tuple[str, ...] = (
+    '高新技术企业', '专精特新', '中小企业', '小微企业', '科技型中小企业',
+    '企业研发', '企业税收', '企业认定',
+)
+_STRICT_ENTERPRISE_ONLY_KWS: tuple[str, ...] = (
+    '高新技术企业', '专精特新中小企业', '专精特新“小巨人”', '专精特新小巨人',
+    '科技型中小企业', '小微企业税收', '小型微利企业',
+)
+
+
+def infer_eligible_subjects(
+    title: Optional[str],
+    issuer: Optional[str] = None,
+    raw_text: Optional[str] = None,
+    policy_type: Optional[str] = None,
+) -> list[str]:
+    """纯确定性推断政策适用主体列表（enterprise / research_team / consortium）。"""
+    _ = policy_type
+    head = f'{title or ""}\n{issuer or ""}'
+    body = f'{head}\n{raw_text or ""}'
+
+    has_rt = any(kw in body for kw in _RESEARCH_TEAM_KWS)
+    has_con = any(kw in body for kw in _CONSORTIUM_KWS)
+    has_ent = any(kw in body for kw in _ENTERPRISE_KWS)
+    has_strict_ent = any(kw in body for kw in _STRICT_ENTERPRISE_ONLY_KWS)
+
+    if has_strict_ent and not has_rt and not has_con:
+        return ['enterprise']
+
+    out: list[str] = []
+    if has_ent:
+        out.append('enterprise')
+    if has_rt:
+        out.append('research_team')
+    if has_con:
+        out.append('consortium')
+
+    if not out:
+        return ['enterprise', 'research_team']
+    return out
+
+
+def is_subject_excluded(profile: Any, policy: Any) -> bool:
+    """判定政策是否因适用主体不符被剔除（仅对 research_team 生效，enterprise 永不剔除）。"""
+    subject_type = str(_get_attr(profile, 'subject_type') or 'enterprise').strip().lower()
+    if subject_type != 'research_team':
+        return False
+    elig = _normalize_codes(_get_attr(policy, 'eligible_subjects'))
+    if not elig:
+        return False
+    return ('research_team' not in elig) and ('consortium' not in elig)
+
 
 @dataclass(frozen=True)
 class MatchingWeights:
@@ -184,23 +244,70 @@ def score_pair(
     w = weights or load_matching_weights()
     ref_date = as_of or date.today()
 
+    subject_type = str(_get_attr(profile, 'subject_type') or 'enterprise').strip().lower() or 'enterprise'
+    is_research_team = (subject_type == 'research_team')
+    raw_elig = _get_attr(policy, 'eligible_subjects')
+    elig_list = _normalize_codes(raw_elig) if isinstance(raw_elig, (list, tuple, set)) else []
+
+    # 0. 双主体适用主体过滤（仅科研团队过滤纯企业政策；企业主体 100% 保持原逻辑）
+    if is_research_team and elig_list and ('research_team' not in elig_list) and ('consortium' not in elig_list):
+        return None
+
+    rmeta = _get_attr(profile, 'research_meta')
+    rmeta_dict = rmeta if isinstance(rmeta, Mapping) else {}
+    region_name_map = _get_attr(profile, 'region_name_map')
+    reg_name_lookup = region_name_map if isinstance(region_name_map, Mapping) else {}
+
     profile_region = str(_get_attr(profile, 'region_code') or '').strip()
     policy_region = str(_get_attr(policy, 'region_code') or '').strip()
     explicit_prefix = _get_attr(policy, 'region_prefix')
     pol_prefix = str(explicit_prefix).strip() if explicit_prefix else region_prefix(policy_region)
 
-    # 1. 地区硬过滤：全国通配；非全国要求画像编码以政策前缀开头
+    # 1. 地区硬过滤：全国通配；企业仅主地区；科研团队支持主地区 + secondary_regions 协同地区
     is_national = (policy_region == '000000' or pol_prefix == '00')
+    matched_secondary_code: Optional[str] = None
     if not is_national:
-        if not profile_region or not profile_region.startswith(pol_prefix):
+        if profile_region and profile_region.startswith(pol_prefix):
+            pass
+        elif is_research_team:
+            sec_regions = _normalize_codes(rmeta_dict.get('secondary_regions'))
+            for sec_rc in sec_regions:
+                if sec_rc.startswith(pol_prefix):
+                    matched_secondary_code = sec_rc
+                    break
+            if matched_secondary_code is None:
+                return None
+        else:
             return None
 
-    # 2. 行业硬过滤：政策有标签且无交集 -> 剔除；无标签 -> 放行并降档
+    # 预先准备正文与关键词（科研团队融合 research_fields + keywords，用于跨行业防误杀与维度 D 加权）
+    title_text = str(_get_attr(policy, 'title') or '')
+    body_text = str(_get_attr(policy, 'raw_text') or '')
+    haystack = f'{title_text}\n{body_text}'
+    if is_research_team:
+        r_fields = _normalize_codes(rmeta_dict.get('research_fields'))
+        raw_kws = _normalize_codes(_get_attr(profile, 'keywords'))
+        profile_keywords = _normalize_codes([*r_fields, *raw_kws])
+    else:
+        profile_keywords = _normalize_codes(_get_attr(profile, 'keywords'))
+
+    hit_keywords: list[str] = []
+    for kw in profile_keywords:
+        if kw in haystack:
+            hit_keywords.append(kw)
+            if len(hit_keywords) >= w.keyword_max_hits:
+                break
+
+    # 2. 行业硬过滤：政策有标签且无交集 -> 企业直接剔除；科研团队若方向命中则降档跨行业参考放行
     profile_industries = _extract_profile_industries(profile)
     policy_industries = set(_normalize_codes(industries))
     common_industries = sorted(profile_industries & policy_industries)
+    cross_industry_ref = False
     if policy_industries and not common_industries:
-        return None
+        if is_research_team and hit_keywords:
+            cross_industry_ref = True
+        else:
+            return None
 
     # 3. 窗口判定：关闭项按 include_closed 决定剔除或封顶 low
     closed_reason = window_reason(policy, ref_date)
@@ -214,15 +321,30 @@ def score_pair(
 
     # 维度 A：地区
     reg_score, reg_desc = _region_score(policy_region, w)
-    region_name = _get_attr(policy, 'region_name') or ('全国' if is_national else policy_region)
+    region_name = _get_attr(policy, 'region_name') or ('全国' if is_national else reg_name_lookup.get(policy_region) or policy_region)
     matched_fields.append(f'地区:{region_name}')
-    match_reasons.append(f'地区覆盖：{reg_desc}（{region_name}）')
+    if is_research_team and not is_national:
+        if matched_secondary_code is not None:
+            sec_label = reg_name_lookup.get(matched_secondary_code) or region_name
+            match_reasons.append(f'协同地区匹配：{sec_label} · {reg_desc}（{region_name}）')
+        else:
+            match_reasons.append(f'主地区匹配：{reg_desc}（{region_name}）')
+    else:
+        match_reasons.append(f'地区覆盖：{reg_desc}（{region_name}）')
 
     # 维度 B：行业
-    if policy_industries:
+    if policy_industries and common_industries:
         ind_score = w.industry_matched
         matched_fields.append(f"行业:{','.join(common_industries)}")
-        match_reasons.append('行业命中：政策面向行业与企业所属行业一致')
+        if is_research_team:
+            match_reasons.append('行业命中：政策面向领域与科研团队所属行业一致')
+        else:
+            match_reasons.append('行业命中：政策面向行业与企业所属行业一致')
+    elif cross_industry_ref:
+        ind_score = w.industry_missing
+        decay *= w.decay_missing_industry
+        matched_fields.append('行业:科研方向跨行业参考')
+        match_reasons.append('行业放行：科研方向命中，跨行业参考（已按规则降档 ×0.80）')
     else:
         ind_score = w.industry_missing
         decay *= w.decay_missing_industry
@@ -232,6 +354,7 @@ def score_pair(
     # 维度 C：政策类型
     profile_policy_types = set(_normalize_codes(_get_attr(profile, 'policy_types')))
     policy_type = str(_get_attr(policy, 'policy_type') or '').strip()
+    subject_label = '科研团队' if is_research_team else '企业'
     if not policy_type:
         pt_score = w.policy_type_missing
         decay *= w.decay_missing_policy_type
@@ -240,29 +363,22 @@ def score_pair(
     elif policy_type in profile_policy_types:
         pt_score = w.policy_type_matched
         matched_fields.append(f'类型:{policy_type}')
-        match_reasons.append(f'类型命中：符合企业关注类型「{policy_type}」')
+        match_reasons.append(f'类型命中：符合{subject_label}关注类型「{policy_type}」')
     else:
         pt_score = w.policy_type_unmatched
         if profile_policy_types:
             match_reasons.append(f'类型参考：政策类型为「{policy_type}」，未在当前关注类型内')
         else:
-            match_reasons.append(f'类型参考：企业尚未设置关注类型偏好（政策为「{policy_type}」）')
+            match_reasons.append(f'类型参考：{subject_label}尚未设置关注类型偏好（政策为「{policy_type}」）')
 
-    # 维度 D：关键词（安全处理 link_only 的 raw_text=None）
-    title_text = str(_get_attr(policy, 'title') or '')
-    body_text = str(_get_attr(policy, 'raw_text') or '')
-    haystack = f'{title_text}\n{body_text}'
-    profile_keywords = _normalize_codes(_get_attr(profile, 'keywords'))
-    hit_keywords: list[str] = []
-    for kw in profile_keywords:
-        if kw in haystack:
-            hit_keywords.append(kw)
-            if len(hit_keywords) >= w.keyword_max_hits:
-                break
+    # 维度 D：关键词 / 科研方向（安全处理 link_only 的 raw_text=None）
     kw_score = w.keyword_per_hit * Decimal(len(hit_keywords))
     if hit_keywords:
         matched_fields.append(f"关键词:{','.join(hit_keywords)}")
-        match_reasons.append(f"关键词命中：{'、'.join(hit_keywords)}（计 {len(hit_keywords)}/{w.keyword_max_hits} 个）")
+        if is_research_team:
+            match_reasons.append(f"科研方向/关键词命中：{'、'.join(hit_keywords)}（计 {len(hit_keywords)}/{w.keyword_max_hits} 个）")
+        else:
+            match_reasons.append(f"关键词命中：{'、'.join(hit_keywords)}（计 {len(hit_keywords)}/{w.keyword_max_hits} 个）")
 
     # 维度 E：时效
     deadline: Optional[date] = _get_attr(policy, 'deadline')
@@ -282,6 +398,18 @@ def score_pair(
         tm_score = w.timeliness_open_ended
         matched_fields.append('窗口:长期/无固定截止日')
         match_reasons.append('申报窗口：当前现行有效，无固定截止日')
+
+    # 科研团队申报方式标注（独立牵头 vs 产学研联合）
+    application_mode_hint: Optional[str] = None
+    if is_research_team:
+        if (not elig_list) or ('research_team' in elig_list):
+            application_mode_hint = '高校/科研团队可独立牵头'
+            match_reasons.append(f'申报方式：{application_mode_hint}')
+        elif 'consortium' in elig_list:
+            collabs = _normalize_codes(rmeta_dict.get('collab_enterprises'))
+            collab_name = collabs[0] if collabs else '合作企业'
+            application_mode_hint = f'适合与合作企业（如{collab_name}）产学研联合申报'
+            match_reasons.append(f'申报方式：{application_mode_hint}')
 
     raw_total = reg_score + ind_score + pt_score + kw_score + tm_score
     final_score = _quant(raw_total * decay)
@@ -332,6 +460,8 @@ def score_pair(
         'content_status': content_status,
         'body_status_label': body_status_label,
         'auto_interpretation_enabled': auto_interp,
+        'eligible_subjects': elig_list if elig_list else None,
+        'application_mode_hint': application_mode_hint,
     }
 
 

@@ -214,6 +214,11 @@ def load_discovery_channels(config_path: Optional[Path] = None) -> list[dict[str
             'default_policy_type': str(item.get('default_policy_type') or '产业扶持').strip(),
             'link_pattern': str(item.get('link_pattern') or '').strip() or None,
             'site_search_url': str(item.get('site_search_url') or '').strip() or None,
+            'target_subjects': [
+                str(x).strip()
+                for x in (item.get('target_subjects') or [])
+                if str(x).strip()
+            ],
             'enabled': bool(item.get('enabled', True)),
         })
     return out

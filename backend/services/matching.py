@@ -14,7 +14,7 @@ from backend.models import (ApplicationWindow, AuditLog, Enterprise,
                             PolicyIndustry, PolicyMatch)
 from backend.services import dictionary as dict_svc
 from backend.services.enterprise import EnterpriseServiceError
-from core.matching import load_matching_weights, rank_matches, score_pair
+from core.matching import is_subject_excluded, load_matching_weights, rank_matches, score_pair
 
 DUE_SOON_DAYS = 30
 
@@ -83,16 +83,24 @@ def _load_policy_bundle(session: Session) -> tuple[list[Policy], dict[str, list[
     return policies, ind_map, win_map
 
 
-def _build_profile_adapter(ent: Enterprise, prof: EnterpriseProfile) -> dict[str, Any]:
-    """适配 C2 单值 industry_code 为匹配引擎支持的列表结构。"""
+def _build_profile_adapter(
+    ent: Enterprise,
+    prof: EnterpriseProfile,
+    *,
+    region_map: Optional[dict[str, str]] = None,
+) -> dict[str, Any]:
+    """适配单值 industry_code 及双主体 research_meta 为匹配引擎支持的字典结构。"""
     industry_code = prof.industry_code or ent.industry_code
     return {
         'enterprise_id': ent.id,
+        'subject_type': (ent.subject_type or 'enterprise'),
         'region_code': prof.region_code or ent.region_code,
         'industry_code': industry_code,
         'industry_codes': [industry_code] if industry_code else [],
         'policy_types': list(prof.policy_types or []) if isinstance(prof.policy_types, list) else [],
         'keywords': list(prof.keywords or []) if isinstance(prof.keywords, list) else [],
+        'research_meta': dict(prof.research_meta) if isinstance(prof.research_meta, dict) else None,
+        'region_name_map': region_map or {},
     }
 
 
@@ -118,6 +126,7 @@ def _profile_summary(session: Session, ent: Enterprise, prof: EnterpriseProfile)
     return {
         'enterprise_id': ent.id,
         'name': ent.name,
+        'subject_type': (ent.subject_type or 'enterprise'),
         'region_code': region_code,
         'region_name': region_map.get(region_code) if region_code else None,
         'industry_code': industry_code,
@@ -126,26 +135,29 @@ def _profile_summary(session: Session, ent: Enterprise, prof: EnterpriseProfile)
         'policy_types': list(prof.policy_types or []) if isinstance(prof.policy_types, list) else [],
         'keywords': list(prof.keywords or []) if isinstance(prof.keywords, list) else [],
         'qualifications': list(prof.qualifications or []) if isinstance(prof.qualifications, list) else [],
+        'research_meta': dict(prof.research_meta) if isinstance(prof.research_meta, dict) else None,
         'profile_status': ent.profile_status or 'draft',
         'is_active': bool(ent.is_active),
     }
 
 
-def _compute_all_for_profile(
+def _compute_all_for_profile_with_stats(
     session: Session,
     ent: Enterprise,
     prof: EnterpriseProfile,
     *,
     as_of: date,
     include_closed: bool,
-) -> tuple[list[dict[str, Any]], int, int]:
-    """返回 (排序后的匹配项, 关闭项被过滤数, 参与计算的政策总数)。"""
+) -> tuple[list[dict[str, Any]], int, int, int]:
+    """返回 (排序后的匹配项, 关闭项被过滤数, 主体不符被过滤数, 参与计算的政策总数)。"""
     weights = load_matching_weights()
-    adapter = _build_profile_adapter(ent, prof)
+    region_map = dict_svc.get_region_map(session)
+    adapter = _build_profile_adapter(ent, prof, region_map=region_map)
     policies, ind_map, win_map = _load_policy_bundle(session)
 
     matched: list[dict[str, Any]] = []
     closed_excluded = 0
+    subject_excluded = 0
     for policy in policies:
         industries = ind_map.get(policy.policy_id, [])
         res = score_pair(
@@ -157,8 +169,10 @@ def _compute_all_for_profile(
             weights=weights,
         )
         if res is None:
-            if not include_closed:
-                # 仅在地区/行业均通过时统计被窗口过滤的关闭项
+            if is_subject_excluded(adapter, policy):
+                subject_excluded += 1
+            elif not include_closed:
+                # 仅在主体/地区/行业均通过时统计被窗口过滤的关闭项
                 probe = score_pair(
                     adapter,
                     policy,
@@ -174,7 +188,22 @@ def _compute_all_for_profile(
         matched.append(res)
 
     ranked = rank_matches(matched)
-    return ranked, closed_excluded, len(policies)
+    return ranked, closed_excluded, subject_excluded, len(policies)
+
+
+def _compute_all_for_profile(
+    session: Session,
+    ent: Enterprise,
+    prof: EnterpriseProfile,
+    *,
+    as_of: date,
+    include_closed: bool,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """向后兼容 3 元组包装：返回 (排序后的匹配项, 关闭项被过滤数, 参与计算的政策总数)。"""
+    ranked, closed_excluded, _subject_excluded, total_scanned = _compute_all_for_profile_with_stats(
+        session, ent, prof, as_of=as_of, include_closed=include_closed,
+    )
+    return ranked, closed_excluded, total_scanned
 
 
 def query_matches(
@@ -191,12 +220,13 @@ def query_matches(
     t0 = time.perf_counter()
     ref_date = as_of or date.today()
     ent, prof = _resolve_target_profile(session, tenant_id, profile_id)
-    ranked, closed_excluded, total_scanned = _compute_all_for_profile(
+    ranked, closed_excluded, subject_excluded, total_scanned = _compute_all_for_profile_with_stats(
         session, ent, prof, as_of=ref_date, include_closed=include_closed,
     )
 
     counts = _count_tiers(ranked)
     counts['closed_excluded'] = closed_excluded
+    counts['subject_excluded'] = subject_excluded
 
     filtered = ranked
     if tier in ('strong', 'possible', 'low'):
@@ -254,7 +284,7 @@ def refresh_matches(
     ent, prof = _resolve_target_profile(session, tid, profile_id)
     corpus_count, corpus_latest_at = _policy_corpus_state(session)
     corpus_latest_iso = corpus_latest_at.isoformat() if corpus_latest_at is not None else None
-    ranked, closed_excluded, total_scanned = _compute_all_for_profile(
+    ranked, closed_excluded, subject_excluded, total_scanned = _compute_all_for_profile_with_stats(
         session, ent, prof, as_of=ref_date, include_closed=include_closed,
     )
 
@@ -281,7 +311,9 @@ def refresh_matches(
                 'window_closed': item['window_closed'],
                 'window_reason': item['window_reason'],
                 'content_status': item['content_status'],
+                'application_mode_hint': item.get('application_mode_hint'),
                 'snapshot_closed_excluded': closed_excluded,
+                'snapshot_subject_excluded': subject_excluded,
                 'snapshot_policy_count': corpus_count,
                 'snapshot_policy_latest_at': corpus_latest_iso,
             },
@@ -290,6 +322,7 @@ def refresh_matches(
 
     counts = _count_tiers(ranked)
     counts['closed_excluded'] = closed_excluded
+    counts['subject_excluded'] = subject_excluded
 
     session.add(AuditLog(
         user_name=str((actor or {}).get('sub') or 'system'),
@@ -362,7 +395,10 @@ def get_match_summary(
     t0 = time.perf_counter()
     tid = _require_tenant_id(tenant_id)
     ref_date = as_of or date.today()
-    empty_counts = {'strong': 0, 'possible': 0, 'low': 0, 'closed': 0, 'closed_excluded': 0, 'total': 0}
+    empty_counts = {
+        'strong': 0, 'possible': 0, 'low': 0, 'closed': 0,
+        'closed_excluded': 0, 'subject_excluded': 0, 'total': 0,
+    }
 
     ent = (
         session.query(Enterprise)
@@ -440,6 +476,7 @@ def get_match_summary(
         )
         first_meta = snap_rows[0].matched_conditions if isinstance(snap_rows[0].matched_conditions, dict) else {}
         snap_closed_excluded = int(first_meta.get('snapshot_closed_excluded') or 0)
+        snap_subject_excluded = int(first_meta.get('snapshot_subject_excluded') or 0)
         return {
             'active': True,
             'confirmed': True,
@@ -452,6 +489,7 @@ def get_match_summary(
                 'low': low,
                 'closed': 0,
                 'closed_excluded': snap_closed_excluded,
+                'subject_excluded': snap_subject_excluded,
                 'total': len(snap_rows),
             },
             'due_soon_count': due_soon,
@@ -460,11 +498,12 @@ def get_match_summary(
         }
 
     # 快照缺失或已过期：实时内存快算，确保与 /api/matches 严格一致
-    ranked, closed_excluded, _total_scanned = _compute_all_for_profile(
+    ranked, closed_excluded, subject_excluded, _total_scanned = _compute_all_for_profile_with_stats(
         session, ent, prof, as_of=ref_date, include_closed=False,
     )
     counts = _count_tiers(ranked)
     counts['closed_excluded'] = closed_excluded
+    counts['subject_excluded'] = subject_excluded
     due_soon = sum(
         1 for it in ranked
         if it.get('deadline') is not None and 0 <= (it['deadline'] - ref_date).days <= DUE_SOON_DAYS

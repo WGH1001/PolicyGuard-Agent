@@ -3,9 +3,9 @@
 
 执行顺序：
 1. init_db(engine) 建表 + 演示租户/三角色初始账号；
-2. 串联全部 14 份迁移脚本（C2 → C3 → C5 → C6 → C7 → C8.5a → C8.5b → C9.5 → C9.6a → C9.9 → C9.10 → C9.11 → C9.12 → C9.13）；
+2. 串联全部 15 份迁移脚本（C2 → C3 → C5 → C6 → C7 → C8.5a → C8.5b → C9.5 → C9.6a → C9.9 → C9.10 → C9.11 → C9.12 → C9.13 → C9.17）；
 3. 若数据包目录存在且未传 --skip-import，校验并幂等导入基线与北京增量政策包；
-4. 若 SEED_DEMO_DATA=1，幂等补种演示企业「北京双湃智安」；
+4. 若 SEED_DEMO_DATA=1，幂等补种演示企业「北京双湃智安」与非抢占式科研团队「北京交通大学工业互联网安全研究中心」；
 5. 输出无明文口令/密钥的结构化 JSON 报告。
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ from backend.models import (
     PolicySource,
     Tenant,
 )
-from backend.services.enterprise import ensure_demo_enterprise
+from backend.services.enterprise import ensure_demo_enterprise, ensure_demo_research_team
 from scripts import (
     import_beijing_2027,
     import_pi_export,
@@ -51,6 +51,7 @@ from scripts import (
     migrate_c9_11_qa_attachments,
     migrate_c9_12_qa_sessions,
     migrate_c9_13_react_qa,
+    migrate_c9_17_research_team,
 )
 
 DEFAULT_PI_DIR = ROOT / 'data' / 'migration' / 'pi_export_20261211'
@@ -97,6 +98,7 @@ def run_init_prod(
         'c9_11_qa_attachments': migrate_c9_11_qa_attachments.migrate(engine=eng),
         'c9_12_qa_sessions': migrate_c9_12_qa_sessions.migrate(engine=eng),
         'c9_13_react_qa': migrate_c9_13_react_qa.migrate(engine=eng),
+        'c9_17_research_team': migrate_c9_17_research_team.migrate(engine=eng),
     }
 
     session_factory = get_session_factory(eng)
@@ -128,14 +130,17 @@ def run_init_prod(
 
     seed_enabled = os.environ.get('SEED_DEMO_DATA', '0').strip().lower() in _TRUTHY
     demo_seed: dict[str, Any]
+    demo_research_seed: dict[str, Any]
     with session_factory() as session:
         if seed_enabled:
             tenant = session.query(Tenant).filter_by(code=SEED_TENANT['code']).first()
             tid = int(tenant.id) if tenant is not None else None
             demo_seed = ensure_demo_enterprise(session, tenant_id=tid)
+            demo_research_seed = ensure_demo_research_team(session, tenant_id=tid)
             session.commit()
         else:
             demo_seed = {'skipped': True, 'reason': 'SEED_DEMO_DATA!=1'}
+            demo_research_seed = {'skipped': True, 'reason': 'SEED_DEMO_DATA!=1'}
 
         counts = {
             'policies': int(session.query(func.count(Policy.policy_id)).scalar() or 0),
@@ -152,6 +157,7 @@ def run_init_prod(
         'migrations': migrations,
         'imports': imports,
         'demo_seed': demo_seed,
+        'demo_research_seed': demo_research_seed,
         'counts': counts,
         'reminders': [
             '请首次登录后立即修改三角色初始密码；',

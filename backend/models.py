@@ -301,6 +301,7 @@ class Policy(Base):
     content_status = Column(String(16), nullable=False, default='link_only', index=True)
     body_status_label = Column(String(64), nullable=True)
     auto_interpretation_enabled = Column(Boolean, nullable=False, default=False)
+    eligible_subjects = Column(JSON(none_as_null=True), nullable=True)  # ['enterprise'] | ['research_team'] | ['consortium'] | 多标签 | NULL
     last_verified_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.now)
     updated_at = Column(DateTime, nullable=False, default=datetime.now,
@@ -451,6 +452,7 @@ class Enterprise(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     tenant_id = Column(Integer, ForeignKey('tenants.id'), nullable=False, index=True)
     name = Column(String(256), nullable=False)
+    subject_type = Column(String(32), nullable=False, default='enterprise', index=True)  # enterprise | research_team
     unified_social_credit_code = Column(String(64), nullable=True, index=True)
     region_code = Column(String(16), nullable=True)
     industry_code = Column(String(16), nullable=True)
@@ -493,6 +495,7 @@ class EnterpriseProfile(Base):
     policy_types = Column(JSON, nullable=True)
     qualifications = Column(JSON, nullable=True)
     keywords = Column(JSON, nullable=True)
+    research_meta = Column(JSON(none_as_null=True), nullable=True)  # 高校/科研团队公开学术与团队元数据（9 键白名单）
     attributes = Column(JSON, nullable=True)  # {field: KNOWN|UNKNOWN|NOT_APPLICABLE}
     provenance = Column(JSON, nullable=True)
     confirmed_at = Column(DateTime, nullable=True)

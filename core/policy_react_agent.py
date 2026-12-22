@@ -384,6 +384,11 @@ def tool_get_match_breakdown(
         return True, '画像暂不可用于匹配计算', msg
 
     prof_info = res.get('profile') or {}
+    subject_type = str(
+        prof_info.get('subject_type')
+        or (getattr(ctx.ent, 'subject_type', None) if ctx.ent is not None else None)
+        or 'enterprise'
+    ).strip().lower()
     reg_name = (prof_info.get('region_name') or '').strip() or _resolve_region_name(ctx.session, ctx.prof.region_code)
     ind_name = (prof_info.get('industry_name') or '').strip() or _resolve_industry_name(ctx.session, ctx.prof.industry_code)
     scale_name = (prof_info.get('scale') or ctx.prof.scale or '未标注规模').strip()
@@ -417,15 +422,37 @@ def tool_get_match_breakdown(
     if not selected:
         selected = items[:5]
 
-    header = (
-        f'企业画像摘要：地区={reg_name}，行业={ind_name}，规模={scale_name}，已有资质={quals}。'
-    )
+    if subject_type == 'research_team':
+        rmeta = prof_info.get('research_meta') if isinstance(prof_info.get('research_meta'), dict) else (
+            ctx.prof.research_meta if isinstance(ctx.prof.research_meta, dict) else {}
+        )
+        inst = str(rmeta.get('institution') or (ctx.ent.name if ctx.ent else '') or '未标注依托机构').strip()
+        fields = '、'.join(str(x).strip() for x in (rmeta.get('research_fields') or []) if str(x).strip()) or '未标注'
+        collabs = '、'.join(str(x).strip() for x in (rmeta.get('collab_enterprises') or []) if str(x).strip()) or '暂无登记'
+        sec_labels: list[str] = []
+        for raw_rc in (rmeta.get('secondary_regions') or []):
+            rc = str(raw_rc or '').strip()
+            if not rc:
+                continue
+            r_nm = _resolve_region_name(ctx.session, rc)
+            if r_nm and r_nm != '未标注地区' and r_nm not in sec_labels:
+                sec_labels.append(r_nm)
+        sec_txt = '、'.join(sec_labels) or '无'
+        header = (
+            f'高校/科研团队画像摘要：依托机构={inst}，主地区={reg_name}，协同地区={sec_txt}，'
+            f'所属领域={ind_name}，研究方向={fields}，产学研协同企业={collabs}。'
+        )
+    else:
+        header = (
+            f'企业画像摘要：地区={reg_name}，行业={ind_name}，规模={scale_name}，已有资质={quals}。'
+        )
+
     if not selected:
         obs = _clip_sanitized(
-            header + '\n当前匹配结果中暂无直接入围政策，可能受地区/行业硬过滤或申报窗口关闭影响。',
+            header + '\n当前匹配结果中暂无直接入围政策，可能受适用主体/地区/行业硬过滤或申报窗口关闭影响。',
             TOOL_OBSERVATION_MAX_CHARS,
         )
-        return True, '已核查企业匹配拆解（暂无直接入围项）', obs
+        return True, '已核查政策匹配拆解（暂无直接入围项）', obs
 
     lines = [header, '匹配拆解明细：']
     for idx, it in enumerate(selected[:5], start=1):
@@ -443,7 +470,9 @@ def tool_get_match_breakdown(
                     gap_dims.append(dim_zh)
             except ValueError:
                 pass
-        reasons = '；'.join(str(r) for r in (it.get('match_reasons') or [])[:4])
+        reasons = '；'.join(str(r) for r in (it.get('match_reasons') or [])[:5])
+        mode_hint = str(it.get('application_mode_hint') or '').strip()
+        mode_txt = f'；申报方式：{mode_hint}' if mode_hint and mode_hint not in reasons else ''
         gap_txt = f'；主要待补强维度：{"、".join(gap_dims)}' if gap_dims else ''
         for g in gap_dims:
             if g not in ctx.match_gaps:
@@ -452,11 +481,13 @@ def tool_get_match_breakdown(
             f'{idx}. 《{it.get("title") or "未命名政策"}》［{rel_zh}，综合分 {score_str}］'
             f'（{"，".join(dim_parts)}）'
             + (f'；匹配依据：{reasons}' if reasons else '')
+            + mode_txt
             + gap_txt
         )
 
     obs = _clip_sanitized('\n'.join(lines), TOOL_OBSERVATION_MAX_CHARS)
-    summary = f'已拆解 {len(selected[:5])} 项企业政策匹配得分与差距'
+    summary_subject = '科研团队' if subject_type == 'research_team' else '企业'
+    summary = f'已拆解 {len(selected[:5])} 项{summary_subject}政策匹配得分与差距'
     return True, summary, obs
 
 

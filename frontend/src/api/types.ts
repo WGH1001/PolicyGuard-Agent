@@ -217,9 +217,24 @@ export interface EnterpriseFacets {
   keywords: string[]
 }
 
+export type SubjectType = 'enterprise' | 'research_team'
+
+export interface ResearchMeta {
+  institution?: string | null
+  leader_name?: string | null
+  leader_title?: string | null
+  research_fields: string[]
+  academic_roles: string[]
+  prior_projects: string[]
+  awards: string[]
+  collab_enterprises: string[]
+  secondary_regions: string[]
+}
+
 export interface EnterpriseItem {
   id: number
   name: string
+  subject_type?: SubjectType | string
   region_code: string | null
   region_name: string | null
   industry_code: string | null
@@ -228,6 +243,7 @@ export interface EnterpriseItem {
   policy_types: string[]
   keywords: string[]
   qualifications: string[]
+  research_meta?: ResearchMeta | null
   attributes: Record<string, AttributeState>
   attribute_status: Record<string, AttributeState>
   provenance: Record<string, unknown>
@@ -248,23 +264,27 @@ export interface EnterpriseListResponse {
 
 export interface EnterpriseCreatePayload {
   name: string
+  subject_type?: SubjectType
   region_code?: string | null
   industry_code?: string | null
   scale?: string | null
   policy_types?: string[]
   keywords?: string[]
   qualifications?: string[]
+  research_meta?: ResearchMeta | null
   attributes?: Record<string, AttributeState>
 }
 
 export interface EnterpriseUpdatePayload {
   name?: string
+  subject_type?: SubjectType
   region_code?: string | null
   industry_code?: string | null
   scale?: string | null
   policy_types?: string[]
   keywords?: string[]
   qualifications?: string[]
+  research_meta?: ResearchMeta | null
   attributes?: Record<string, AttributeState>
 }
 
@@ -295,12 +315,14 @@ export interface SmartIntakeResponse {
 }
 
 export interface ProfileConfirmPayload {
+  subject_type?: SubjectType
   region_code: string
-  industry_code: string
+  industry_code?: string | null
   scale?: string | null
   policy_types?: string[]
   keywords?: string[]
   qualifications?: string[]
+  research_meta?: ResearchMeta | null
   attributes?: Record<string, AttributeState>
 }
 
@@ -359,6 +381,8 @@ export interface MatchItem {
   content_status: 'full_text' | 'link_only' | string
   body_status_label: string | null
   auto_interpretation_enabled: boolean
+  eligible_subjects?: string[] | null
+  application_mode_hint?: string | null
   application_windows: MatchApplicationWindow[]
 }
 
@@ -368,12 +392,14 @@ export interface MatchCounts {
   low: number
   closed: number
   closed_excluded: number
+  subject_excluded?: number
   total: number
 }
 
 export interface MatchProfileSummary {
   enterprise_id: number
   name: string
+  subject_type?: SubjectType | string
   region_code: string | null
   region_name: string | null
   industry_code: string | null
@@ -382,6 +408,7 @@ export interface MatchProfileSummary {
   policy_types: string[]
   keywords: string[]
   qualifications: string[]
+  research_meta?: ResearchMeta | null
   profile_status: string
   is_active: boolean
 }

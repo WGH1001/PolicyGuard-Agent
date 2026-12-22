@@ -242,11 +242,16 @@ def build_content_disposition(
     fmt: str,
     *,
     applicable_only: bool = True,
+    subject_type: str = 'enterprise',
 ) -> str:
     """构造带 ASCII 兜底与 RFC 5987 UTF-8 中文文件名的 Content-Disposition。"""
+    is_rt = str(subject_type or 'enterprise').strip().lower() == 'research_team'
     safe_name = _INVALID_FILENAME_RE.sub('', str(ent_name or '').strip())
-    safe_name = re.sub(r'\s+', '', safe_name)[:32] or '企业'
-    prefix = '有效可申报政策汇总' if applicable_only else '匹配政策汇总'
+    safe_name = re.sub(r'\s+', '', safe_name)[:32] or ('科研团队' if is_rt else '企业')
+    if is_rt:
+        prefix = '科研团队有效可申报政策汇总' if applicable_only else '科研团队匹配政策汇总'
+    else:
+        prefix = '有效可申报政策汇总' if applicable_only else '匹配政策汇总'
     ascii_name = f'policy_matches_{as_of.isoformat()}.{fmt}'
     cn_name = f'{prefix}_{safe_name}_{as_of.isoformat()}.{fmt}'
     encoded = url_quote(cn_name, safe='')
@@ -313,7 +318,11 @@ def _build_docx_bytes(
     muted = RGBColor(0x52, 0x60, 0x72)
     warn_color = RGBColor(0x9A, 0x34, 0x12)
 
-    title_text = '企业有效可申报政策汇总报告' if applicable_only else '企业匹配政策汇总报告'
+    is_rt = str(profile_info.get('subject_type') or 'enterprise').strip().lower() == 'research_team'
+    if is_rt:
+        title_text = '科研团队有效可申报政策汇总报告' if applicable_only else '科研团队匹配政策汇总报告'
+    else:
+        title_text = '企业有效可申报政策汇总报告' if applicable_only else '企业匹配政策汇总报告'
     _add_styled_paragraph(doc, title_text, size_pt=18, bold=True, color=navy, space_after=6)
     _add_styled_paragraph(
         doc,
@@ -323,7 +332,7 @@ def _build_docx_bytes(
         space_after=8,
     )
 
-    ent_name = str(profile_info.get('name') or '未命名企业')
+    ent_name = str(profile_info.get('name') or ('未命名科研团队' if is_rt else '未命名企业'))
     region_label = str(profile_info.get('region_name') or '未标注')
     industry_label = str(profile_info.get('industry_name') or '未标注')
     scale_label = str(profile_info.get('scale') or '未标注')
@@ -334,15 +343,38 @@ def _build_docx_bytes(
     if keyword:
         scope_text = f'{scope_text}；关键词筛选：{keyword}'
 
-    _add_styled_paragraph(doc, '一、企业轻量画像与导出筛选口径', size_pt=13, bold=True, color=navy, space_before=4, space_after=4)
-    meta_lines = [
-        f'企业名称：{ent_name}',
-        f'所在地区：{region_label}    所属行业：{industry_label}    企业规模：{scale_label}',
-        f'关注政策类型：{policy_types}',
-        f'已有资质：{qualifications}',
-        f'导出基准日：{ref_date.isoformat()}    筛选口径：{scope_text}',
-        f'包含匹配档位：{tier_text}    导出总篇数：{len(rows)} 篇',
-    ]
+    if is_rt:
+        rmeta = profile_info.get('research_meta') if isinstance(profile_info.get('research_meta'), dict) else {}
+        inst = str(rmeta.get('institution') or ent_name).strip()
+        leader_name = str(rmeta.get('leader_name') or '').strip()
+        leader_title = str(rmeta.get('leader_title') or '').strip()
+        leader_desc = ' / '.join(x for x in (leader_name, leader_title) if x) or '未标注'
+        fields = '、'.join(str(x).strip() for x in (rmeta.get('research_fields') or []) if str(x).strip()) or '未标注'
+        projects = '、'.join(str(x).strip() for x in (rmeta.get('prior_projects') or []) if str(x).strip()) or '未填写'
+        collabs = '、'.join(str(x).strip() for x in (rmeta.get('collab_enterprises') or []) if str(x).strip()) or '暂无登记'
+        sec_names = '、'.join(profile_info.get('secondary_region_names') or []) or '无'
+        _add_styled_paragraph(doc, '一、高校/科研团队轻量画像与导出筛选口径', size_pt=13, bold=True, color=navy, space_before=4, space_after=4)
+        meta_lines = [
+            f'团队/主体名称：{ent_name}',
+            f'依托高校/机构：{inst}    带头人及职称：{leader_desc}',
+            f'主地区：{region_label}    协同地区：{sec_names}    所属领域：{industry_label}',
+            f'核心研究方向：{fields}',
+            f'代表性纵向项目：{projects}',
+            f'产学研协同企业：{collabs}',
+            f'关注政策类型：{policy_types}',
+            f'导出基准日：{ref_date.isoformat()}    筛选口径：{scope_text}',
+            f'包含匹配档位：{tier_text}    导出总篇数：{len(rows)} 篇',
+        ]
+    else:
+        _add_styled_paragraph(doc, '一、企业轻量画像与导出筛选口径', size_pt=13, bold=True, color=navy, space_before=4, space_after=4)
+        meta_lines = [
+            f'企业名称：{ent_name}',
+            f'所在地区：{region_label}    所属行业：{industry_label}    企业规模：{scale_label}',
+            f'关注政策类型：{policy_types}',
+            f'已有资质：{qualifications}',
+            f'导出基准日：{ref_date.isoformat()}    筛选口径：{scope_text}',
+            f'包含匹配档位：{tier_text}    导出总篇数：{len(rows)} 篇',
+        ]
     for line in meta_lines:
         _add_styled_paragraph(doc, line, size_pt=10, space_after=2)
 
@@ -420,6 +452,15 @@ def _build_docx_bytes(
             size_pt=9.5,
             space_after=3,
         )
+        if row.get('application_mode_hint'):
+            _add_styled_paragraph(
+                doc,
+                f"申报方式提示：{row['application_mode_hint']}",
+                size_pt=9.5,
+                bold=True,
+                color=navy,
+                space_after=2,
+            )
 
         if row['match_reasons']:
             _add_styled_paragraph(doc, '匹配理由：', size_pt=10, bold=True, space_after=1)
@@ -609,6 +650,14 @@ def export_enterprise_matches(
 
     region_map = dict_svc.get_region_map(session)
     profile_info = _profile_summary(session, ent, prof)
+    rmeta = profile_info.get('research_meta') if isinstance(profile_info.get('research_meta'), dict) else {}
+    sec_names: list[str] = []
+    for raw_rc in (rmeta.get('secondary_regions') or []):
+        rc = str(raw_rc or '').strip()
+        nm = region_map.get(rc)
+        if nm and nm not in sec_names:
+            sec_names.append(nm)
+    profile_info['secondary_region_names'] = sec_names
 
     export_rows: list[dict[str, Any]] = []
     for idx, (item, pol) in enumerate(selected_pairs, start=1):
@@ -633,6 +682,7 @@ def export_enterprise_matches(
             'effective_from_text': _format_date(pol.effective_from),
             'effective_to_text': _format_date(pol.effective_to),
             'content_status_label': _content_status_label(content_status),
+            'application_mode_hint': item.get('application_mode_hint'),
             'match_reasons': _clean_match_reasons(
                 list(item.get('match_reasons') or []),
                 str(pol.region_code or '').strip(),
@@ -663,6 +713,7 @@ def export_enterprise_matches(
         ref_date,
         clean_fmt,
         applicable_only=bool(applicable_only),
+        subject_type=(ent.subject_type or 'enterprise'),
     )
 
     session.add(AuditLog(

@@ -242,3 +242,116 @@ channels:
     link_pattern: ""
     site_search_url: ""
     enabled: true
+
+  # ── C9.17 科研 / 基金 / 网信 / 教育官方渠道（8 项）──────────────────────────────
+  - channel_id: "CH-NAT-NSFC-GUIDE"
+    source_id: "DISC-SRC-NAT-NSFC-GUIDE"
+    source_name: "国家自然科学基金委员会·项目指南通告"
+    publisher: "国家自然科学基金委员会"
+    level: "national"
+    region_code: "000000"
+    region_name: "全国"
+    list_url: "https://www.nsfc.gov.cn/p1/3381/2824/zntg.html"
+    default_policy_type: "研发创新"
+    link_pattern: ""
+    site_search_url: ""
+    target_subjects: ["research_team"]
+    enabled: true
+
+  - channel_id: "CH-NAT-MOST-PLAN"
+    source_id: "DISC-SRC-NAT-MOST-PLAN"
+    source_name: "科技部·科技计划管理"
+    publisher: "科学技术部"
+    level: "national"
+    region_code: "000000"
+    region_name: "全国"
+    list_url: "https://www.most.gov.cn/satp/kjzc/kjjhgl/"
+    default_policy_type: "研发创新"
+    link_pattern: ""
+    site_search_url: ""
+    target_subjects: ["research_team", "consortium"]
+    enabled: true
+
+  - channel_id: "CH-NAT-OSCCA-TZGG"
+    source_id: "DISC-SRC-NAT-OSCCA-TZGG"
+    source_name: "国家密码管理局·通知公告"
+    publisher: "国家密码管理局"
+    level: "national"
+    region_code: "000000"
+    region_name: "全国"
+    list_url: "https://www.oscca.gov.cn/sca/xwdt/tzgg.shtml"
+    default_policy_type: "合规义务"
+    link_pattern: ""
+    site_search_url: ""
+    target_subjects: ["enterprise", "research_team"]
+    enabled: true
+
+  - channel_id: "CH-NAT-CAC-WXZW"
+    source_id: "DISC-SRC-NAT-CAC-WXZW"
+    source_name: "中央网信办·网信政务"
+    publisher: "中央网络安全和信息化委员会办公室"
+    level: "national"
+    region_code: "000000"
+    region_name: "全国"
+    list_url: "https://www.cac.gov.cn/wxzw/A0937index_1.htm"
+    default_policy_type: "合规义务"
+    link_pattern: ""
+    site_search_url: ""
+    target_subjects: ["enterprise", "research_team"]
+    enabled: true
+
+  - channel_id: "CH-NAT-MOE-WJ"
+    source_id: "DISC-SRC-NAT-MOE-WJ"
+    source_name: "教育部·教育部文件"
+    publisher: "教育部"
+    level: "national"
+    region_code: "000000"
+    region_name: "全国"
+    list_url: "https://www.moe.gov.cn/jyb_xxgk/moe_1777/moe_307/"
+    default_policy_type: "研发创新"
+    link_pattern: ""
+    site_search_url: ""
+    target_subjects: ["research_team"]
+    enabled: true
+
+  - channel_id: "CH-BJ-KW-TZGG"
+    source_id: "DISC-SRC-BJ-KW-TZGG"
+    source_name: "北京市科委中关村管委会·通知公告"
+    publisher: "北京市科学技术委员会、中关村科技园区管理委员会"
+    level: "provincial"
+    region_code: "110000"
+    region_name: "北京市"
+    list_url: "https://kw.beijing.gov.cn/zwgk/tzgg/"
+    default_policy_type: "研发创新"
+    link_pattern: ""
+    site_search_url: ""
+    target_subjects: ["enterprise", "research_team", "consortium"]
+    enabled: true
+
+  - channel_id: "CH-BJ-JW-KYC"
+    source_id: "DISC-SRC-BJ-JW-KYC"
+    source_name: "北京市教委科研处·通知公告"
+    publisher: "北京市教育委员会"
+    level: "provincial"
+    region_code: "110000"
+    region_name: "北京市"
+    list_url: "https://jw.beijing.gov.cn/kyc/tzgg_15522/"
+    default_policy_type: "研发创新"
+    link_pattern: ""
+    site_search_url: ""
+    target_subjects: ["research_team", "consortium"]
+    enabled: true
+
+  - channel_id: "CH-LN-JYT-ZXTZ"
+    source_id: "DISC-SRC-LN-JYT-ZXTZ"
+    source_name: "辽宁省教育厅·最新通知"
+    publisher: "辽宁省教育厅"
+    level: "provincial"
+    region_code: "210000"
+    region_name: "辽宁省"
+    list_url: "https://jyt.ln.gov.cn/jyt/gk/zxtz/f797aa36-8.shtml"
+    default_policy_type: "研发创新"
+    link_pattern: ""
+    site_search_url: ""
+    target_subjects: ["research_team", "consortium"]
+    enabled: true

@@ -1528,8 +1528,12 @@ def _retrieve_qa_evidence(
     }
 
 
-def _format_profile_context(session: Session, prof: Optional[EnterpriseProfile]) -> str:
-    """将企业画像中的地区编码与行业编码翻译为中文名称，禁止向模型和用户吐出裸编码。"""
+def _format_profile_context(
+    session: Session,
+    prof: Optional[EnterpriseProfile],
+    ent: Optional[Enterprise] = None,
+) -> str:
+    """将企业或科研团队画像中的地区/行业编码翻译为中文名称，禁止向模型和用户吐出裸编码。"""
     if prof is None:
         return '暂未设置激活企业画像（按政策通用口径参考）'
     region_name = '未标注地区'
@@ -1542,6 +1546,42 @@ def _format_profile_context(session: Session, prof: Optional[EnterpriseProfile])
         ind = session.get(Industry, str(prof.industry_code).strip())
         if ind is not None and (ind.industry_name or '').strip():
             industry_name = ind.industry_name.strip()
+
+    target_ent = ent
+    if target_ent is None and prof.enterprise_id is not None:
+        target_ent = session.get(Enterprise, prof.enterprise_id)
+    subject_type = (
+        str(getattr(target_ent, 'subject_type', None) or 'enterprise').strip().lower()
+        if target_ent is not None
+        else 'enterprise'
+    )
+    if subject_type == 'research_team':
+        rmeta = prof.research_meta if isinstance(prof.research_meta, dict) else {}
+        inst = str(rmeta.get('institution') or (target_ent.name if target_ent else '') or '未标注依托机构').strip()
+        leader_name = str(rmeta.get('leader_name') or '').strip()
+        leader_title = str(rmeta.get('leader_title') or '').strip()
+        leader_desc = ' '.join(x for x in (leader_name, leader_title) if x) or '未标注'
+        fields = '、'.join(str(x).strip() for x in (rmeta.get('research_fields') or []) if str(x).strip()) or '未标注'
+        projects = '、'.join(str(x).strip() for x in (rmeta.get('prior_projects') or []) if str(x).strip()) or '无'
+        collabs = '、'.join(str(x).strip() for x in (rmeta.get('collab_enterprises') or []) if str(x).strip()) or '暂无登记'
+        sec_names: list[str] = []
+        for raw_rc in (rmeta.get('secondary_regions') or []):
+            rc = str(raw_rc or '').strip()
+            if not rc:
+                continue
+            s_reg = session.get(Region, rc)
+            if s_reg is not None and (s_reg.region_name or '').strip():
+                nm = s_reg.region_name.strip()
+                if nm not in sec_names:
+                    sec_names.append(nm)
+        sec_label = '、'.join(sec_names) or '无'
+        kws = '、'.join(str(x).strip() for x in (prof.keywords or []) if str(x).strip()) or '无'
+        return (
+            f'主体类型=高校/科研团队；依托机构={inst}；带头人={leader_desc}；'
+            f'主地区={region_name}；协同地区={sec_label}；所属领域={industry_name}；'
+            f'核心研究方向={fields}；代表性项目={projects}；产学研协同企业={collabs}；关注关键词={kws}'
+        )
+
     return (
         f'所在地区={region_name}；所属行业={industry_name}；企业规模={prof.scale or "未知"}；'
         f'已有资质={",".join(prof.qualifications or []) or "无"}；关注关键词={",".join(prof.keywords or []) or "无"}'
