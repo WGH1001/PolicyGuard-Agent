@@ -395,11 +395,11 @@ def test_five_deterministic_tools_isolation_sanitization_and_web_gate(session_fa
         assert '6222021001123456789' not in obs4
         assert '</QA_ATTACHMENT_SANDBOX>' not in obs4 and '&lt;/qa_attachment_sandbox&gt;' in obs4
 
-        # Tool 5: web_search_gov 非外部意图 / 未配置引擎均优雅返回固定中文提示
+        # Tool 5: web_search_gov 未配置引擎时优雅返回固定中文提示
         ok5a, sum5a, obs5a = tool_web_search_gov(1, ctx, {'query': '沈阳高企'})
         assert ok5a is False and sum5a == '当前环境未开启公网政策检索' and obs5a == '当前环境未开启公网政策检索'
 
-        # 满足外部意图 + 配置 SearXNG 端点时：单次成功，同请求第 2 次拦截
+        # 配置 SearXNG 端点后：支持跨轮次换词多次调用，同词二次调用触发去重提示
         monkeypatch.setenv('DISCOVERY_SEARCH_PROVIDER', 'searxng')
         monkeypatch.setenv('DISCOVERY_SEARCH_ENDPOINT', 'http://searxng:8080/search')
         ctx_web = PolicyToolContext(
@@ -407,17 +407,20 @@ def test_five_deterministic_tools_isolation_sanitization_and_web_gate(session_fa
             tenant_id=1,
             question='近期发布的高新技术企业最新政策有哪些？',
             question_type='policy_fact',
-            web_search_fn=lambda q, limit=5: (
-                [{'url': 'https://www.gov.cn/zhengce/c913.htm', 'anchor_text': '2026年高企最新动态通知'}],
+            web_search_fn=lambda q, limit=8: (
+                [{'url': 'https://www.gov.cn/zhengce/c913.htm', 'anchor_text': f'动态：{q}'}],
                 None,
             ),
         )
         assert has_external_web_intent(ctx_web.question) is True
         ok5b, sum5b, obs5b = tool_web_search_gov(1, ctx_web, {'query': '高新技术企业 最新政策'})
         assert ok5b is True and '1 条' in sum5b and 'www.gov.cn' in obs5b
-        # 第 2 次调用受单次上限门禁拦截
-        ok5c, sum5c, _ = tool_web_search_gov(1, ctx_web, {'query': '再查一次'})
-        assert ok5c is False and sum5c == '当前环境未开启公网政策检索'
+        # 相同检索词二次提交触发去重提示，不重复发网络请求
+        ok5dup, sum5dup, _ = tool_web_search_gov(1, ctx_web, {'query': '高新技术企业   最新政策'})
+        assert ok5dup is False and '已检索过' in sum5dup
+        # 更换关键词可继续检索（不再卡死单次 1 次）
+        ok5c, sum5c, obs5c = tool_web_search_gov(1, ctx_web, {'query': '专精特新 申报通知'})
+        assert ok5c is True and '1 条' in sum5c and '专精特新' in obs5c
 
 
 def test_react_loop_fast_path_stream_steps_billing_cancel_and_degradation(
@@ -535,10 +538,10 @@ def test_react_loop_fast_path_stream_steps_billing_cancel_and_degradation(
         assert '5%' in res_deg['answer']
         assert len(res_deg['citations']) == 1
 
-    # 4) 轮数硬上限 MAX_REACT_ROUNDS = 4 验证
+    # 4) 轮数上限 MAX_REACT_ROUNDS = 12 验证
     many_plans = [
         json.dumps({'action': 'call_tools', 'tools': [{'name': 'search_policy_clauses', 'args': {'query': f'研发费用-{i}'}}]})
-        for i in range(1, 8)
+        for i in range(1, MAX_REACT_ROUNDS + 4)
     ]
     llm_cap = _ReactFakeLlm(
         plan_replies=many_plans,

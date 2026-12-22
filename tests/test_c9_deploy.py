@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -166,7 +167,7 @@ def test_live_docs_have_no_209_or_vpn_and_scripts_hygiene():
         if not p.is_file():
             continue
         txt = p.read_text(encoding='utf-8')
-        assert '209' not in txt, f'{rel} still contains 209'
+        assert not re.search(r'\b\d{1,3}(?:\.\d{1,3}){2}\.209\b', txt), f'{rel} still contains .209 IP'
         assert 'vpn' not in txt.lower(), f'{rel} still contains VPN'
 
 

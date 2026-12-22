@@ -483,11 +483,11 @@ def test_c9_9_limits_zero_match_index_page_and_searxng_config(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1. max_candidates=50 放行，51 拦截
-    ok_in = DiscoveryAiSearchIn(query='高企补贴', max_candidates=50)
-    assert ok_in.max_candidates == 50
+    # 1. max_candidates 无 50 条人为硬上限（100 放行），0 仍拦截
+    ok_in = DiscoveryAiSearchIn(query='高企补贴', max_candidates=100)
+    assert ok_in.max_candidates == 100
     with pytest.raises(ValidationError):
-        DiscoveryAiSearchIn(query='高企补贴', max_candidates=51)
+        DiscoveryAiSearchIn(query='高企补贴', max_candidates=0)
 
     # 2. index_page_rejected 拦截纯导航索引页；不误杀带文号/实质条款的政策正文
     idx_pages = {

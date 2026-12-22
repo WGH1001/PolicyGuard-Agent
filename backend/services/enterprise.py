@@ -29,7 +29,7 @@ from core import llm_gateway
 from core.privacy_sanitizer import sanitize_text
 
 LLM_INTAKE_TIMEOUT_SECONDS = 15.0
-MAX_INTRO_CHARS = 2000
+LLM_INTRO_BUDGET_CHARS = 12000
 MAX_NAME_CHARS = 256
 
 # 敏感键精准拦截规则（不误伤 employee_count；C2 白名单另有 extra='forbid'）
@@ -207,14 +207,13 @@ def _write_audit(
     ))
 
 
-def _ensure_str_list(raw: Any, field_label: str, *, max_len: int = 30) -> list[str]:
+def _ensure_str_list(raw: Any, field_label: str, *, max_len: Optional[int] = None) -> list[str]:
+    _ = max_len
     if raw is None:
         return []
     if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
         raise EnterpriseServiceError(422, 'invalid_field', f'{field_label}必须是字符串列表')
     cleaned = [x.strip() for x in raw if x and x.strip()]
-    if len(cleaned) > max_len:
-        raise EnterpriseServiceError(422, 'invalid_field', f'{field_label}最多允许 {max_len} 项')
     seen: set[str] = set()
     deduped: list[str] = []
     for item in cleaned:
@@ -417,9 +416,9 @@ def create_enterprise(
         session, clean_payload.get('region_code'), clean_payload.get('industry_code'), required=False,
     )
     scale = _validate_scale(clean_payload.get('scale'))
-    policy_types = _ensure_str_list(clean_payload.get('policy_types'), '政策类型', max_len=20)
-    keywords = _ensure_str_list(clean_payload.get('keywords'), '关键词', max_len=30)
-    qualifications = _ensure_str_list(clean_payload.get('qualifications'), '已有资质', max_len=30)
+    policy_types = _ensure_str_list(clean_payload.get('policy_types'), '政策类型')
+    keywords = _ensure_str_list(clean_payload.get('keywords'), '关键词')
+    qualifications = _ensure_str_list(clean_payload.get('qualifications'), '已有资质')
     attr_hints = _validate_attr_hints(clean_payload.get('attributes'))
 
     _lock_tenant(session, tid)
@@ -572,21 +571,21 @@ def update_enterprise(
             profile_changed = True
 
     if 'policy_types' in clean_payload:
-        new_pt = _ensure_str_list(clean_payload['policy_types'], '政策类型', max_len=20)
+        new_pt = _ensure_str_list(clean_payload['policy_types'], '政策类型')
         if new_pt != (prof.policy_types or []):
             prof.policy_types = new_pt
             changed_fields.append('policy_types')
             profile_changed = True
 
     if 'keywords' in clean_payload:
-        new_kw = _ensure_str_list(clean_payload['keywords'], '关键词', max_len=30)
+        new_kw = _ensure_str_list(clean_payload['keywords'], '关键词')
         if new_kw != (prof.keywords or []):
             prof.keywords = new_kw
             changed_fields.append('keywords')
             profile_changed = True
 
     if 'qualifications' in clean_payload:
-        new_qual = _ensure_str_list(clean_payload['qualifications'], '已有资质', max_len=30)
+        new_qual = _ensure_str_list(clean_payload['qualifications'], '已有资质')
         if new_qual != (prof.qualifications or []):
             prof.qualifications = new_qual
             changed_fields.append('qualifications')
@@ -740,8 +739,6 @@ def lookup_enterprise(
     _require_tenant_id(tenant_id)
     clean_name = _validate_clean_name(name)
     clean_intro = (intro or '').strip() if isinstance(intro, str) else ''
-    if len(clean_intro) > MAX_INTRO_CHARS:
-        raise EnterpriseServiceError(422, 'invalid_intro', f'企业简介长度不能超过 {MAX_INTRO_CHARS} 字符')
 
     matched = dict_svc.lookup_from_dictionary(session, clean_name, clean_intro or None)
     return {
@@ -994,8 +991,6 @@ def smart_intake(
         if not isinstance(intro, str):
             raise EnterpriseServiceError(422, 'invalid_intro', '企业简介必须是字符串')
         clean_intro = intro.strip()
-        if len(clean_intro) > MAX_INTRO_CHARS:
-            raise EnterpriseServiceError(422, 'invalid_intro', f'企业简介长度不能超过 {MAX_INTRO_CHARS} 字符')
 
     base_result, base_hit = _lookup_base_for_intake(session, tid, clean_name)
     if base_hit and not clean_intro:
@@ -1039,6 +1034,7 @@ def smart_intake(
         return result
 
     sanitized_intro, _ = sanitize_text(clean_intro, mask_contacts=True)
+    llm_intro = sanitized_intro[:LLM_INTRO_BUDGET_CHARS]
     region_map = dict_svc.get_region_map(session)
     industry_map = dict_svc.get_industry_map(session, selectable_only=True)
 
@@ -1055,7 +1051,7 @@ def smart_intake(
         f'可选 keywords：{list(dict_svc.ALLOWED_KEYWORDS)}。'
         '未提及或不在选项内的编码请置 null 或 []。'
     )
-    user_prompt = json.dumps({'name': clean_name, 'intro': sanitized_intro}, ensure_ascii=False)
+    user_prompt = json.dumps({'name': clean_name, 'intro': llm_intro}, ensure_ascii=False)
 
     fallback_reason: Optional[str] = None
     hook_attached = attach_llm_usage_hook(

@@ -618,13 +618,11 @@ onMounted(async () => {
             @keyup.enter="runSmartIntake"
           />
         </el-form-item>
-        <el-form-item label="公开简介 / 官网摘要（可选，最多 2000 字）">
+        <el-form-item label="公开简介 / 官网摘要（可选）">
           <el-input
             v-model="intakeForm.intro"
             type="textarea"
             :rows="3"
-            maxlength="2000"
-            show-word-limit
             placeholder="可粘贴官网公开简介，用于辅助识别地区、行业、资质与关键词"
           />
         </el-form-item>
@@ -699,7 +697,7 @@ onMounted(async () => {
             </el-form-item>
           </div>
           <el-form-item label="关注政策类型（可选）">
-            <el-select v-model="draftEdit.policy_types" multiple clearable placeholder="选择关注的政策类型" style="width: 100%">
+            <el-select v-model="draftEdit.policy_types" multiple clearable filterable allow-create default-first-option placeholder="选择或输入关注的政策类型" style="width: 100%">
               <el-option v-for="pt in facets.policy_types" :key="pt" :label="pt" :value="pt" />
             </el-select>
           </el-form-item>
@@ -775,7 +773,7 @@ onMounted(async () => {
           </el-form-item>
         </div>
         <el-form-item label="关注政策类型（可选）">
-          <el-select v-model="editorForm.policy_types" multiple clearable placeholder="选择关注的政策类型" style="width: 100%">
+          <el-select v-model="editorForm.policy_types" multiple clearable filterable allow-create default-first-option placeholder="选择或输入关注的政策类型" style="width: 100%">
             <el-option v-for="pt in facets.policy_types" :key="pt" :label="pt" :value="pt" />
           </el-select>
         </el-form-item>

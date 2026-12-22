@@ -6,8 +6,9 @@
    仅无 DB 依赖的 web_search_gov 允许设超时独立执行；
 2. 所有工具首参均为登录态 tenant_id，返回观察文本经 privacy_sanitizer 脱敏并限 <= 1200 字，
    轨迹预览限 <= 240 字，严禁透出 clause_id / policy_id / 物理路径 / 裸区划码 / 裸行业码；
-3. web_search_gov 严守三重门禁（外部/最新意图 + 单次最多 1 次 + 搜索引擎已配置），
-   未满足或离线时优雅返回「当前环境未开启公网政策检索」，严禁将网页摘要伪造为 clause_id 引文；
+3. web_search_gov 仅保留服务可用性、单问最多 10 次与同词去重防打转安全网，
+   支持模型自主按需跨轮次换词补搜；离线或未配置时优雅返回「当前环境未开启公网政策检索」，
+   严禁将网页摘要伪造为 clause_id 引文；
 4. 规划轮次与流式取消事件 cancel_event 实时联动，规划异常或非法 JSON 优雅降级绝不 500；
 5. 库模块静默运行，零标准输出。
 """
@@ -50,11 +51,12 @@ from core.policy_retriever import (
 )
 from core.privacy_sanitizer import sanitize_chat_messages, sanitize_text
 
-MAX_REACT_ROUNDS = 4
-MAX_TOOLS_PER_ROUND = 3
+MAX_REACT_ROUNDS = 12
+MAX_TOOLS_PER_ROUND = 5
+WEB_SEARCH_MAX_CALLS_PER_QUESTION = 10
 TOOL_OBSERVATION_MAX_CHARS = 1200
 STEP_PREVIEW_MAX_CHARS = 240
-WEB_SEARCH_TIMEOUT_SECONDS = 8.0
+WEB_SEARCH_TIMEOUT_SECONDS = 15.0
 
 TOOL_LABELS: dict[str, str] = {
     'search_policy_clauses': '检索政策原文条款',
@@ -184,6 +186,7 @@ class PolicyToolContext:
     scope_policy_ids: list[str] = field(default_factory=list)
     cross_policy_fallback: bool = False
     web_search_used: int = 0
+    seen_web_queries: set[str] = field(default_factory=set)
     matched_doc_nos: list[str] = field(default_factory=list)
     match_gaps: list[str] = field(default_factory=list)
     self_check_gaps: list[str] = field(default_factory=list)
@@ -599,24 +602,29 @@ def tool_web_search_gov(
     ctx: PolicyToolContext,
     args: dict[str, Any],
 ) -> tuple[bool, str, str]:
-    """工具 5：按需查询 *.gov.cn 官方公网动态摘要（三重门禁 + 超时隔离 + 禁伪造引文）。"""
+    """工具 5：按需查询官方/科研公网公开动态摘要（支持自主换词补搜 + 去重护栏 + 超时隔离 + 禁伪造引文）。"""
     _ = int(tenant_id)
-    if not ctx.web_search_enabled or ctx.web_search_used >= 1:
+    if not ctx.web_search_enabled or not _is_search_provider_ready():
         return False, _WEB_SEARCH_UNAVAILABLE_MSG, _WEB_SEARCH_UNAVAILABLE_MSG
-    if not has_external_web_intent(ctx.question):
-        return False, _WEB_SEARCH_UNAVAILABLE_MSG, _WEB_SEARCH_UNAVAILABLE_MSG
-    if not _is_search_provider_ready():
-        return False, _WEB_SEARCH_UNAVAILABLE_MSG, _WEB_SEARCH_UNAVAILABLE_MSG
+    if ctx.web_search_used >= WEB_SEARCH_MAX_CALLS_PER_QUESTION:
+        msg = f'单次问答公网检索已达上限（{WEB_SEARCH_MAX_CALLS_PER_QUESTION} 次），请基于已有证据作答'
+        return False, msg, msg
 
     query_txt = str(args.get('query') or ctx.question or '').strip()[:80]
     if not query_txt:
         return False, _WEB_SEARCH_UNAVAILABLE_MSG, _WEB_SEARCH_UNAVAILABLE_MSG
 
+    norm_query = ''.join(query_txt.lower().split())
+    if norm_query in ctx.seen_web_queries:
+        dup_msg = '该检索词本轮已检索过，请更换关键词或基于已有证据作答'
+        return False, dup_msg, dup_msg
+
+    ctx.seen_web_queries.add(norm_query)
     ctx.web_search_used += 1
     search_fn = ctx.web_search_fn or fetch_search_proxy_results
 
     executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(search_fn, query_txt, limit=5)
+    future = executor.submit(search_fn, query_txt, limit=8)
     try:
         items, err = future.result(timeout=WEB_SEARCH_TIMEOUT_SECONDS)
     except FutureTimeoutError:
@@ -633,13 +641,13 @@ def tool_web_search_gov(
     if not items:
         return True, '官方公网暂未检索到更多匹配条目', '官方政务公开渠道暂未检索到新增匹配条目，请以政策库内现行政策为准。'
 
-    lines = ['【以下为官方政务网站公开动态摘要，仅供参考，严禁将其伪造为政策库引文】']
-    for idx, row in enumerate(items[:5], start=1):
-        title = str(row.get('anchor_text') or '官方政务页面').strip()
+    lines = ['【以下为官方政务/科研公开动态摘要，仅供参考，严禁将其伪造为政策库引文】']
+    for idx, row in enumerate(items[:8], start=1):
+        title = str(row.get('anchor_text') or '官方公开页面').strip()
         url = str(row.get('url') or '').strip()
         lines.append(f'{idx}. {title}（官方链接：{url}）')
     obs = _clip_sanitized('\n'.join(lines), TOOL_OBSERVATION_MAX_CHARS)
-    return True, f'检索到 {len(items[:5])} 条官方公网公开动态', obs
+    return True, f'检索到 {len(items[:8])} 条官方公网公开动态', obs
 
 
 _TOOL_REGISTRY: dict[str, Callable[[int, PolicyToolContext, dict[str, Any]], tuple[bool, str, str]]] = {
@@ -730,21 +738,25 @@ def _build_planner_messages(
         if ctx.attachments
         else '无补充材料'
     )
-    web_hint = '已满足外部查询意图，可按需最多调用 1 次 web_search_gov' if has_external_web_intent(ctx.question) else '非库外最新政策查询，不建议调用 web_search_gov'
+    web_hint = (
+        '库内证据不足或需核实最新外部动态时，可自主决定调用 web_search_gov，支持跨轮次换词补搜'
+        if (ctx.web_search_enabled and _is_search_provider_ready())
+        else '当前环境未开启公网政策检索，请优先使用站内政策库与附件工具'
+    )
 
     sys_prompt = (
         '你是「策衡」政策问答系统的工具规划调度器（不直接输出最终长回答）。\n'
-        '请根据用户问题和已有观察结果，决定下一步调用 1~3 个工具或立即结束收集（action="final"）。\n'
+        f'请根据用户问题和已有观察结果，决定下一步调用 1~{MAX_TOOLS_PER_ROUND} 个工具或立即结束收集（action="final"）。\n'
         '可用工具：\n'
         '1. search_policy_clauses: {"query": "关键词", "region": "可选地区中文", "policy_type": "可选类型", "document_no": "可选文号", "top_k": 6} — 检索政策库全文条款\n'
         '2. get_match_breakdown: {"keyword": "可选政策关键词"} — 查询当前企业激活画像的匹配得分与差距维度\n'
         '3. get_self_check_status: {"policy_title": "可选政策名称"} — 查询单一政策的适用条件自评统计与缺口\n'
         '4. search_qa_attachments: {"query": "关键词"} — 在本次上传的补充附件中定位相关片段\n'
-        '5. web_search_gov: {"query": "关键词"} — 仅当询问库外最新/近期官方政策时按需调用（最多 1 次）\n'
+        '5. web_search_gov: {"query": "关键词"} — 库内证据不足或需核实最新外部动态时自主按需联网补搜（支持跨轮次换词，严禁重复同词）\n'
         '输出格式（仅输出严格 JSON，不要额外文本）：\n'
         '- 调用工具：{"action": "call_tools", "thought": "简短中文理由", "tools": [{"name": "工具名", "args": {...}}]}\n'
         '- 证据已充分：{"action": "final", "thought": "证据已充分", "suggested_questions": ["追问1", "追问2"]}\n'
-        '约束：每轮最多 3 个工具，禁止重复调用相同工具与参数；最多 4 轮思考，证据够用即立刻 final。'
+        f'约束：每轮最多 {MAX_TOOLS_PER_ROUND} 个工具，禁止重复调用相同工具与参数；最多 {MAX_REACT_ROUNDS} 轮思考，证据够用即立刻 final。'
     )
 
     user_lines = [

@@ -135,18 +135,15 @@ def create_policies_router(session_factory) -> APIRouter:
             _assert_no_key_tenant_id(form.keys())
             upload = form.get('file')
             if upload is None or not hasattr(upload, 'read'):
-                raise _http_error(422, 'required_field_missing', '请上传 .html / .htm / .txt / .docx 政策文件')
+                raise _http_error(422, 'required_field_missing', '请上传 .html / .htm / .txt / .md / .docx / .pdf 政策文件')
             filename = str(getattr(upload, 'filename', '') or '').strip()
             ext = Path(filename).suffix.lower()
             if ext not in pol_svc.ALLOWED_IMPORT_EXTS:
                 raise _http_error(
                     422, 'unsupported_import_format',
-                    '仅支持 .html / .htm / .txt / .docx 格式文件（不支持 PDF 与扫描件 OCR）',
+                    '仅支持 .html / .htm / .txt / .md / .docx / .pdf 格式文件',
                 )
-            chunk = await upload.read(pol_svc.MAX_IMPORT_BYTES + 1)
-            if len(chunk) > pol_svc.MAX_IMPORT_BYTES:
-                raise _http_error(413, 'file_too_large', '上传文件超过 10 MB 上限')
-            raw_bytes = chunk
+            raw_bytes = await upload.read()
             ind_list = form.getlist('industry_codes') if hasattr(form, 'getlist') else []
             fields = {
                 'title': str(form.get('title') or ''),
@@ -177,8 +174,6 @@ def create_policies_router(session_factory) -> APIRouter:
             if not isinstance(raw_text, str) or not raw_text.strip():
                 raise _http_error(422, 'required_field_missing', '粘贴导入必须提供非空 raw_text 正文')
             raw_bytes = raw_text.encode('utf-8')
-            if len(raw_bytes) > pol_svc.MAX_IMPORT_BYTES:
-                raise _http_error(413, 'file_too_large', '正文大小超过 10 MB 上限')
             ext = '.txt'
             fields = {
                 'title': str(body.get('title') or ''),

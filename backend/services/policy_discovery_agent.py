@@ -4,11 +4,11 @@
 硬约束：
 1. Step 1 与 Step 4 统一通过 core/llm_gateway.get_llm_client() 传 reasoning_effort='low' 调用，
    并传入登录管理员 actor.tenant_id / actor.uid 记入 module='policy_discovery' 用量账单；
-2. 绝不采信模型编造 URL，所有 URL 必须经严格 *.gov.cn 后缀校验 + safe_fetch_url 真实抓取非空正文；
+2. 绝不采信模型编造 URL，所有 URL 必须经统一官方/科研受控域名校验（.gov.cn/.edu.cn/.org.cn/.ac.cn）+ safe_fetch_url 真实抓取非空正文；
 3. DISCOVERY_SEARCH_ENDPOINT 仅从环境变量读取（严禁前端覆盖），不对其自身调用 check_host_dns()，
-   对其返回每条 URL 强制严格 *.gov.cn 校验（拒绝 .edu.cn / .org.cn / 商业域名）；
+   对其返回每条 URL 强制经 validate_source_url 校验（放行官方/科研受控域名，拦截商业域名与内网 IP）；
 4. Step 3 硬验真后立即查重，仅 dup_status == 'new' 全新条目进入 Step 4，否则跳过 Step 4；
-5. 硬上限：max_candidates 默认 5（上限 10）、最多扫描 6 个启用栏目、总预算 50s（超时截断入 alerts）。
+5. 安全护栏：仅保留总预算 240s（超时截断入 alerts），移除栏目数与候选条数人为硬上限。
 """
 from __future__ import annotations
 
@@ -74,8 +74,6 @@ _ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _JSON_FENCE_RE = re.compile(r'```(?:json)?\s*([\s\S]*?)```', re.IGNORECASE)
 
 _DEFAULT_MAX_CANDIDATES = 10
-_HARD_MAX_CANDIDATES = 50
-_HARD_MAX_CHANNELS = 6
 _DEFAULT_BUDGET_SECONDS = 240.0
 _PROXY_MAX_BYTES = 2 * 1024 * 1024
 _PROXY_TIMEOUT_SECONDS = 30.0
@@ -89,22 +87,13 @@ _ZHIPU_QUERY_MAX_CHARS = 70
 
 
 def _ensure_site_gov_query(search_query: str, *, max_len: Optional[int] = None) -> str:
-    """为检索词自动补充 site:gov.cn 限定，并按需满足接口长度上限。"""
+    """规范化检索词空白并按需满足搜索引擎长度上限（不再强拼 site:gov.cn，避免漏搜 .edu.cn/.ac.cn/.org.cn）。"""
     clean = ' '.join((search_query or '').split()).strip()
     if not clean:
-        result = 'site:gov.cn'
-    elif 'site:' in clean.lower():
-        result = clean
-    else:
-        suffix = ' site:gov.cn'
-        if max_len is not None and max_len > len(suffix):
-            stem_cap = max_len - len(suffix)
-            result = f'{clean[:stem_cap].rstrip()}{suffix}'
-        else:
-            result = f'{clean}{suffix}'
-    if max_len is not None and len(result) > max_len:
-        return result[:max_len].rstrip()
-    return result
+        return ''
+    if max_len is not None and len(clean) > max_len:
+        return clean[:max_len].rstrip()
+    return clean
 
 
 def _resolve_search_provider() -> tuple[Optional[str], str, str]:
@@ -137,16 +126,8 @@ def _resolve_search_provider() -> tuple[Optional[str], str, str]:
 
 
 def validate_strict_gov_url(url: str) -> str:
-    """严格 *.gov.cn 官方政务域名白名单校验（拒绝 .edu.cn / .org.cn / 商业站点）。"""
-    safe_url = validate_source_url(url)
-    host = (urlparse(safe_url).hostname or '').strip().lower()
-    if not (host == 'gov.cn' or host.endswith('.gov.cn')):
-        raise SourceGuardError(
-            422,
-            'non_gov_domain_rejected',
-            f'AI 政策发现仅允许 *.gov.cn 官方政务域名：{host}',
-        )
-    return safe_url
+    """统一官方/科研受控域名白名单校验（复用 validate_source_url，放行 .gov.cn/.edu.cn/.org.cn/.ac.cn，拦截商业站点与内网 IP）。"""
+    return validate_source_url(url)
 
 
 def _resolve_llm_client(llm_client: Any = None) -> tuple[Any, Optional[str]]:
@@ -830,7 +811,7 @@ def run_ai_policy_discovery(
         raise EnterpriseServiceError(422, 'invalid_query', '请输入至少 2 个字的政策检索需求')
 
     client, model_name = _resolve_llm_client(llm_client)
-    eff_max = max(1, min(_HARD_MAX_CANDIDATES, int(max_candidates or _DEFAULT_MAX_CANDIDATES)))
+    eff_max = max(1, int(max_candidates or _DEFAULT_MAX_CANDIDATES))
     eff_budget = max(0.05, float(budget_seconds or _DEFAULT_BUDGET_SECONDS))
     t_start = time_fn()
     actor_sub = str((actor or {}).get('sub') or '').strip() or 'admin'
@@ -913,7 +894,6 @@ def run_ai_policy_discovery(
         selected_channels = national_channels
     else:
         selected_channels = national_channels or enabled_channels
-    selected_channels = selected_channels[:_HARD_MAX_CHANNELS]
 
     collected: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
@@ -933,7 +913,7 @@ def run_ai_policy_discovery(
             item_copy['url'] = safe_u
             collected.append(item_copy)
 
-    # 工具 A：白名单栏目精准巡检（最多 6 个）
+    # 工具 A：白名单栏目精准巡检（覆盖全部命中启用栏目）
     if selected_channels:
         used_tools.append('channel_filter')
     for ch in selected_channels:

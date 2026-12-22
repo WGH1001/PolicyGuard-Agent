@@ -247,7 +247,7 @@ function openImport(): void {
 async function handleFetchUrlPreview(): Promise<void> {
   const u = fetchUrlInput.value.trim()
   if (!u) {
-    ElMessage.warning('请先输入官方政策 URL（*.gov.cn）')
+    ElMessage.warning('请先输入官方/科研政策 URL（.gov.cn / .edu.cn / .org.cn / .ac.cn）')
     return
   }
   fetchingUrl.value = true
@@ -303,14 +303,8 @@ function handleFileChange(ev: Event): void {
     return
   }
   const lower = f.name.toLowerCase()
-  if (!/\.(html|htm|txt|docx)$/.test(lower)) {
-    ElMessage.error('仅支持 .html / .htm / .txt / .docx 格式文件（不支持 PDF 与扫描件 OCR）')
-    input.value = ''
-    importFile.value = null
-    return
-  }
-  if (f.size > 10 * 1024 * 1024) {
-    ElMessage.error('单个文件不能超过 10 MB')
+  if (!/\.(html|htm|txt|md|docx|pdf)$/.test(lower)) {
+    ElMessage.error('仅支持 .html / .htm / .txt / .md / .docx / .pdf 格式文件')
     input.value = ''
     importFile.value = null
     return
@@ -761,7 +755,7 @@ onMounted(() => {
         :closable="false"
         show-icon
         class="dialog-alert"
-        title="仅支持 .html / .htm / .txt / .docx 上传（≤10 MB）或直接粘贴正文；不支持 PDF 与扫描件 OCR，按字节 SHA256 严格去重。"
+        title="支持 .html / .htm / .txt / .md / .docx / .pdf（文本型）上传或直接粘贴正文，按字节 SHA256 严格去重。"
       />
       <el-form label-width="100px">
         <el-form-item label="导入方式">
@@ -776,7 +770,7 @@ onMounted(() => {
           <input
             ref="fileInputRef"
             type="file"
-            accept=".html,.htm,.txt,.docx"
+            accept=".html,.htm,.txt,.md,.docx,.pdf"
             @change="handleFileChange"
           />
           <div v-if="importFile" class="muted-txt" style="margin-left: 8px">
@@ -798,7 +792,7 @@ onMounted(() => {
             <div style="display: flex; gap: 8px; width: 100%">
               <el-input
                 v-model="fetchUrlInput"
-                placeholder="输入 *.gov.cn 政策详情页或文本型 PDF 链接"
+                placeholder="输入 .gov.cn / .edu.cn / .org.cn / .ac.cn 政策详情页或文本型 PDF 链接"
                 @keyup.enter="handleFetchUrlPreview"
               />
               <el-button type="primary" plain :loading="fetchingUrl" @click="handleFetchUrlPreview">
@@ -844,7 +838,7 @@ onMounted(() => {
           <el-input v-model="impDocumentNo" placeholder="可选" />
         </el-form-item>
         <el-form-item label="官方网址">
-          <el-input v-model="impSourceUrl" placeholder="可选，须为 .gov.cn 等官方域名" />
+          <el-input v-model="impSourceUrl" placeholder="可选，须为 .gov.cn / .edu.cn / .org.cn / .ac.cn 官方或科研域名" />
         </el-form-item>
         <el-form-item label="发布/截止日">
           <div class="date-pair">

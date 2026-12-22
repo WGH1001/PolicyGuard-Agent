@@ -2,7 +2,7 @@
 """C3 · 官方来源域名白名单、SSRF / TUN Fake-IP 防护、防重定向绕过检查与条款切分。
 
 红线：
-1. 仅允许登记受控官方渠道域名（.gov.cn / .edu.cn / .org.cn），拒绝商业聚合平台与公众号；
+1. 仅允许登记受控官方/科研渠道域名（.gov.cn / .edu.cn / .org.cn / .ac.cn），拒绝商业聚合平台与公众号；
 2. 禁止 IP 字面量、localhost、*.local 与私网/回环/链路本地/保留地址段；
 3. HTTP 连通检查强制 trust_env=False + follow_redirects=False（逐跳重验）；
 4. 识别 TUN Fake-IP（198.18.0.0/15）并提示检查 fake-ip-filter；
@@ -18,7 +18,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-ALLOWED_DOMAIN_SUFFIXES: tuple[str, ...] = ('.gov.cn', '.edu.cn', '.org.cn')
+ALLOWED_DOMAIN_SUFFIXES: tuple[str, ...] = ('.gov.cn', '.edu.cn', '.org.cn', '.ac.cn')
 
 BLOCKED_DOMAINS: tuple[str, ...] = (
     'chacewang.com',

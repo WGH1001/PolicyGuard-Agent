@@ -329,9 +329,9 @@ def test_smart_intake_llm_success_and_fallbacks(session_factory, two_tenants, mo
                 'region_code': '110115',
                 'industry_code': '999999',  # 幻觉编码应置 UNKNOWN
                 'scale': '小型企业',
-                'policy_types': ['资质认定', '不存在的类型'],
-                'qualifications': ['高企', '编造的证书'],
-                'keywords': ['AI', '幻觉词'],
+                'policy_types': ['资质认定', '科研项目', '!!!'],
+                'qualifications': ['高企', '商用密码资质', 'x' * 70],
+                'keywords': ['AI', '工业软件', '---'],
                 'extra_junk': 'discard-me',
             }
             return SimpleNamespace(content=json.dumps(payload, ensure_ascii=False))
@@ -349,9 +349,9 @@ def test_smart_intake_llm_success_and_fallbacks(session_factory, two_tenants, mo
     assert res['draft']['region_code'] == '110115'
     assert res['draft']['industry_code'] is None
     assert res['attribute_status']['industry_code'] == 'UNKNOWN'
-    assert res['draft']['policy_types'] == ['资质认定']
-    assert res['draft']['qualifications'] == ['高新技术企业']
-    assert res['draft']['keywords'] == ['人工智能']
+    assert res['draft']['policy_types'] == ['资质认定', '科研项目']
+    assert res['draft']['qualifications'] == ['高新技术企业', '商用密码资质']
+    assert res['draft']['keywords'] == ['人工智能', '工业软件']
     assert 'extra_junk' not in res['draft']
     # 出口脱敏核验
     sent_text = json.dumps(good.last_messages, ensure_ascii=False)

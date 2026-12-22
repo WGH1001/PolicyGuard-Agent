@@ -528,11 +528,11 @@ def test_discovery_rbac_and_url_fetch_import_cache_cleanup(
     assert imp_data['policy']['source_id'].startswith('SRC-GOV-')
     assert not list(cache_dir.glob(f'{cid}*'))
 
-    # 4. 原手工上传入口仍拒绝 .pdf（保持 C3 契约）
+    # 4. 手工上传入口已支持文本型 .pdf：重复上传同一份 .pdf 命中 409 去重不覆盖；伪装 .pdf 命中 422 魔数校验
     r_manual_pdf = client.post(
         '/api/policies/import',
         data={
-            'title': '手动传PDF应拒绝',
+            'title': '手动传重复PDF应去重拦截',
             'source_id': imp_data['policy']['source_id'],
             'region_code': '110000',
             'policy_type': '财政补贴',
@@ -540,7 +540,22 @@ def test_discovery_rbac_and_url_fetch_import_cache_cleanup(
         files={'file': ('manual.pdf', pdf_bytes, 'application/pdf')},
         headers=auth_headers(admin_token),
     )
-    assert r_manual_pdf.status_code == 422
+    assert r_manual_pdf.status_code == 409
+    assert r_manual_pdf.json()['detail']['code'] == 'duplicate_policy_file'
+
+    r_fake_pdf = client.post(
+        '/api/policies/import',
+        data={
+            'title': '手动传伪装PDF应魔数拦截',
+            'source_id': imp_data['policy']['source_id'],
+            'region_code': '110000',
+            'policy_type': '财政补贴',
+        },
+        files={'file': ('fake.pdf', b'<html>not-a-pdf</html>', 'application/pdf')},
+        headers=auth_headers(admin_token),
+    )
+    assert r_fake_pdf.status_code == 422
+    assert r_fake_pdf.json()['detail']['code'] == 'invalid_file_magic'
 
     # 5. 重复抓取同一 URL 触发 duplicate_url 查重，不落地缓存
     r_dup = client.post(

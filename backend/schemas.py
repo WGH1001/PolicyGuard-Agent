@@ -112,9 +112,9 @@ class EnterpriseCreateRequest(BaseModel):
     region_code: Optional[str] = Field(default=None, max_length=16)
     industry_code: Optional[str] = Field(default=None, max_length=16)
     scale: Optional[str] = Field(default=None, max_length=64)
-    policy_types: list[str] = Field(default_factory=list, max_length=20)
-    keywords: list[str] = Field(default_factory=list, max_length=30)
-    qualifications: list[str] = Field(default_factory=list, max_length=30)
+    policy_types: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    qualifications: list[str] = Field(default_factory=list)
     attributes: dict[str, AttributeState] = Field(default_factory=dict)
 
 
@@ -126,9 +126,9 @@ class EnterpriseUpdateRequest(BaseModel):
     region_code: Optional[str] = Field(default=None, max_length=16)
     industry_code: Optional[str] = Field(default=None, max_length=16)
     scale: Optional[str] = Field(default=None, max_length=64)
-    policy_types: Optional[list[str]] = Field(default=None, max_length=20)
-    keywords: Optional[list[str]] = Field(default=None, max_length=30)
-    qualifications: Optional[list[str]] = Field(default=None, max_length=30)
+    policy_types: Optional[list[str]] = Field(default=None)
+    keywords: Optional[list[str]] = Field(default=None)
+    qualifications: Optional[list[str]] = Field(default=None)
     attributes: Optional[dict[str, AttributeState]] = None
 
 
@@ -137,7 +137,7 @@ class SmartIntakeRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     name: str = Field(min_length=1, max_length=256)
-    intro: Optional[str] = Field(default=None, max_length=2000)
+    intro: Optional[str] = Field(default=None)
 
 
 class ProfileConfirmRequest(BaseModel):
@@ -147,9 +147,9 @@ class ProfileConfirmRequest(BaseModel):
     region_code: str = Field(min_length=1, max_length=16)
     industry_code: str = Field(min_length=1, max_length=16)
     scale: Optional[str] = Field(default=None, max_length=64)
-    policy_types: list[str] = Field(default_factory=list, max_length=20)
-    keywords: list[str] = Field(default_factory=list, max_length=30)
-    qualifications: list[str] = Field(default_factory=list, max_length=30)
+    policy_types: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    qualifications: list[str] = Field(default_factory=list)
     attributes: dict[str, AttributeState] = Field(default_factory=dict)
 
 
@@ -1725,7 +1725,7 @@ class PolicyImportUrlIn(BaseModel):
 class DiscoveryAiSearchIn(BaseModel):
     query: str = Field(min_length=2, max_length=300)
     region_codes: Optional[list[str]] = None
-    max_candidates: int = Field(default=10, ge=1, le=50)
+    max_candidates: int = Field(default=10, ge=1)
 
 
 class DiscoveryAiSearchPlanOut(BaseModel):

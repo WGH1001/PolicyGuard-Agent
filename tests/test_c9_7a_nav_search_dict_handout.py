@@ -75,8 +75,9 @@ def test_file_magic_validation_blocks_disguised_pdf_and_docx() -> None:
 def test_pluggable_search_adapters_site_gov_strict_filter_and_secret_safety(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert _ensure_site_gov_query('北京 软件 补贴') == '北京 软件 补贴 site:gov.cn'
+    assert _ensure_site_gov_query('北京  软件\t补贴') == '北京 软件 补贴'
     assert _ensure_site_gov_query('北京 软件 site:beijing.gov.cn') == '北京 软件 site:beijing.gov.cn'
+    assert _ensure_site_gov_query('   ') == ''
 
     # 1. auto 无配置 -> 安全跳过，无网络请求
     monkeypatch.delenv('DISCOVERY_SEARCH_PROVIDER', raising=False)
@@ -85,12 +86,12 @@ def test_pluggable_search_adapters_site_gov_strict_filter_and_secret_safety(
     links, err = fetch_search_proxy_results('高新技术企业')
     assert links == [] and err is None
 
-    # 2. SearXNG（auto + DISCOVERY_SEARCH_ENDPOINT）
+    # 2. SearXNG（auto + DISCOVERY_SEARCH_ENDPOINT，统一放行官方/科研域名、拦截商业站点）
     c_clients, c_reqs = [], []
     sx_payload = json.dumps({
         'results': [
             {'url': 'https://example.com/a', 'title': '商业网站拦截'},
-            {'url': 'https://www.tsinghua.edu.cn/b.html', 'title': '教育域名拦截'},
+            {'url': 'https://www.tsinghua.edu.cn/b.html', 'title': '高校科研政策放行'},
             {'url': 'https://www.gov.cn/zhengce/202612/demo.html', 'title': '国务院官方政策'},
         ]
     }).encode('utf-8')
@@ -105,11 +106,14 @@ def test_pluggable_search_adapters_site_gov_strict_filter_and_secret_safety(
         ),
     )
     assert sx_err is None
-    assert [x['url'] for x in sx_links] == ['https://www.gov.cn/zhengce/202612/demo.html']
+    assert [x['url'] for x in sx_links] == [
+        'https://www.tsinghua.edu.cn/b.html',
+        'https://www.gov.cn/zhengce/202612/demo.html',
+    ]
     assert c_clients[-1]['trust_env'] is False and c_clients[-1]['follow_redirects'] is False
-    assert 'site:gov.cn' in c_reqs[-1]['params']['q']
+    assert 'site:gov.cn' not in c_reqs[-1]['params']['q']
 
-    # 3. Bocha 商业适配器（仅服务端 Key + Bearer + 严格 *.gov.cn）
+    # 3. Bocha 商业适配器（仅服务端 Key + Bearer + 拦截公众号）
     monkeypatch.setenv('DISCOVERY_SEARCH_PROVIDER', 'bocha')
     monkeypatch.delenv('DISCOVERY_SEARCH_ENDPOINT', raising=False)
     monkeypatch.setenv('DISCOVERY_SEARCH_API_KEY', 'sk-bocha-secret-999')
@@ -138,14 +142,15 @@ def test_pluggable_search_adapters_site_gov_strict_filter_and_secret_safety(
     assert [x['url'] for x in b_links] == ['https://kw.beijing.gov.cn/art1.html']
     assert c_clients[-1]['headers']['Authorization'] == 'Bearer sk-bocha-secret-999'
     assert c_reqs[-1]['url'] == 'https://api.bochaai.com/v1/web-search'
-    assert 'site:gov.cn' in c_reqs[-1]['json']['query']
+    assert c_reqs[-1]['json']['query'] == '北京 研发 补贴'
 
-    # 4. Zhipu 商业适配器（显式 search_engine=search_std + search_query <= 70 截断）
+    # 4. Zhipu 商业适配器（显式 search_engine=search_std + search_query <= 70 截断 + 放行 .org.cn/.gov.cn 拦商业域名）
     monkeypatch.setenv('DISCOVERY_SEARCH_PROVIDER', 'zhipu')
     monkeypatch.setenv('DISCOVERY_SEARCH_API_KEY', 'sk-zhipu-secret-888')
     zhipu_payload = json.dumps({
         'search_result': [
-            {'link': 'https://org.cn/fake', 'title': '非gov拦截'},
+            {'link': 'https://example.com/fake', 'title': '商业域名拦截'},
+            {'link': 'https://www.csc.org.cn/notice.html', 'title': '学会官网放行'},
             {'link': 'https://kjt.ln.gov.cn/zhipu1.html', 'title': '辽宁科技厅通知'},
         ]
     }).encode('utf-8')
@@ -161,11 +166,14 @@ def test_pluggable_search_adapters_site_gov_strict_filter_and_secret_safety(
         ),
     )
     assert z_err is None
-    assert [x['url'] for x in z_links] == ['https://kjt.ln.gov.cn/zhipu1.html']
+    assert [x['url'] for x in z_links] == [
+        'https://www.csc.org.cn/notice.html',
+        'https://kjt.ln.gov.cn/zhipu1.html',
+    ]
     sent_json = c_reqs[-1]['json']
     assert sent_json['search_engine'] == 'search_std'
     assert len(sent_json['search_query']) <= 70
-    assert sent_json['search_query'].endswith('site:gov.cn')
+    assert 'site:gov.cn' not in sent_json['search_query']
 
     # 5. Qianfan 商业适配器 + 异常不泄露 API Key
     monkeypatch.setenv('DISCOVERY_SEARCH_PROVIDER', 'qianfan')

@@ -399,13 +399,15 @@ def test_ai_policy_discovery_agent_tools_dedup_before_step4_and_usage_billing(
     with session_factory() as session:
         assert session.query(m.LlmUsageLog).count() == 0
 
-    # 3. 工具 B（{query} quote_plus 编码）+ 工具 C（DISCOVERY_SEARCH_ENDPOINT 内网 IP 不走 check_host_dns、结果强过滤 *.gov.cn）
+    # 3. 工具 B（{query} quote_plus 编码）+ 工具 C（DISCOVERY_SEARCH_ENDPOINT 内网 IP 不走 check_host_dns、统一放行官方/科研受控域名并拦截商业域名）
     proxy_recorded: list[dict] = []
     proxy_urls: list[str] = []
     searx_payload = json.dumps({
         'results': [
             {'url': 'https://example.com/fake-commercial', 'title': '商业网站假政策'},
-            {'url': 'https://www.tsinghua.edu.cn/notice.html', 'title': '高校网站排除'},
+            {'url': 'https://mp.weixin.qq.com/s/fake-wechat', 'title': '公众号拦截'},
+            {'url': 'https://www.tsinghua.edu.cn/notice.html', 'title': '高校科研政策放行'},
+            {'url': 'https://www.cas.ac.cn/fund.html', 'title': '科研院所基金放行'},
             {'url': 'https://kw.beijing.gov.cn/proxy_ok.html', 'title': '北京市软件和信息安全专项资金通知'},
         ]
     }).encode('utf-8')
@@ -421,7 +423,11 @@ def test_ai_policy_discovery_agent_tools_dedup_before_step4_and_usage_billing(
         http_client_factory=lambda **kw: _SimpleGetClient(proxy_handler, proxy_recorded, **kw),
     )
     assert c_err is None
-    assert [x['url'] for x in c_links] == ['https://kw.beijing.gov.cn/proxy_ok.html']
+    assert [x['url'] for x in c_links] == [
+        'https://www.tsinghua.edu.cn/notice.html',
+        'https://www.cas.ac.cn/fund.html',
+        'https://kw.beijing.gov.cn/proxy_ok.html',
+    ]
     assert proxy_recorded and proxy_recorded[0]['trust_env'] is False and proxy_recorded[0]['follow_redirects'] is False
 
     # 工具 B 站内搜索模板与 HTML/JSON 返回测试
@@ -462,6 +468,16 @@ def test_ai_policy_discovery_agent_tools_dedup_before_step4_and_usage_billing(
         + ('申报截止：2027-09-30。请相关单位按要求在官网提交材料核对条件。' * 5)
         + '</p></body></html>'
     ).encode('utf-8')
+
+    agent_proxy_payload = json.dumps({
+        'results': [
+            {'url': 'https://example.com/fake-commercial', 'title': '商业网站假政策'},
+            {'url': 'https://kw.beijing.gov.cn/proxy_ok.html', 'title': '北京市软件和信息安全专项资金通知'},
+        ]
+    }).encode('utf-8')
+
+    def agent_proxy_handler(_m: str, url: str, params=None, **_kw):
+        return _StreamResp(200, {'content-type': 'application/json'}, [agent_proxy_payload])
 
     agent_routes = {
         'https://kw.beijing.gov.cn/list.html': _StreamResp(200, {'content-type': 'text/html; charset=utf-8'}, [list_html]),
@@ -516,7 +532,7 @@ def test_ai_policy_discovery_agent_tools_dedup_before_step4_and_usage_billing(
             llm_client=llm_ok,
             resolver=lambda h: ['114.114.114.114'],
             http_client_factory=lambda **kw: _StreamHttpClient(lambda _m, u, **_k: agent_routes[u], **kw),
-            proxy_http_client_factory=lambda **kw: _SimpleGetClient(proxy_handler, **kw),
+            proxy_http_client_factory=lambda **kw: _SimpleGetClient(agent_proxy_handler, **kw),
         )
         session.commit()
 
@@ -551,7 +567,7 @@ def test_ai_policy_discovery_agent_tools_dedup_before_step4_and_usage_billing(
             llm_client=llm_dup,
             resolver=lambda h: ['114.114.114.114'],
             http_client_factory=lambda **kw: _StreamHttpClient(lambda _m, u, **_k: agent_routes[u], **kw),
-            proxy_http_client_factory=lambda **kw: _SimpleGetClient(proxy_handler, **kw),
+            proxy_http_client_factory=lambda **kw: _SimpleGetClient(agent_proxy_handler, **kw),
         )
         session.commit()
         assert res2['skipped_llm_extract'] is True
@@ -568,7 +584,7 @@ def test_ai_policy_discovery_agent_tools_dedup_before_step4_and_usage_billing(
             llm_client=llm_budget,
             resolver=lambda h: ['114.114.114.114'],
             http_client_factory=lambda **kw: _StreamHttpClient(lambda _m, u, **_k: agent_routes[u], **kw),
-            proxy_http_client_factory=lambda **kw: _SimpleGetClient(proxy_handler, **kw),
+            proxy_http_client_factory=lambda **kw: _SimpleGetClient(agent_proxy_handler, **kw),
             budget_seconds=0.05,
             time_fn=lambda: next(ticks, 100.0),
         )

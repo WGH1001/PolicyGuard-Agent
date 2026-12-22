@@ -70,9 +70,9 @@ def confirm_profile(
         required=True,
     )
     scale = ent_svc._validate_scale(clean_payload.get('scale'))
-    policy_types = ent_svc._ensure_str_list(clean_payload.get('policy_types'), '政策类型', max_len=20)
-    keywords = ent_svc._ensure_str_list(clean_payload.get('keywords'), '关键词', max_len=30)
-    qualifications = ent_svc._ensure_str_list(clean_payload.get('qualifications'), '已有资质', max_len=30)
+    policy_types = ent_svc._ensure_str_list(clean_payload.get('policy_types'), '政策类型')
+    keywords = ent_svc._ensure_str_list(clean_payload.get('keywords'), '关键词')
+    qualifications = ent_svc._ensure_str_list(clean_payload.get('qualifications'), '已有资质')
     attr_hints = ent_svc._validate_attr_hints(clean_payload.get('attributes'))
 
     attr_status = dict_svc.build_attribute_status(

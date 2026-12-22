@@ -255,6 +255,20 @@ def normalize_scale(raw: Optional[str]) -> Optional[str]:
     return SCALE_ALIASES.get(cleaned)
 
 
+_CONTROL_CHAR_RE = re.compile(r'[\x00-\x1f\x7f]')
+_MEANINGFUL_TAG_RE = re.compile(r'[A-Za-z0-9\u4e00-\u9fff]')
+_CUSTOM_TAG_MAX_LEN = 64
+
+
+def _is_valid_custom_tag(text: str) -> bool:
+    """判定是否为合理非空自定义业务标签（排纯标点、控制字符与超长异常项）。"""
+    if not text or len(text) > _CUSTOM_TAG_MAX_LEN:
+        return False
+    if _CONTROL_CHAR_RE.search(text):
+        return False
+    return bool(_MEANINGFUL_TAG_RE.search(text))
+
+
 def normalize_policy_types(values: Optional[Iterable[str]]) -> list[str]:
     if not values:
         return []
@@ -264,10 +278,14 @@ def normalize_policy_types(values: Optional[Iterable[str]]) -> list[str]:
         if not isinstance(raw, str):
             continue
         cleaned = raw.strip()
+        if not cleaned:
+            continue
         if cleaned in allowed:
             out.append(cleaned)
         elif cleaned in POLICY_TYPE_ALIASES:
             out.append(POLICY_TYPE_ALIASES[cleaned])
+        elif _is_valid_custom_tag(cleaned):
+            out.append(cleaned)
     return _dedupe(out)
 
 
@@ -280,12 +298,16 @@ def normalize_qualifications(values: Optional[Iterable[str]]) -> list[str]:
         if not isinstance(raw, str):
             continue
         cleaned = raw.strip()
+        if not cleaned:
+            continue
         if cleaned in allowed:
             out.append(cleaned)
         elif cleaned in QUALIFICATION_ALIASES:
             out.append(QUALIFICATION_ALIASES[cleaned])
         elif cleaned.lower() in QUALIFICATION_ALIASES:
             out.append(QUALIFICATION_ALIASES[cleaned.lower()])
+        elif _is_valid_custom_tag(cleaned):
+            out.append(cleaned)
     return _dedupe(out)
 
 
@@ -298,12 +320,16 @@ def normalize_keywords(values: Optional[Iterable[str]]) -> list[str]:
         if not isinstance(raw, str):
             continue
         cleaned = raw.strip()
+        if not cleaned:
+            continue
         if cleaned in allowed:
             out.append(cleaned)
         elif cleaned in KEYWORD_ALIASES:
             out.append(KEYWORD_ALIASES[cleaned])
         elif cleaned.lower() in KEYWORD_ALIASES:
             out.append(KEYWORD_ALIASES[cleaned.lower()])
+        elif _is_valid_custom_tag(cleaned):
+            out.append(cleaned)
     return _dedupe(out)
 
 

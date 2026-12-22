@@ -471,12 +471,12 @@ onMounted(() => {
             :value="r.code"
           />
         </el-select>
-        <el-select v-model="aiMaxCandidates" style="width: 118px">
-          <el-option label="最多 10 条" :value="10" />
-          <el-option label="最多 20 条" :value="20" />
-          <el-option label="最多 30 条" :value="30" />
-          <el-option label="最多 50 条" :value="50" />
-        </el-select>
+        <el-input-number
+          v-model="aiMaxCandidates"
+          :min="1"
+          :step="10"
+          style="width: 132px"
+        />
         <el-button type="primary" :loading="aiSearching" @click="handleAiSearch">
           AI 发现政策
         </el-button>
@@ -495,7 +495,7 @@ onMounted(() => {
       <div class="card-hd">
         <div>
           <h4>重点地区官方栏目巡检（国家级 / 北京 / 辽宁 / 沈阳 · {{ channels.length }} 个白名单栏目）</h4>
-          <p>严格限定官方政务网站，逐跳核验访问安全性并先完成正文抽取与查重，确认后再人工勾选入库。</p>
+          <p>严格限定官方及科研受控域名（.gov.cn / .edu.cn / .org.cn / .ac.cn），逐跳核验访问安全性并先完成正文抽取与查重，确认后再人工勾选入库。</p>
         </div>
         <div class="hd-actions">
           <el-button

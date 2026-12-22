@@ -35,11 +35,11 @@ from backend.services.calendar import parse_iso_date
 from backend.services.dictionary import ALLOWED_POLICY_TYPES
 from backend.services.enterprise import EnterpriseServiceError
 from backend.services.policy_guard import LINK_ONLY_LABEL
+from core.policy_fetcher import _validate_file_magic
 from core.source_guard import SourceGuardError, split_text_into_clauses, validate_source_url
 from core.text_normalize import extract_text_bj27, sha256_bytes, sha256_text
 
-MAX_IMPORT_BYTES = 10 * 1024 * 1024  # 10 MB
-ALLOWED_IMPORT_EXTS = ('.html', '.htm', '.txt', '.docx')
+ALLOWED_IMPORT_EXTS = ('.html', '.htm', '.txt', '.md', '.docx', '.pdf')
 ALLOWED_POLICY_STATUSES = ('active', 'closed', 'expired', 'superseded', 'revoked')
 FORBIDDEN_STATUS_FIELDS = frozenset({
     'content_status',
@@ -54,6 +54,7 @@ _MIME_BY_EXT = {
     '.html': 'text/html; charset=utf-8',
     '.htm': 'text/html; charset=utf-8',
     '.txt': 'text/plain; charset=utf-8',
+    '.md': 'text/markdown; charset=utf-8',
     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     '.pdf': 'application/pdf',
 }
@@ -381,14 +382,14 @@ def import_manual_policy(
     allow_verified_pdf: bool = False,
 ) -> dict[str, Any]:
     """手动保底导入单篇官方政策（SHA256 严格去重 + 100% 兼容 C5 检查 11–15）。"""
-    if len(raw_bytes) > MAX_IMPORT_BYTES:
-        raise EnterpriseServiceError(413, 'file_too_large', '上传文件超过 10 MB 上限')
+    if not raw_bytes:
+        raise EnterpriseServiceError(422, 'required_field_missing', '上传文件内容不能为空')
 
     norm_ext = (ext or '').strip().lower()
     if norm_ext not in ALLOWED_IMPORT_EXTS and not (allow_verified_pdf and norm_ext == '.pdf'):
         raise EnterpriseServiceError(
             422, 'unsupported_import_format',
-            '仅支持 .html / .htm / .txt / .docx 格式文件或粘贴正文（不支持 PDF 与扫描件 OCR）',
+            '仅支持 .html / .htm / .txt / .md / .docx / .pdf 格式文件或粘贴正文',
         )
 
     clean_title = (title or '').strip()
@@ -447,12 +448,22 @@ def import_manual_policy(
     eff_to_dt = parse_iso_date(effective_to, 'effective_to')
     dl_dt = parse_iso_date(deadline, 'deadline')
 
+    magic_err = _validate_file_magic(raw_bytes, norm_ext)
+    if magic_err:
+        raise EnterpriseServiceError(422, 'invalid_file_magic', magic_err)
+
     try:
         extracted = extract_text_bj27(raw_bytes, norm_ext)
     except Exception as exc:
         raise EnterpriseServiceError(422, 'unsupported_import_format', f'文件解析失败：{type(exc).__name__}') from exc
 
     if len((extracted or '').strip()) < 20:
+        if norm_ext == '.pdf':
+            raise EnterpriseServiceError(
+                422,
+                'extracted_text_too_short',
+                '未提取到可选中正文（不足 20 字），请确认是否为纯图片扫描件或加密 PDF',
+            )
         raise EnterpriseServiceError(422, 'extracted_text_too_short', '抽取到的政策正文不足 20 字，请确认文件内容完整')
 
     file_sha = sha256_bytes(raw_bytes)

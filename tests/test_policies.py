@@ -141,26 +141,60 @@ def test_manual_import_formats_dedup_check11_and_status_guard(
         client, session_factory, admin_token, reviewer_token, reader_token, auth_headers, tmp_path, monkeypatch,
     )
 
-    # 1) .pdf 拒绝 -> 422 unsupported_import_format
-    pdf_res = client.post(
+    # 1) 合法文本型 .pdf 导入通过（201）；伪造 .pdf 魔数拦截（422 invalid_file_magic）；无文本层 PDF 给扫描件提示
+    import pymupdf
+
+    pdf_doc = pymupdf.open()
+    page = pdf_doc.new_page()
+    page.insert_text(
+        (72, 72),
+        'Article 1 Beijing software and cybersecurity enterprise R&D subsidy notice 2026.',
+        fontsize=12,
+    )
+    valid_pdf_bytes = pdf_doc.tobytes()
+    pdf_doc.close()
+
+    pdf_ok = client.post(
         '/api/policies/import',
-        data={'title': 'PDF测试', 'source_id': 'SRC-BJ-GOV', 'region_code': '110000', 'policy_type': '财政补贴'},
-        files={'file': ('policy.pdf', b'%PDF-1.4 mock', 'application/pdf')},
+        data={'title': '合法文本型PDF政策', 'source_id': 'SRC-BJ-GOV', 'region_code': '110000', 'policy_type': '财政补贴'},
+        files={'file': ('policy.pdf', valid_pdf_bytes, 'application/pdf')},
         headers=ah,
     )
-    assert pdf_res.status_code == 422
-    assert pdf_res.json()['detail']['code'] == 'unsupported_import_format'
+    assert pdf_ok.status_code == 201, pdf_ok.text
+    assert pdf_ok.json()['clause_count'] >= 1
 
-    # 2) 超 10 MB 拒绝 -> 413 file_too_large
-    big_bytes = b'A' * (10 * 1024 * 1024 + 64)
+    fake_pdf = client.post(
+        '/api/policies/import',
+        data={'title': '伪装PDF测试', 'source_id': 'SRC-BJ-GOV', 'region_code': '110000', 'policy_type': '财政补贴'},
+        files={'file': ('fake.pdf', b'<html><body>not a pdf</body></html>', 'application/pdf')},
+        headers=ah,
+    )
+    assert fake_pdf.status_code == 422
+    assert fake_pdf.json()['detail']['code'] == 'invalid_file_magic'
+
+    blank_doc = pymupdf.open()
+    blank_doc.new_page()
+    blank_pdf_bytes = blank_doc.tobytes()
+    blank_doc.close()
+    blank_res = client.post(
+        '/api/policies/import',
+        data={'title': '纯图片空白PDF测试', 'source_id': 'SRC-BJ-GOV', 'region_code': '110000', 'policy_type': '财政补贴'},
+        files={'file': ('scan.pdf', blank_pdf_bytes, 'application/pdf')},
+        headers=ah,
+    )
+    assert blank_res.status_code == 422
+    assert blank_res.json()['detail']['code'] == 'extracted_text_too_short'
+    assert '纯图片扫描件' in blank_res.json()['detail']['message']
+
+    # 2) 超 10 MB 文本不再触发 413 file_too_large 硬拦截
+    big_bytes = ('第一条 北京市科技专项超长政策正文。\n' + 'A' * (10 * 1024 * 1024 + 64)).encode('utf-8')
     big_res = client.post(
         '/api/policies/import',
-        data={'title': '超大文件测试', 'source_id': 'SRC-BJ-GOV', 'region_code': '110000', 'policy_type': '财政补贴'},
+        data={'title': '超10MB大文件放行测试', 'source_id': 'SRC-BJ-GOV', 'region_code': '110000', 'policy_type': '财政补贴'},
         files={'file': ('big.txt', big_bytes, 'text/plain')},
         headers=ah,
     )
-    assert big_res.status_code == 413
-    assert big_res.json()['detail']['code'] == 'file_too_large'
+    assert big_res.status_code == 201, big_res.text
 
     # 3) 停用来源拒绝 -> 409 source_disabled
     dis_res = client.post(
