@@ -543,8 +543,9 @@ def validate_citations(
                 fail_fn=fail,
             )
 
+    has_hard = has_hard_errors(errors)
     review_code: Optional[str] = None
-    if errors and policy is not None and enqueue_review:
+    if has_hard and policy is not None and enqueue_review:
         stmt_rev = (
             select(PolicyReviewTask)
             .where(
@@ -583,8 +584,8 @@ def validate_citations(
         review_code = review.review_code
 
     return {
-        'publishable': not errors,
-        'review_status': 'needs_human_review' if errors else 'auto_checked',
+        'publishable': not has_hard,
+        'review_status': 'needs_human_review' if has_hard else 'auto_checked',
         'policy_id': pid if isinstance(pid, str) else None,
         'profile_id': raw_profile_id if _is_strict_int(raw_profile_id) else None,
         'errors': errors,

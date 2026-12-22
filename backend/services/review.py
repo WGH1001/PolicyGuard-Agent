@@ -457,7 +457,7 @@ def decide_review(
             sections=new_sections,
             citations=new_citations,
             facts=new_facts,
-            errors=[],
+            errors=new_errors,
         )
         _append_history(
             task,
@@ -467,7 +467,7 @@ def decide_review(
             from_status=current_status,
             to_status='approved',
             note=note,
-            errors_count=0,
+            errors_count=len(new_errors),
         )
         _write_audit(
             session, actor, 'review_revised_approved', task.review_code or str(task.id),
@@ -479,7 +479,7 @@ def decide_review(
             'ok': True,
             'review': _serialize_detail(session, task),
             'publishable': True,
-            'errors': [],
+            'errors': new_errors,
             'facts': new_facts,
         }
 

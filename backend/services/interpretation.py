@@ -6,7 +6,7 @@
    严禁扫描全库条款、计算 contrast/evidence_hints 或调用大模型；
 2. 生成路径第一关必须调用 policy_guard.assert_auto_interpretable()，拦截 36 篇 link_only；
 3. 只能走公司 inner 网关（config/models.yaml + STRICT_INNER_MODEL_ONLY），无 Key 明报 503；
-4. 所有草稿必须经 core/citation_gate.validate_citations()，失败必落 pending_review 并入复核队列；
+4. 所有草稿必须经 core/citation_gate.validate_citations()，存在硬错误必落 pending_review 并入复核队列；仅含 fact_semantics_uncertain 软提示时直接发布并保留软提示供详情页温和提醒；
 5. 返回给用户的字典严禁包含 model_env / model_name。
 """
 from __future__ import annotations
@@ -43,7 +43,11 @@ from backend.services.policy_guard import (
     assert_auto_interpretable,
     can_auto_interpret,
 )
-from core.citation_gate import INTERPRETATION_SECTIONS, validate_citations
+from core.citation_gate import (
+    INTERPRETATION_SECTIONS,
+    REVIEW_TYPE_CITATION_FAILED,
+    validate_citations,
+)
 from core.llm_gateway import get_llm_client
 from core.privacy_sanitizer import sanitize_chat_messages
 from core.text_normalize import compute_policy_version, sha256_text
@@ -547,6 +551,41 @@ def generate_interpretation(
         )
         if rev_row is not None:
             rev_row.interpretation_id = interp.id
+
+    if is_pub:
+        # 新版本无硬错误自动发布时，同步收口同租户同政策旧的 pending / needs_revision 复核单（只追加历史，绝不删单）
+        stale_tasks = (
+            session.query(PolicyReviewTask)
+            .filter(
+                PolicyReviewTask.tenant_id == int(tenant_id),
+                PolicyReviewTask.policy_id == policy.policy_id,
+                PolicyReviewTask.review_type == REVIEW_TYPE_CITATION_FAILED,
+                PolicyReviewTask.status.in_(('pending', 'needs_revision')),
+            )
+            .all()
+        )
+        resolver_name = str((actor or {}).get('sub') or 'system')
+        resolver_role = str((actor or {}).get('role') or 'system')
+        for stale in stale_tasks:
+            prev_status = (stale.status or 'pending').strip()
+            existing_hist = list(stale.history) if isinstance(stale.history, list) else []
+            stale.status = 'approved'
+            stale.resolved_at = now
+            stale.resolved_by = resolver_name
+            stale.updated_at = now
+            stale.history = [
+                *existing_hist,
+                {
+                    'at': now.isoformat(),
+                    'actor': resolver_name,
+                    'role': resolver_role,
+                    'action': 'auto_resolved_by_regenerate',
+                    'from_status': prev_status,
+                    'to_status': 'approved',
+                    'note': '重新生成解读已通过引用核验并自动发布，系统同步收口旧待审单',
+                    'error_count': len(gate['errors']),
+                },
+            ]
 
     session.add(AuditLog(
         user_name=str((actor or {}).get('sub') or 'system'),

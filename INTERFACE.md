@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.0.0（2026-12-21）
-> 状态：**C0–C9.12（至 `527999e`）已冻结提交；C9.13（政策问答轻量 ReAct 工具代理与百万 Token 口径统一）已通过审查复核并随本轮冻结提交。**
+> 版本：v1.0.0（2026-12-22）
+> 状态：**C0–C9.13（至 `4e90d20`）已冻结提交；C9.14（政策解读分级发布与人工复核台可视化重构）已通过审查复核并随本轮冻结提交。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -456,6 +456,10 @@ class GateResult:
   - 五个租户隔离确定性工具：`search_policy_clauses`（仅 `full_text` 排 `link_only`，同步汇入引用白名单）、`get_match_breakdown`（`Region`/`Industry` 中文名，零裸编码）、`get_self_check_status`（单一 `full_text` 政策三态统计与缺口）、`search_qa_attachments`（仅查本人绑定附件，`privacy_sanitizer` 脱敏 + 大小写不敏感 `</qa_attachment_sandbox>` 转义）、`web_search_gov`（外部/最新意图 + 单次上限 1 次 + `_resolve_search_provider()` 可用三重门禁，不满足/离线优雅返回 `ok=False` 与 `'当前环境未开启公网政策检索'`，禁伪造 `clause_id` 引文）；所有工具输出限 `<= 1200` 字、预览 `<= 240` 字，零内部 ID 与裸编码；完成后生成 2–3 条确定性上下文推荐追问（`<= 40` 字，零额外 LLM 调用）；
   - 数据持久化、SSE `step` 与前端轨迹：`QaRecord` 新增可空 JSON 列 `react_steps_json`、`suggested_questions_json`（`scripts/migrate_c9_13_react_qa.py` 双库幂等并接入 `scripts/init_prod.py` 第 14 项 `c9_13_react_qa`）；`QaAskIn`/`QaAskStreamIn` 新增可选 `enable_react`；`QaRecordOut` 新增 `react_steps: list[QaReactStepOut]` 与 `suggested_questions: list[str]`（兼容历史 `NULL` 返 `[]`）；`POST /api/qa/ask/stream` 实时推送 `event: step`（`frontend/src/api/sse.ts` 未改，`qaApi.askStream` 分派至 `handlers.onStep`）；新增 `ReActSteps.vue`（预列 `components.d.ts`，流式展开/完成自动折叠，仅展示中文标签与脱敏摘要）与 `QaView.vue` 最新回答底部「推荐追问」胶囊；
   - `config/models.yaml` 百万 Token 口径统一与默认模型切换：`core/llm_gateway.py` 新增 `_PRICING_META_KEYS = frozenset({'currency', 'unit'})`，`_parse_pricing_entry` 优先读取 `prompt_per_1m` / `completion_per_1m` 纯 `Decimal / Decimal('1000')` 精确换算并回退兼容 `prompt` / `completion`；`config/models.yaml` 的 `demo`/`prod` 统一为 `unit: per_1m_tokens` + `*_per_1m`，`prod.models` 切换为 `DeepSeek-V4.1-Flash-1214` 并保留 `DeepSeek-V4.1-Flash-1017` 定价项；`ModelConfigForm.vue` 预设与 placeholder 同步 `DeepSeek-V4.1-Flash-1214`。
+- C9.14 政策解读分级发布与人工复核台可视化重构契约（无数据库迁移）：
+  - 分级发布口径：`core/citation_gate.py::validate_citations` 保持 18 项核验规则、`fact_semantics_uncertain` 错误记录、`semantic_verified=False` 与 `validate_qa_citations` 完全不变，仅在 `has_hard_errors(errors)` 为 `True` 时创建/更新 `PolicyReviewTask`，返回 `publishable: not has_hard` 与 `review_status: 'needs_human_review' if has_hard else 'auto_checked'`；
+  - 复核改写保留软提示与自动收口：`backend/services/review.py::decide_review` 保持 `approve` 硬错误 `409` 防绕过护栏不变，`revise` 在 `gate_result['publishable']` 为 `True` 时通过发布并保留软提示 `new_errors`（写入 `interp.errors` 与响应体，不再硬清 `[]`）；`backend/services/interpretation.py::generate_interpretation` 在新版本无硬错误自动发布（`is_pub=True`）时，同步将同租户（`tenant_id`）、同政策（`policy_id`）、`review_type='citation_validation_failed'` 的既有 `pending`/`needs_revision` 复核单收口为 `approved` 并向 `history` 只追加 `action='auto_resolved_by_regenerate'`（绝不删单）；
+  - 前端温和提醒与复核台可视化重构：`PolicyDetailView.vue` 在 `status === 'published'` 且存在 `fact_semantics_uncertain`（或 `literal_found && !semantic_verified`）时展示非阻断温和提醒条；`AdminReviewView.vue` 彻底移除 `reviseJsonText` 原始 JSON 与英文错误码 tag，队列优先展示「关联政策」与 `YYYY-MM-DD HH:mm` 中文时间，弹窗宽 `980px`（`max-width: 94vw`），严格按 `INTERPRETATION_SECTIONS`（`一句话结论` / `谁可能受影响` / `关键条件与时间` / `下一步建议` / `原文出处`）提供五段可视化编辑、引文与原文并排对照、「一键对齐原文」、中文可搜索条款下拉、「保存修改并重检」、「AI 重新生成解读」与全中文审核历史，并保留 `查看政策详情 →` 与 `route.query.review_id` 源码锚点。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：基于原文与补充材料友好作答，严禁编造引文透出与官方资格结论/承诺，`link_only` 政策显式拦截 `409`。
@@ -486,4 +490,5 @@ class GateResult:
 | C9.10 | 自定义模型参考单价（元 / 百万 Tokens）、逐模型三级回落与历史未定价安全回补 | 已冻结（已提交入库） |
 | C9.11 | 政策问答体验重构、多附件沙盒、非破坏性逐条引文过滤与撤回重生成 | 已冻结（`b209207`） |
 | C9.12 | 全站体验打磨、独立问答会话治理、C9.11 安全加固与 `v1.0.0` 收口 | 已冻结（`527999e`） |
-| C9.13 | 政策问答轻量 ReAct 工具代理、SSE `step`/推荐追问与 `models.yaml` 百万 Token 口径统一 | 已冻结（2026-12-21） |
+| C9.13 | 政策问答轻量 ReAct 工具代理、SSE `step`/推荐追问与 `models.yaml` 百万 Token 口径统一 | 已冻结（`4e90d20`） |
+| C9.14 | 政策解读分级发布、旧待审单只追加收口与人工复核台可视化重构 | 已冻结（2026-12-22） |

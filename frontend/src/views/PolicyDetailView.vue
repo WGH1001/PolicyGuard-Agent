@@ -102,6 +102,14 @@ const orderedSections = computed(() => {
   }))
 })
 
+const softHintCount = computed(() => {
+  const interp = interpretation.value
+  if (!interp || interp.status !== 'published') return 0
+  const softErrs = (interp.errors || []).filter((e) => e.code === 'fact_semantics_uncertain')
+  if (softErrs.length > 0) return softErrs.length
+  return (interp.facts || []).filter((f) => f.literal_found && !f.semantic_verified).length
+})
+
 function clauseParts(cl: PolicyClauseItem): Array<{ text: string; hit: boolean }> {
   const hl = highlighted.value
   if (!hl || hl.clauseKey !== cl.clause_id) {
@@ -546,6 +554,15 @@ watch(currentPolicyId, () => {
                 </div>
               </div>
 
+              <el-alert
+                v-if="softHintCount > 0"
+                type="warning"
+                show-icon
+                :closable="false"
+                class="soft-hint-alert"
+                :title="`提示：本解读包含日期、金额或文号等总结表述（共 ${softHintCount} 处），机器已核验字面出处，请结合下方逐字原文核对语义。`"
+              />
+
               <div class="section-list">
                 <div
                   v-for="sec in orderedSections"
@@ -791,6 +808,10 @@ watch(currentPolicyId, () => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.soft-hint-alert {
   margin-bottom: 12px;
 }
 
