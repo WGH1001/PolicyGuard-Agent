@@ -306,6 +306,18 @@ export interface ProfileConfirmPayload {
 
 export type MatchRelevance = 'strong' | 'possible' | 'low'
 
+export type MatchExportFormat = 'docx' | 'csv'
+
+export interface MatchExportPayload {
+  format?: MatchExportFormat
+  profile_id?: number
+  as_of?: string
+  applicable_only?: boolean
+  tiers?: MatchRelevance[]
+  policy_ids?: string[]
+  keyword?: string
+}
+
 export interface MatchScoreBreakdown {
   region: string
   industry: string

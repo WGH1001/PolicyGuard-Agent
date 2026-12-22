@@ -297,6 +297,16 @@ class MatchSummaryOut(BaseModel):
     elapsed_ms: int = 0
 
 
+class MatchExportIn(BaseModel):
+    format: Literal['docx', 'csv'] = 'docx'
+    profile_id: Optional[int] = None
+    as_of: Optional[str] = None
+    applicable_only: bool = True
+    tiers: Optional[list[Literal['strong', 'possible', 'low']]] = None
+    policy_ids: Optional[list[str]] = None
+    keyword: Optional[str] = None
+
+
 # ── C5: 政策详情、五段解读、引用闸门与人工复核 ────────────────────────────────────
 
 class PolicyClauseOut(BaseModel):

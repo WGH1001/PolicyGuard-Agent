@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus/es/components/message/index'
 import { matchApi } from '@/api'
-import type { MatchItem, MatchResponse } from '@/api/types'
+import type { MatchExportFormat, MatchItem, MatchRelevance, MatchResponse } from '@/api/types'
 import { useProfileStore } from '@/stores/profile'
 import MatchTier from '@/components/MatchTier.vue'
 
@@ -19,6 +20,7 @@ function todayIso(): string {
 
 const loading = ref(false)
 const refreshing = ref(false)
+const exporting = ref(false)
 const errorCode = ref('')
 const errorMessage = ref('')
 
@@ -28,6 +30,36 @@ const selectedTier = ref<'' | 'strong' | 'possible' | 'low'>('')
 const keyword = ref('')
 
 const matchData = ref<MatchResponse | null>(null)
+
+const exportDialogVisible = ref(false)
+const exportApplicableOnly = ref(true)
+const exportTierStrong = ref(true)
+const exportTierPossible = ref(true)
+const exportTierLow = ref(false)
+
+const exportSelectedTiers = computed<MatchRelevance[]>(() => {
+  const list: MatchRelevance[] = []
+  if (exportTierStrong.value) list.push('strong')
+  if (exportTierPossible.value) list.push('possible')
+  if (exportTierLow.value) list.push('low')
+  return list
+})
+
+const estimatedExportCount = computed<number>(() => {
+  const items = matchData.value?.items || []
+  const tiers = new Set(exportSelectedTiers.value)
+  return items.filter((it) => {
+    if (!tiers.has(it.relevance)) return false
+    if (exportApplicableOnly.value && (it.window_closed || it.status !== 'active')) {
+      return false
+    }
+    return true
+  }).length
+})
+
+const exportDisabled = computed<boolean>(
+  () => errorCode.value === 'no_active_enterprise' || errorCode.value === 'profile_not_confirmed',
+)
 
 const strongItems = computed<MatchItem[]>(() =>
   (matchData.value?.items || []).filter((it) => it.relevance === 'strong'),
@@ -111,6 +143,55 @@ function resetFilters(): void {
   void fetchMatches()
 }
 
+async function runBatchExport(
+  format: MatchExportFormat,
+  applicableOnly: boolean,
+  tiers: MatchRelevance[],
+): Promise<void> {
+  if (tiers.length === 0) {
+    ElMessage.warning('请至少勾选一个匹配档位')
+    return
+  }
+  exporting.value = true
+  try {
+    const res = await matchApi.exportBatch({
+      format,
+      as_of: asOf.value || undefined,
+      applicable_only: applicableOnly,
+      tiers,
+      keyword: keyword.value.trim() || undefined,
+    })
+    exportDialogVisible.value = false
+    if (res.count > 0) {
+      ElMessage.success(`已导出 ${res.count} 篇政策（${res.filename}）`)
+    } else {
+      ElMessage.success(`已导出报告（${res.filename}）`)
+    }
+  } catch (err) {
+    ElMessage.error(err instanceof Error && err.message ? err.message : '批量导出有效政策失败')
+  } finally {
+    exporting.value = false
+  }
+}
+
+function handleExportCommand(command: string): void {
+  if (command === 'docx') {
+    void runBatchExport('docx', true, ['strong', 'possible'])
+    return
+  }
+  if (command === 'csv') {
+    void runBatchExport('csv', true, ['strong', 'possible'])
+    return
+  }
+  if (command === 'custom') {
+    exportApplicableOnly.value = true
+    exportTierStrong.value = true
+    exportTierPossible.value = true
+    exportTierLow.value = false
+    exportDialogVisible.value = true
+  }
+}
+
 onMounted(() => {
   void fetchMatches()
 })
@@ -125,10 +206,26 @@ onMounted(() => {
       </div>
       <div class="head-actions">
         <el-button @click="router.push('/enterprises')">切换 / 编辑画像</el-button>
+        <el-dropdown
+          trigger="click"
+          :disabled="exportDisabled || exporting"
+          @command="handleExportCommand"
+        >
+          <el-button :loading="exporting" :disabled="exportDisabled">
+            批量导出有效政策 ▾
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="docx">导出 Word 汇总报告（.docx）</el-dropdown-item>
+              <el-dropdown-item command="csv">导出 Excel 表格（.csv）</el-dropdown-item>
+              <el-dropdown-item command="custom" divided>自定义导出范围…</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button
           type="primary"
           :loading="refreshing"
-          :disabled="errorCode === 'no_active_enterprise' || errorCode === 'profile_not_confirmed'"
+          :disabled="exportDisabled"
           @click="handleRefreshSnapshot"
         >
           重算并保存快照
@@ -332,6 +429,56 @@ onMounted(() => {
     <div class="disclaimer-bar">
       免责说明：本页仅基于企业轻量画像与政策公开元数据/正文执行确定性相关性筛选，不构成申报资格认定，不承诺申报通过，也不替代官方审核；「正文待补充（仅外链）」政策仅展示元数据匹配结果，不生成自动解读。
     </div>
+
+    <el-dialog
+      v-model="exportDialogVisible"
+      title="自定义批量导出范围"
+      width="520px"
+      :close-on-click-modal="false"
+      destroy-on-close
+    >
+      <div class="export-dialog-body">
+        <div class="export-field">
+          <div class="export-label">窗口口径</div>
+          <el-checkbox v-model="exportApplicableOnly">
+            仅导出有效期内可申请政策（自动剔除已截止、已过期、未生效及非现行政策）
+          </el-checkbox>
+        </div>
+        <div class="export-field">
+          <div class="export-label">包含匹配档位（至少勾选 1 项）</div>
+          <div class="export-tier-checks">
+            <el-checkbox v-model="exportTierStrong">强相关</el-checkbox>
+            <el-checkbox v-model="exportTierPossible">可能相关</el-checkbox>
+            <el-checkbox v-model="exportTierLow">较低相关</el-checkbox>
+          </div>
+        </div>
+        <div class="export-meta-box">
+          <div>导出基准日：<strong>{{ asOf }}</strong></div>
+          <div v-if="keyword.trim()">当前关键词筛选：<strong>{{ keyword.trim() }}</strong></div>
+          <div>
+            预计导出约 <strong>{{ estimatedExportCount }}</strong> 篇（以服务端实时窗口校验为准）
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="exportDialogVisible = false">取消</el-button>
+        <el-button
+          :loading="exporting"
+          :disabled="exportSelectedTiers.length === 0"
+          @click="runBatchExport('csv', exportApplicableOnly, exportSelectedTiers)"
+        >
+          导出 Excel（.csv）
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="exporting"
+          :disabled="exportSelectedTiers.length === 0"
+          @click="runBatchExport('docx', exportApplicableOnly, exportSelectedTiers)"
+        >
+          导出 Word（.docx）
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -519,6 +666,42 @@ onMounted(() => {
   font-size: 12px;
   color: var(--mut);
   line-height: 1.6;
+}
+
+.export-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.export-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.export-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--navy);
+}
+
+.export-tier-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.export-meta-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--mut);
 }
 
 @media (max-width: 1000px) {

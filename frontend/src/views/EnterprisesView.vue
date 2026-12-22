@@ -126,7 +126,18 @@ const intakeForm = reactive({
   name: '',
   intro: '',
 })
+const intakeUsedIntro = ref(false)
 const intakeResult = ref<SmartIntakeResponse | null>(null)
+const intakeSourceNotice = computed(() => {
+  if (!intakeResult.value) return ''
+  if (intakeUsedIntro.value) {
+    return '数据来源：基于用户粘贴的公开简介 / 官网摘要抽取，请人工核对后确认入库。'
+  }
+  if (intakeResult.value.provenance?.source === 'tenant_enterprise') {
+    return '数据来源：命中本租户已有企业档案草稿，请核对最新信息后确认。'
+  }
+  return '数据来源：未提供公开简介，仅按企业名称推断（建议补充官网公开简介或人工核对）。'
+})
 const draftEdit = reactive({
   name: '',
   region_code: '' as string | null,
@@ -138,9 +149,10 @@ const draftEdit = reactive({
   activateAfterSave: true,
 })
 
-function openSmartIntake(prefillName = ''): void {
-  intakeForm.name = prefillName
+function openSmartIntake(prefillName?: unknown): void {
+  intakeForm.name = typeof prefillName === 'string' ? prefillName : ''
   intakeForm.intro = ''
+  intakeUsedIntro.value = false
   intakeResult.value = null
   intakeVisible.value = true
 }
@@ -151,12 +163,15 @@ async function runSmartIntake(): Promise<void> {
     ElMessage.warning('请先输入企业名称')
     return
   }
+  const cleanIntro = intakeForm.intro.trim()
+  const usedIntro = Boolean(cleanIntro)
   intakeLoading.value = true
   try {
     const res = await enterpriseApi.smartIntake({
       name: cleanName,
-      intro: intakeForm.intro.trim() || null,
+      intro: cleanIntro || null,
     })
+    intakeUsedIntro.value = usedIntro
     intakeResult.value = res
     draftEdit.name = res.draft.name
     draftEdit.region_code = res.draft.region_code || ''
@@ -404,7 +419,7 @@ onMounted(async () => {
       </div>
 
       <div class="head-actions">
-        <el-button type="primary" @click="openSmartIntake">
+        <el-button type="primary" @click="openSmartIntake()">
           智能建档
         </el-button>
         <el-button @click="openCreateDialog">
@@ -487,7 +502,7 @@ onMounted(async () => {
           v-if="!loading && !loadError && items.length === 0"
           description="当前租户尚未建立任何企业档案，可点击「智能建档」快速录入。"
         >
-          <el-button type="primary" @click="openSmartIntake">立即智能建档</el-button>
+          <el-button type="primary" @click="openSmartIntake()">立即智能建档</el-button>
         </el-empty>
 
         <el-table v-else :data="items" stripe style="width: 100%">
@@ -633,6 +648,14 @@ onMounted(async () => {
             需要人工确认后才入库
           </span>
         </div>
+
+        <el-alert
+          :type="intakeUsedIntro ? 'success' : 'warning'"
+          show-icon
+          :closable="false"
+          :title="intakeSourceNotice"
+          class="dialog-alert"
+        />
 
         <el-alert
           v-if="intakeResult.fallback_reason"

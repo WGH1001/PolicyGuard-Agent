@@ -43,6 +43,7 @@ import type {
   HandoutAvailableListResponse,
   HandoutResponse,
   HealthReadyResponse,
+  MatchExportPayload,
   InterpretationResponse,
   LlmUsageLogListOut,
   LlmUsageQueryParams,
@@ -435,6 +436,28 @@ export const matchApi = {
     return get<MatchSummaryResponse>('/matches/summary', {
       params: asOf ? { as_of: asOf } : undefined,
     })
+  },
+  async exportBatch(payload: MatchExportPayload): Promise<{ count: number; filename: string }> {
+    const fmt = payload.format || 'docx'
+    const fallbackName = `policy_matches_${payload.as_of || 'export'}.${fmt}`
+    try {
+      const response = await http.post<Blob>('/matches/export', payload, {
+        responseType: 'blob',
+        timeout: 60000,
+      })
+      const cdHeader = (response.headers?.['content-disposition'] as string | undefined) || null
+      const filename = parseContentDisposition(cdHeader, fallbackName)
+      downloadBlob(response.data, filename)
+      const rawCount = response.headers?.['x-export-count']
+      const parsedCount = Number.parseInt(String(rawCount ?? ''), 10)
+      return {
+        count: Number.isFinite(parsedCount) && parsedCount >= 0 ? parsedCount : 0,
+        filename,
+      }
+    } catch (err) {
+      const msg = await extractBlobErrorDetail(err, '批量导出有效政策失败')
+      throw new Error(msg)
+    }
   },
 }
 

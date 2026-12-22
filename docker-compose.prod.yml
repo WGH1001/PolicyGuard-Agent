@@ -6,7 +6,7 @@
 
 services:
   app:
-    image: policyguard-agent:${APP_VERSION:-0.1.0}
+    image: policyguard-agent:${APP_VERSION:-1.0.0}
     environment:
       - MODEL_ENV=prod
       - STRICT_INNER_MODEL_ONLY=true

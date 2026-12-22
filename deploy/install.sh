@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 APP_PORT="8084"
+PORT_ARG_SET=0
 HOST_IP=""
 PROD_MODE=0
 SKIP_LOAD=0
@@ -14,6 +15,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --port)
       APP_PORT="${2:?缺少 --port 参数}"
+      PORT_ARG_SET=1
       shift 2
       ;;
     --host)
@@ -137,6 +139,9 @@ else
   echo "[INFO] 检测到已有 .env，保留现有配置不覆盖。"
   EXISTING_PORT="$(grep -E '^APP_PORT=' .env | tail -n1 | cut -d= -f2- | tr -d '\r' || true)"
   if [[ -n "$EXISTING_PORT" ]]; then
+    if [[ "$PORT_ARG_SET" -eq 1 && "$EXISTING_PORT" != "$APP_PORT" ]]; then
+      echo "[NOTICE] 检测到同时传入 --port ${APP_PORT}，但已有 .env 配置 APP_PORT=${EXISTING_PORT}，将以 .env 为准。"
+    fi
     APP_PORT="$EXISTING_PORT"
   fi
 fi
@@ -151,6 +156,8 @@ fi
 if [[ -d "deploy/searxng" ]]; then
   chmod -R a+rwX deploy/searxng || true
 fi
+
+mkdir -p data/pgdata data/redis-data data/storage
 
 echo "[INFO] 正在启动五容器（--no-build）..."
 docker compose "${COMPOSE_ARGS[@]}" up -d --no-build
@@ -175,6 +182,15 @@ docker compose "${COMPOSE_ARGS[@]}" exec -T app python scripts/init_prod.py
 
 echo "[INFO] 正在执行生产安全冒烟..."
 curl -fsS "$READY_URL" | grep -q '"status":"ready"'
+EXPECTED_VERSION="$(grep -E '^APP_VERSION=' .env | tail -n1 | cut -d= -f2- | tr -d '\r' || true)"
+if [[ -z "$EXPECTED_VERSION" ]]; then
+  EXPECTED_VERSION="1.0.0"
+fi
+HEALTH_JSON="$(curl -fsS "http://127.0.0.1:${APP_PORT}/api/health")"
+if ! echo "$HEALTH_JSON" | grep -q "\"version\":\"${EXPECTED_VERSION}\""; then
+  echo "[ERROR] /api/health 版本号核验失败，期望 \"version\":\"${EXPECTED_VERSION}\"，实际返回：${HEALTH_JSON}" >&2
+  exit 1
+fi
 if [[ "$PROD_MODE" -eq 1 ]]; then
   UI_JSON="$(curl -fsS "http://127.0.0.1:${APP_PORT}/api/config/ui")"
   echo "$UI_JSON" | grep -q '"show_demo_login":false'

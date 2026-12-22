@@ -195,6 +195,13 @@ onMounted(() => {
       </div>
     </div>
 
+    <div class="batch-export-guide no-print">
+      <span>需要一次导出本企业全部有效政策？</span>
+      <el-button link type="primary" size="small" @click="router.push('/matches')">
+        前往批量导出 →
+      </el-button>
+    </div>
+
     <!-- 无激活 / 未确认画像引导 -->
     <el-card v-if="!loadingList && errorCode === 'no_active_enterprise'" shadow="never" class="state-card no-print">
       <el-empty description="尚未激活任何企业画像，请先建立并激活企业后再预览一页纸速递。">
@@ -734,6 +741,19 @@ onMounted(() => {
   font-size: 9.5px;
   color: #475569;
   font-weight: 600;
+}
+
+.batch-export-guide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--surface-muted, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+  font-size: 13px;
+  color: var(--ink-muted, #475569);
 }
 
 .footer-meta {

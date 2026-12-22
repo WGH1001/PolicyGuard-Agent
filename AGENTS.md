@@ -59,6 +59,7 @@
 6. **提交信息**：中文一句话说明“做了什么 + 验收结果”，不带 AI 署名；commit 前 `git status -s` 必须匹配卡面白名单。
 7. **跨平台卫生**：UTF-8（无 BOM）+ LF；PowerShell 5.1 不支持 `&&`；库模块静默，不 `print()`。
 8. **前端约定**：Element Plus 深路径按需引入，禁止从根 barrel 导入 `ElMessage` 等；新增组件在 `components.d.ts` 预列；企业浅色风，沿用主基座设计 token。
+9. **版本纪律**：平时功能迭代、体验优化与 Bug 修复一律不递增版本号（保持 `backend/version.py`、`frontend/package.json` 等当前版本不变）；**仅在用户明确要求打包部署包或正式发版时**，才同步推进 `backend/version.py`、`frontend/package.json`、`docker-compose*.yml`、`.env*.example`、`deploy/install.sh` 的版本号。
 
 ## 四、目录速记
 

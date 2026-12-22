@@ -53,13 +53,27 @@ export function downloadBlob(blob: Blob, filename: string): void {
   }, 1000)
 }
 
+function extractDetailMessage(detail: unknown): string | null {
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim()
+  }
+  if (detail && typeof detail === 'object') {
+    const obj = detail as { message?: unknown; code?: unknown }
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return obj.message.trim()
+    }
+  }
+  return null
+}
+
 /**
  * 当 axios responseType='blob' 请求返回 4xx/5xx 时，尝试从错误 Blob 中提取后端 detail 人话提示
+ * 同时兼容字符串 detail 与对象型 { code, message } detail
  */
 export async function extractBlobErrorDetail(err: unknown, defaultMsg: string): Promise<string> {
   const axiosErr = err as {
     response?: {
-      data?: Blob | { detail?: string }
+      data?: Blob | { detail?: unknown; message?: unknown }
     }
     message?: string
   }
@@ -68,15 +82,26 @@ export async function extractBlobErrorDetail(err: unknown, defaultMsg: string): 
   if (resData instanceof Blob) {
     try {
       const text = await resData.text()
-      const parsed = JSON.parse(text) as { detail?: string }
-      if (parsed && typeof parsed.detail === 'string') {
-        return parsed.detail
+      const parsed = JSON.parse(text) as { detail?: unknown; message?: unknown }
+      const fromDetail = extractDetailMessage(parsed?.detail)
+      if (fromDetail) {
+        return fromDetail
+      }
+      if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim()
       }
     } catch {
       // 非 JSON 错误体忽略
     }
-  } else if (resData && typeof resData === 'object' && 'detail' in resData && resData.detail) {
-    return String(resData.detail)
+  } else if (resData && typeof resData === 'object') {
+    const fromDetail = extractDetailMessage((resData as { detail?: unknown }).detail)
+    if (fromDetail) {
+      return fromDetail
+    }
+    const msg = (resData as { message?: unknown }).message
+    if (typeof msg === 'string' && msg.trim()) {
+      return msg.trim()
+    }
   }
 
   return axiosErr?.message || defaultMsg

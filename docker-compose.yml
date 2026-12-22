@@ -7,7 +7,7 @@
 
 services:
   app:
-    image: policyguard-agent:${APP_VERSION:-0.1.0}
+    image: policyguard-agent:${APP_VERSION:-1.0.0}
     build:
       context: .
       dockerfile: Dockerfile
@@ -81,6 +81,9 @@ services:
   redis:
     image: redis:7-alpine
     container_name: policyguard-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - ./data/redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
