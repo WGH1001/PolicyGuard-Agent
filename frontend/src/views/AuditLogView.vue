@@ -41,6 +41,130 @@ const CATEGORY_META: Record<string, { label: string; type: 'info' | 'warning' | 
   other_feature: { label: '其他功能', type: 'info' },
 }
 
+const ACTION_LABELS: Record<string, string> = {
+  login: '用户登录',
+  logout: '退出登录',
+  change_password: '修改密码',
+  create_user: '创建账号',
+  update_user: '编辑账号',
+  reset_password: '重置密码',
+  update_branding: '更新品牌配置',
+  update_security_policy: '更新安全策略',
+  enterprise_create: '新建主体档案',
+  enterprise_update: '编辑主体档案',
+  enterprise_activate: '切换激活主体',
+  enterprise_archive: '归档主体档案',
+  profile_confirm: '确认主体画像',
+  policy_match_refresh: '重算匹配快照',
+  matches_batch_export: '批量导出匹配政策',
+  policy_import: '手动导入政策',
+  policy_status_update: '更新政策状态',
+  interpretation_generate: '生成政策解读',
+  review_decide: '人工复核审批',
+  self_check_submit: '提交适用条件自评',
+  qa_ask: '政策问答提问',
+  qa_citation_filtered: '问答引文过滤',
+  qa_record_delete: '撤回问答记录',
+  qa_session_clear: '清空问答对话',
+  qa_session_delete: '删除问答会话',
+  watchlist_add: '认领关注台账',
+  watchlist_update: '更新关注台账',
+  calendar_sync: '同步申报日历',
+  policy_discovery_patrol: '执行栏目巡检',
+  policy_discovery_ai_search: '执行 AI 政策发现',
+  policy_discovery_import: '候选政策入库',
+  policy_discovery_unblock: '撤回不再推荐',
+  llm_pricing_upsert: '更新模型参考单价',
+  llm_pricing_delete: '恢复默认模型单价',
+  dictionary_create: '新增租户字典项',
+  dictionary_update: '编辑租户字典项',
+  dictionary_toggle: '切换字典项状态',
+}
+
+const DETAIL_KEY_LABELS: Record<string, string> = {
+  format: '格式',
+  as_of: '基准日',
+  applicable_only: '仅有效期内',
+  tiers: '匹配档位',
+  count: '数量',
+  total: '总数',
+  status: '状态',
+  action: '动作',
+  reason: '原因',
+  policy_id: '政策编号',
+  enterprise_id: '主体编号',
+  session_id: '会话编号',
+  record_id: '记录编号',
+  deleted_records: '删除记录数',
+  removed_attachments: '清理附件数',
+  raw_count: '原引文数',
+  kept_count: '保留引文数',
+  errors: '异常项',
+  role: '角色',
+  username: '账号',
+  model_name: '模型',
+}
+
+function actionLabel(action?: string | null): string {
+  const key = (action || '').trim()
+  if (!key) return '-'
+  return ACTION_LABELS[key] || key
+}
+
+function formatAuditDetail(detail?: string | null): string {
+  const raw = (detail || '').trim()
+  if (!raw) return '-'
+
+  // 1. JSON 对象摘要
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        const parts: string[] = []
+        for (const [k, v] of Object.entries(obj)) {
+          if (v === null || v === undefined || v === '') continue
+          const label = DETAIL_KEY_LABELS[k] || k
+          let valStr: string
+          if (typeof v === 'boolean') {
+            valStr = v ? '是' : '否'
+          } else if (Array.isArray(v)) {
+            valStr = v.length > 0 ? v.map((x) => String(x)).join('、') : '无'
+          } else if (typeof v === 'object') {
+            valStr = JSON.stringify(v)
+          } else {
+            valStr = String(v)
+          }
+          parts.push(`${label}: ${valStr}`)
+          if (parts.length >= 5) break
+        }
+        if (parts.length > 0) return parts.join(' · ')
+      }
+    } catch {
+      // 忽略 JSON 解析失败，回落 k=v 或原文
+    }
+  }
+
+  // 2. key=value 逗号/分号串联摘要
+  if (raw.includes('=')) {
+    const tokens = raw.split(/\s*[,;]\s*/).filter(Boolean)
+    const pairs: string[] = []
+    for (const token of tokens) {
+      const idx = token.indexOf('=')
+      if (idx <= 0) continue
+      const k = token.slice(0, idx).trim()
+      const v = token.slice(idx + 1).trim()
+      if (!k || !v) continue
+      const label = DETAIL_KEY_LABELS[k] || k
+      const niceVal = v === 'True' || v === 'true' ? '是' : v === 'False' || v === 'false' ? '否' : v
+      pairs.push(`${label}: ${niceVal}`)
+      if (pairs.length >= 5) break
+    }
+    if (pairs.length >= 2) return pairs.join(' · ')
+  }
+
+  return raw
+}
+
 // ── API 流量日志 ────────────────────────────────────────────────────────────
 const trafficMethodFilter = ref<string>('')
 const trafficPathFilter = ref<string>('')
@@ -277,7 +401,7 @@ onMounted(() => {
       <el-result
         icon="error"
         title="403 权限不足"
-        sub-title="安全审计日志仅限系统管理员（admin）账号访问与检索。当前账号为法务专员，无权查看合规日志。"
+        sub-title="安全审计日志仅限系统管理员（admin）账号访问与检索。当前账号无权查看合规日志。"
       >
         <template #extra>
           <el-button type="primary" @click="router.push('/overview')">
@@ -370,7 +494,7 @@ onMounted(() => {
         <!-- 日志表格卡片 -->
         <div class="cra-card table-card">
           <el-table v-loading="loading" :data="logs" stripe style="width: 100%">
-            <el-table-column prop="id" label="ID" width="60">
+            <el-table-column prop="id" label="ID" width="86">
               <template #default="{ row }">
                 <span class="mono-id">#{{ row.id }}</span>
               </template>
@@ -408,29 +532,37 @@ onMounted(() => {
               </template>
             </el-table-column>
 
-            <el-table-column label="所属租户" width="110">
+            <el-table-column label="所属租户" width="145">
               <template #default="{ row }">
                 <el-tag size="small" effect="plain">{{ getTenantName(row.tenant_id) }}</el-tag>
               </template>
             </el-table-column>
 
-            <el-table-column label="操作类型" min-width="150">
+            <el-table-column label="操作类型" min-width="155">
               <template #default="{ row }">
-                <code class="action-code">{{ row.action }}</code>
+                <el-tooltip :content="row.action || '-'" placement="top">
+                  <span class="action-label-chip">{{ actionLabel(row.action) }}</span>
+                </el-tooltip>
               </template>
             </el-table-column>
 
-            <el-table-column prop="target" label="目标对象" width="120" show-overflow-tooltip>
+            <el-table-column prop="target" label="目标对象" width="130" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="target-txt">{{ row.target || '-' }}</span>
               </template>
             </el-table-column>
 
-            <el-table-column label="变更摘要详情" min-width="180" show-overflow-tooltip>
+            <el-table-column label="变更摘要详情" min-width="200">
               <template #default="{ row }">
-                <span class="detail-truncated">
-                  {{ row.detail || '-' }}
-                </span>
+                <el-tooltip
+                  v-if="row.detail"
+                  :content="row.detail"
+                  placement="top"
+                  :show-after="250"
+                >
+                  <span class="detail-truncated">{{ formatAuditDetail(row.detail) }}</span>
+                </el-tooltip>
+                <span v-else class="detail-truncated">-</span>
               </template>
             </el-table-column>
           </el-table>
@@ -491,7 +623,7 @@ onMounted(() => {
             v-model="trafficStatusFilter"
             placeholder="状态码（如 200/422）"
             clearable
-            style="width: 160px"
+            style="width: 170px"
             @clear="handleTrafficSearch"
             @keyup.enter="handleTrafficSearch"
           />
@@ -522,7 +654,7 @@ onMounted(() => {
 
         <div class="cra-card table-card">
           <el-table v-loading="trafficLoading" :data="trafficLogs" stripe style="width: 100%">
-            <el-table-column prop="id" label="ID" width="60">
+            <el-table-column prop="id" label="ID" width="86">
               <template #default="{ row }">
                 <span class="mono-id">#{{ row.id }}</span>
               </template>
@@ -570,7 +702,7 @@ onMounted(() => {
                 <span>{{ row.user_name || '匿名' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="所属租户" width="110">
+            <el-table-column label="所属租户" width="145">
               <template #default="{ row }">
                 <span class="target-txt">{{ row.tenant_id != null ? getTenantName(row.tenant_id) : '-' }}</span>
               </template>
@@ -661,6 +793,7 @@ onMounted(() => {
   font-family: Consolas, monospace;
   color: var(--mut);
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .mono-time {
@@ -678,6 +811,17 @@ onMounted(() => {
   border-radius: 4px;
 }
 
+.action-label-chip {
+  display: inline-block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--navy);
+  background: #f1f5f9;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: default;
+}
+
 .target-txt {
   font-family: Consolas, monospace;
   font-size: 12px;
@@ -692,7 +836,6 @@ onMounted(() => {
   white-space: nowrap;
   font-size: 12px;
   color: var(--txt-sec);
-  font-family: Consolas, monospace;
 }
 
 .pagination-bar {

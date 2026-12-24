@@ -62,6 +62,29 @@ _MIME_BY_EXT = {
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
+_POLICY_TITLE_DUP_SUFFIX_RE = re.compile(
+    r'(?:政策解读|政策文件|通知公告|政策动态)[_\-\u2014\u2013\s]+(?:政策解读|政策文件|通知公告|政策动态)\s*$'
+)
+_POLICY_TITLE_SEP_SUFFIX_RE = re.compile(
+    r'(?:\s*[_\-\u2014\u2013|/·•]+\s*)(?:政策文件|政策解读|通知公告|政策动态|政务公开|信息公开|最新政策|政策原文)\s*$'
+)
+
+
+def clean_policy_title(title: Optional[str]) -> str:
+    """剥离政策标题末尾冗余栏目脏后缀（如 _政策文件、_政策解读、政策解读_政策解读、- 政策文件、__通知公告）。"""
+    raw = (title or '').strip()
+    if not raw:
+        return ''
+    cur = raw
+    for _ in range(6):
+        nxt = _POLICY_TITLE_DUP_SUFFIX_RE.sub('', cur).strip()
+        nxt = _POLICY_TITLE_SEP_SUFFIX_RE.sub('', nxt).strip()
+        nxt = nxt.rstrip('_-—–|').strip()
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur if cur else raw
+
 
 def _storage_root() -> Path:
     env_storage = (os.environ.get('PI_STORAGE_ROOT') or '').strip()
@@ -393,7 +416,7 @@ def import_manual_policy(
             '仅支持 .html / .htm / .txt / .md / .docx / .pdf 格式文件或粘贴正文',
         )
 
-    clean_title = (title or '').strip()
+    clean_title = clean_policy_title(title)
     if not clean_title:
         raise EnterpriseServiceError(422, 'required_field_missing', '政策标题不能为空')
 

@@ -39,6 +39,7 @@ const batchErrorSummary = ref('')
 
 const selectedChannelIds = ref<string[]>([])
 const regionTab = ref<string>('')
+const subjectTab = ref<'all' | 'enterprise' | 'research_team'>('all')
 const activeView = ref<'pool' | 'ignored'>('pool')
 const statusFilter = ref<string>('pending')
 const regionFilter = ref<string>('')
@@ -127,9 +128,23 @@ function formatRegionLabel(token: string): string {
   return regionNameMap.value[token] || token
 }
 
+function isResearchChannel(ch: DiscoveryChannelItem): boolean {
+  const subs = ch.target_subjects || []
+  return subs.includes('research_team') || subs.includes('consortium')
+}
+
 const filteredChannels = computed(() => {
-  if (!regionTab.value) return channels.value
-  return channels.value.filter((c) => c.region_code === regionTab.value)
+  return channels.value.filter((c) => {
+    if (regionTab.value && c.region_code !== regionTab.value) return false
+    if (subjectTab.value === 'research_team') {
+      return isResearchChannel(c)
+    }
+    if (subjectTab.value === 'enterprise') {
+      const subs = c.target_subjects || []
+      return subs.length === 0 || subs.includes('enterprise') || subs.includes('consortium')
+    }
+    return true
+  })
 })
 
 const latestRun = computed(() => runs.value[0] || null)
@@ -525,6 +540,11 @@ onMounted(() => {
           <el-radio-button value="210000">辽宁省</el-radio-button>
           <el-radio-button value="210100">沈阳市</el-radio-button>
         </el-radio-group>
+        <el-radio-group v-model="subjectTab" size="small">
+          <el-radio-button value="all">全部主体</el-radio-button>
+          <el-radio-button value="enterprise">企业</el-radio-button>
+          <el-radio-button value="research_team">科研团队</el-radio-button>
+        </el-radio-group>
         <el-button size="small" @click="fetchChannelsAndRuns">刷新状态</el-button>
       </div>
 
@@ -538,7 +558,17 @@ onMounted(() => {
         >
           <div class="ch-top">
             <span class="ch-name">{{ ch.source_name }}</span>
-            <el-tag size="small" effect="plain">{{ ch.region_name }}</el-tag>
+            <div class="ch-tags">
+              <el-tag
+                v-if="isResearchChannel(ch)"
+                size="small"
+                type="success"
+                effect="light"
+              >
+                科研/基金
+              </el-tag>
+              <el-tag size="small" effect="plain">{{ ch.region_name }}</el-tag>
+            </div>
           </div>
           <div class="ch-meta">
             <span>{{ ch.default_policy_type }}</span>
@@ -915,6 +945,13 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
   gap: 6px;
+}
+
+.ch-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .ch-name {

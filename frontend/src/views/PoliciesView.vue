@@ -10,6 +10,7 @@ import type {
   PolicyVersionsResponse,
 } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 import ClauseDiffDrawer from '@/components/ClauseDiffDrawer.vue'
 
 const router = useRouter()
@@ -584,9 +585,9 @@ onMounted(() => {
                 :to="`/policies/${encodeURIComponent(item.policy_id)}`"
                 class="policy-title"
               >
-                {{ item.title }}
+                {{ cleanPolicyTitle(item.title) }}
               </router-link>
-              <span v-else class="policy-title is-static">{{ item.title }}</span>
+              <span v-else class="policy-title is-static">{{ cleanPolicyTitle(item.title) }}</span>
 
               <el-tag :type="statusTagType(item.status)" size="small" effect="dark">
                 {{ STATUS_LABELS[item.status] || item.status }}

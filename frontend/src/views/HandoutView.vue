@@ -3,15 +3,24 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { handoutApi } from '@/api'
-import type { HandoutAvailableItem, HandoutResponse } from '@/api/types'
+import type {
+  HandoutAvailableItem,
+  HandoutBatchResponse,
+  HandoutResponse,
+  MatchRelevance,
+} from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
+import { useProfileStore } from '@/stores/profile'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const profileStore = useProfileStore()
 
 const loadingList = ref(false)
 const loadingHandout = ref(false)
+const loadingBatch = ref(false)
 const availableItems = ref<HandoutAvailableItem[]>([])
 const selectedPolicyId = ref('')
 const selectedAvailableId = computed(() =>
@@ -20,8 +29,25 @@ const selectedAvailableId = computed(() =>
     : '',
 )
 const handout = ref<HandoutResponse | null>(null)
+const batchData = ref<HandoutBatchResponse | null>(null)
+const showSkipped = ref(false)
 const errorCode = ref('')
 const errorMessage = ref('')
+
+const isBatchMode = computed(() => route.query.batch === '1' || route.query.batch === 'true')
+
+const activeSubjectType = computed(() => {
+  if (isBatchMode.value && batchData.value?.enterprise.subject_type) {
+    return batchData.value.enterprise.subject_type
+  }
+  if (!isBatchMode.value && handout.value?.enterprise.subject_type) {
+    return handout.value.enterprise.subject_type
+  }
+  return profileStore.activeProfile?.subject_type || 'enterprise'
+})
+
+const isResearchSubject = computed(() => activeSubjectType.value === 'research_team')
+const subjectNoun = computed(() => (isResearchSubject.value ? '科研团队' : '企业'))
 
 const STATUS_LABELS: Record<string, string> = {
   active: '现行有效',
@@ -42,20 +68,21 @@ function formatNowWatermark(rawIso?: string | null): string {
   return `${y}-${m}-${d} ${hh}:${mm}`
 }
 
-const watermarkText = computed(() => {
-  const entName = handout.value?.enterprise.name || '策衡预审'
+function watermarkTextFor(sheet: HandoutResponse | null): string {
+  const entName = sheet?.enterprise.name || '策衡预审'
   const userName = authStore.user?.display_name || authStore.user?.username || '用户'
-  const ts = formatNowWatermark(handout.value?.generated_at)
+  const ts = formatNowWatermark(sheet?.generated_at)
   return `${entName} · ${userName} · ${ts}`
-})
+}
 
+const watermarkText = computed(() => watermarkTextFor(handout.value))
 const watermarkTiles = computed(() => Array.from({ length: 18 }, (_, i) => i))
 
-const dedupedCitations = computed(() => {
-  const raw = handout.value?.citations || []
+function dedupeCitations(raw: HandoutResponse['citations'] | undefined): HandoutResponse['citations'] {
+  const list = raw || []
   const seen = new Set<string>()
-  const out: typeof raw = []
-  for (const c of raw) {
+  const out: HandoutResponse['citations'] = []
+  for (const c of list) {
     const key = `${c.clause_no || ''}::${c.quote || ''}`
     if (seen.has(key)) continue
     seen.add(key)
@@ -63,7 +90,9 @@ const dedupedCitations = computed(() => {
     if (out.length >= 8) break
   }
   return out
-})
+}
+
+const dedupedCitations = computed(() => dedupeCitations(handout.value?.citations))
 
 function safeExternalUrl(url: string | null | undefined): string | null {
   if (!url) return null
@@ -130,13 +159,69 @@ async function fetchAvailable(): Promise<void> {
   }
 }
 
+async function fetchBatch(): Promise<void> {
+  loadingBatch.value = true
+  errorCode.value = ''
+  errorMessage.value = ''
+  showSkipped.value = false
+  try {
+    const rawPids = typeof route.query.policy_ids === 'string' ? route.query.policy_ids : ''
+    const pids = rawPids
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const rawTiers = typeof route.query.tiers === 'string' ? route.query.tiers : 'strong,possible'
+    const tiers = rawTiers
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s): s is MatchRelevance => s === 'strong' || s === 'possible' || s === 'low')
+    const asOf = typeof route.query.as_of === 'string' && route.query.as_of.trim()
+      ? route.query.as_of.trim()
+      : undefined
+    const kw = typeof route.query.keyword === 'string' && route.query.keyword.trim()
+      ? route.query.keyword.trim()
+      : undefined
+    const applicableOnly = route.query.applicable_only !== '0' && route.query.applicable_only !== 'false'
+
+    batchData.value = await handoutApi.batch(
+      pids.length > 0
+        ? { policy_ids: pids }
+        : {
+            as_of: asOf,
+            applicable_only: applicableOnly,
+            tiers: tiers.length > 0 ? tiers : ['strong', 'possible'],
+            keyword: kw,
+          },
+    )
+  } catch (err) {
+    batchData.value = null
+    const parsed = extractError(err, '批量加载一页纸速递失败')
+    errorCode.value = parsed.code
+    errorMessage.value = parsed.message
+  } finally {
+    loadingBatch.value = false
+  }
+}
+
 function handlePolicyChange(val: string): void {
   if (!val) return
   void router.replace({ path: '/handout', query: { policy_id: val } })
   void fetchHandout(val)
 }
 
+function exitBatchMode(): void {
+  void router.replace({ path: '/handout' })
+}
+
 function handlePrint(): void {
+  if (isBatchMode.value) {
+    if (!batchData.value || batchData.value.published_count === 0) {
+      ElMessage.warning('当前暂无可打印的已发布解读')
+      return
+    }
+    window.print()
+    return
+  }
   if (!handout.value || handout.value.status !== 'published') {
     ElMessage.warning('仅已发布解读支持打印一页纸速递')
     return
@@ -144,19 +229,35 @@ function handlePrint(): void {
   window.print()
 }
 
+function sheetResearchMeta(sheet: HandoutResponse) {
+  return sheet.enterprise.subject_type === 'research_team' ? sheet.enterprise.research_meta || null : null
+}
+
 watch(
-  () => route.query.policy_id,
-  (val) => {
-    const nextPid = typeof val === 'string' ? val.trim() : ''
-    if (nextPid && nextPid !== selectedPolicyId.value) {
+  () => [route.query.batch, route.query.policy_id, route.query.tiers, route.query.as_of, route.query.keyword, route.query.applicable_only, route.query.policy_ids] as const,
+  ([batchFlag, pid]) => {
+    if (batchFlag === '1' || batchFlag === 'true') {
+      void fetchBatch()
+      return
+    }
+    const nextPid = typeof pid === 'string' ? pid.trim() : ''
+    if (availableItems.value.length === 0) {
+      void fetchAvailable()
+    } else if (nextPid && nextPid !== selectedPolicyId.value) {
       selectedPolicyId.value = nextPid
       void fetchHandout(nextPid)
+    } else if (!nextPid && !handout.value) {
+      void fetchAvailable()
     }
   },
 )
 
 onMounted(() => {
-  void fetchAvailable()
+  if (isBatchMode.value) {
+    void fetchBatch()
+  } else {
+    void fetchAvailable()
+  }
 })
 </script>
 
@@ -164,53 +265,66 @@ onMounted(() => {
   <div class="handout-page">
     <div class="page-head no-print">
       <div>
-        <h2>一页纸政策速递</h2>
-        <p>仅压缩展示已通过引用核验并发布的政策解读，支持防伪倾斜水印、离线原文二维码与 A4 单页打印。</p>
+        <h2>{{ isBatchMode ? '批量一页纸政策速递（合并打印）' : '一页纸政策速递' }}</h2>
+        <p>仅压缩展示已通过引用核验并发布的政策解读，支持防伪倾斜水印、离线原文二维码与 A4 分页打印。</p>
       </div>
       <div class="head-actions">
-        <el-select
-          :model-value="selectedAvailableId"
-          size="small"
-          filterable
-          placeholder="选择已发布解读政策"
-          style="width: 300px"
-          :loading="loadingList"
-          @change="handlePolicyChange"
-        >
-          <el-option
-            v-for="item in availableItems"
-            :key="item.policy_id"
-            :label="item.title"
-            :value="item.policy_id"
-          />
-        </el-select>
-        <el-button
-          type="primary"
-          size="small"
-          :disabled="!handout || handout.status !== 'published'"
-          @click="handlePrint"
-        >
-          打印 / 另存 A4 PDF
-        </el-button>
+        <template v-if="isBatchMode">
+          <el-button size="small" @click="exitBatchMode">返回单篇预览</el-button>
+          <el-button
+            type="primary"
+            size="small"
+            :disabled="!batchData || batchData.published_count === 0"
+            @click="handlePrint"
+          >
+            打印 / 另存为批量 PDF
+          </el-button>
+        </template>
+        <template v-else>
+          <el-select
+            :model-value="selectedAvailableId"
+            size="small"
+            filterable
+            placeholder="选择已发布解读政策"
+            style="width: 300px"
+            :loading="loadingList"
+            @change="handlePolicyChange"
+          >
+            <el-option
+              v-for="item in availableItems"
+              :key="item.policy_id"
+              :label="cleanPolicyTitle(item.title)"
+              :value="item.policy_id"
+            />
+          </el-select>
+          <el-button
+            type="primary"
+            size="small"
+            :disabled="!handout || handout.status !== 'published'"
+            @click="handlePrint"
+          >
+            打印 / 另存 A4 PDF
+          </el-button>
+        </template>
       </div>
     </div>
 
     <div class="batch-export-guide no-print">
-      <span>需要一次导出本企业全部有效政策？</span>
+      <span>需要一次导出本{{ subjectNoun }}全部有效政策？</span>
       <el-button link type="primary" size="small" @click="router.push('/matches')">
         前往批量导出 →
       </el-button>
     </div>
 
     <!-- 无激活 / 未确认画像引导 -->
-    <el-card v-if="!loadingList && errorCode === 'no_active_enterprise'" shadow="never" class="state-card no-print">
-      <el-empty description="尚未激活任何企业画像，请先建立并激活企业后再预览一页纸速递。">
-        <el-button type="primary" @click="router.push('/enterprises')">前往企业画像</el-button>
+    <el-card v-if="!loadingList && !loadingBatch && errorCode === 'no_active_enterprise'" shadow="never" class="state-card no-print">
+      <el-empty description="尚未激活任何主体画像，请先建立并激活企业或科研团队后再预览一页纸速递。">
+        <el-button type="primary" @click="router.push('/enterprises')">前往主体画像</el-button>
       </el-empty>
     </el-card>
 
-    <el-card v-else-if="!loadingList && errorCode === 'profile_not_confirmed'" shadow="never" class="state-card no-print">
-      <el-empty description="当前激活企业画像尚未完成确认，请先确认后再预览一页纸速递。">
+    <el-card v-else-if="!loadingList && !loadingBatch && errorCode === 'profile_not_confirmed'" shadow="never" class="state-card no-print">
+      <el-empty :description="`当前激活${subjectNoun}画像尚未完成确认，请先确认后再预览一页纸速递。`">
         <el-button type="primary" @click="router.push('/enterprises')">前往确认画像</el-button>
       </el-empty>
     </el-card>
@@ -224,7 +338,183 @@ onMounted(() => {
       :title="errorMessage"
     />
 
-    <!-- absent 状态：严禁拼凑 -->
+    <!-- 批量合并打印模式 -->
+    <template v-else-if="isBatchMode">
+      <div v-loading="loadingBatch" class="batch-container">
+        <div v-if="batchData" class="batch-summary-bar no-print">
+          <div class="batch-summary-main">
+            <strong>
+              共 {{ batchData.published_count }} 篇已发布解读可合并打印（另有 {{ batchData.skipped_count }} 篇尚未生成解读已自动跳过）
+            </strong>
+            <el-button
+              v-if="batchData.skipped.length > 0"
+              link
+              type="primary"
+              size="small"
+              @click="showSkipped = !showSkipped"
+            >
+              {{ showSkipped ? '收起已跳过清单' : `查看已跳过清单（${batchData.skipped.length}）` }}
+            </el-button>
+          </div>
+          <div v-if="showSkipped && batchData.skipped.length > 0" class="skipped-list">
+            <div v-for="sk in batchData.skipped" :key="sk.policy_id" class="skipped-row">
+              <span class="skipped-title">{{ cleanPolicyTitle(sk.title) }}</span>
+              <el-tag size="small" type="warning" effect="plain">{{ sk.reason_label }}</el-tag>
+              <el-button
+                v-if="sk.absent_reason !== 'link_only' && sk.absent_reason !== 'policy_not_found'"
+                link
+                type="primary"
+                size="small"
+                @click="router.push(`/policies/${encodeURIComponent(sk.policy_id)}`)"
+              >
+                去生成解读 →
+              </el-button>
+            </div>
+          </div>
+        </div>
+
+        <el-card
+          v-if="!loadingBatch && batchData && batchData.items.length === 0"
+          shadow="never"
+          class="state-card no-print"
+        >
+          <el-empty :description="`当前筛选范围内暂无已审核发布的五段式解读，请先进入政策详情页生成并发布。`">
+            <el-button type="primary" @click="router.push('/matches')">返回政策匹配雷达</el-button>
+          </el-empty>
+        </el-card>
+
+        <div v-else-if="batchData && batchData.items.length > 0" class="a4-wrap batch-wrap">
+          <article
+            v-for="sheet in batchData.items"
+            :key="sheet.policy.policy_id"
+            class="a4-sheet batch-sheet"
+          >
+            <div class="watermark-layer" aria-hidden="true">
+              <span v-for="idx in watermarkTiles" :key="idx" class="watermark-tile">
+                {{ watermarkTextFor(sheet) }}
+              </span>
+            </div>
+
+            <header class="sheet-header">
+              <div class="sheet-brand">
+                <div class="brand-line">
+                  <span class="mini-logo">策</span>
+                  <span class="brand-name">策衡 · 一页纸政策预审速递</span>
+                </div>
+                <h1 class="sheet-title">{{ cleanPolicyTitle(sheet.policy.title) }}</h1>
+                <div class="header-tags">
+                  <span class="sheet-badge" :class="sheet.policy.is_non_active ? 'danger' : 'ok'">
+                    {{ STATUS_LABELS[sheet.policy.status] || sheet.policy.status }}
+                    <template v-if="sheet.policy.status_marker"> · {{ sheet.policy.status_marker }}</template>
+                  </span>
+                  <span v-if="sheet.policy.region_name" class="sheet-badge plain">{{ sheet.policy.region_name }}</span>
+                  <span v-if="sheet.policy.policy_type" class="sheet-badge plain">{{ sheet.policy.policy_type }}</span>
+                </div>
+                <div class="meta-strip">
+                  <span v-if="sheet.policy.issuer">发文机关：{{ sheet.policy.issuer }}</span>
+                  <span v-if="sheet.policy.document_no">文号：{{ sheet.policy.document_no }}</span>
+                  <span v-if="sheet.policy.published_at">发布：{{ sheet.policy.published_at }}</span>
+                  <span v-if="sheet.policy.effective_from">生效：{{ sheet.policy.effective_from }}</span>
+                  <span v-if="sheet.policy.effective_to">失效：{{ sheet.policy.effective_to }}</span>
+                  <span v-if="sheet.policy.deadline">截止：{{ sheet.policy.deadline }}</span>
+                </div>
+              </div>
+
+              <div class="qr-box">
+                <img
+                  v-if="sheet.qr_data_uri"
+                  :src="sheet.qr_data_uri"
+                  alt="官方原文二维码"
+                  class="qr-img"
+                />
+                <div v-else class="qr-fallback">暂无可用二维码</div>
+                <div class="qr-caption">扫码直达官方原文</div>
+              </div>
+            </header>
+
+            <section class="ent-strip">
+              <div class="ent-item">
+                <span class="k">{{ sheet.enterprise.subject_type === 'research_team' ? '面向科研团队：' : '面向企业：' }}</span>
+                <strong>{{ sheet.enterprise.name }}</strong>
+              </div>
+              <div v-if="sheet.enterprise.region_name" class="ent-item">
+                <span class="k">所在地区：</span>{{ sheet.enterprise.region_name }}
+              </div>
+              <div v-if="sheet.enterprise.industry_name" class="ent-item">
+                <span class="k">所属行业：</span>{{ sheet.enterprise.industry_name }}
+              </div>
+              <template v-if="sheetResearchMeta(sheet)">
+                <div v-if="sheetResearchMeta(sheet)?.leader_name" class="ent-item">
+                  <span class="k">学术带头人：</span>
+                  {{ sheetResearchMeta(sheet)?.leader_name }}
+                  <template v-if="sheetResearchMeta(sheet)?.leader_title">（{{ sheetResearchMeta(sheet)?.leader_title }}）</template>
+                </div>
+                <div v-if="sheetResearchMeta(sheet)?.research_fields?.length" class="ent-item ent-wide">
+                  <span class="k">研究方向：</span>{{ sheetResearchMeta(sheet)?.research_fields?.join('、') }}
+                </div>
+                <div v-if="sheetResearchMeta(sheet)?.collab_enterprises?.length" class="ent-item ent-wide">
+                  <span class="k">协同企业：</span>{{ sheetResearchMeta(sheet)?.collab_enterprises?.join('、') }}
+                </div>
+              </template>
+              <template v-else>
+                <div v-if="sheet.enterprise.scale" class="ent-item">
+                  <span class="k">企业规模：</span>{{ sheet.enterprise.scale }}
+                </div>
+                <div v-if="sheet.enterprise.qualifications.length" class="ent-item ent-wide">
+                  <span class="k">已有资质：</span>{{ sheet.enterprise.qualifications.join('、') }}
+                </div>
+              </template>
+            </section>
+
+            <section class="sections-grid">
+              <div v-for="sec in sheet.sections" :key="sec.section" class="sec-box">
+                <h3>{{ sec.section }}</h3>
+                <p>{{ sec.content || '—' }}</p>
+              </div>
+            </section>
+
+            <section
+              v-if="sheet.self_check && (sheet.self_check.no_items.length || sheet.self_check.uncertain_items.length)"
+              class="gaps-box"
+            >
+              <h3>自评待补项摘要（第 {{ sheet.self_check.version_no }} 版，仅列「否」与「不确定」）</h3>
+              <div class="gaps-list">
+                <div v-for="(it, idx) in sheet.self_check.no_items" :key="`no-${idx}`" class="gap-row">
+                  <span class="gap-pill no">否</span>
+                  <span class="gap-loc">{{ it.article_locator }}</span>
+                  <span class="gap-txt">{{ it.quote }}</span>
+                </div>
+                <div v-for="(it, idx) in sheet.self_check.uncertain_items" :key="`unc-${idx}`" class="gap-row">
+                  <span class="gap-pill unc">不确定</span>
+                  <span class="gap-loc">{{ it.article_locator }}</span>
+                  <span class="gap-txt">{{ it.quote }}</span>
+                </div>
+              </div>
+            </section>
+
+            <section v-if="dedupeCitations(sheet.citations).length" class="cites-box">
+              <h3>核验原文出处摘录</h3>
+              <div class="cite-items">
+                <div v-for="(c, idx) in dedupeCitations(sheet.citations)" :key="idx" class="cite-row">
+                  <span class="cite-tag">{{ c.clause_no }}<template v-if="c.status_marker"> {{ c.status_marker }}</template></span>
+                  <span class="cite-quote">「{{ c.quote }}」</span>
+                </div>
+              </div>
+            </section>
+
+            <footer class="sheet-footer">
+              <div class="disclaimer-line">{{ sheet.disclaimer }}</div>
+              <div class="footer-meta">
+                <span v-if="sheet.published_at">解读发布于：{{ sheet.published_at.replace('T', ' ').slice(0, 16) }}</span>
+                <span>生成于：{{ formatNowWatermark(sheet.generated_at) }}</span>
+              </div>
+            </footer>
+          </article>
+        </div>
+      </div>
+    </template>
+
+    <!-- 单篇模式：absent 状态（严禁拼凑） -->
     <el-card
       v-else-if="handout && handout.status === 'absent'"
       v-loading="loadingHandout"
@@ -233,7 +523,7 @@ onMounted(() => {
     >
       <el-empty :description="handout.message || '暂无已发布解读，请先前往政策详情页生成并完成核验'">
         <div class="absent-meta">
-          <strong>{{ handout.policy.title }}</strong>
+          <strong>{{ cleanPolicyTitle(handout.policy.title) }}</strong>
           <el-tag v-if="handout.absent_reason === 'link_only'" type="warning" size="small" effect="plain">
             正文待补充（仅外链）
           </el-tag>
@@ -262,19 +552,19 @@ onMounted(() => {
       </el-empty>
     </el-card>
 
-    <!-- 当前企业下暂无任何已发布解读 -->
+    <!-- 当前主体下暂无任何已发布解读 -->
     <el-card
       v-else-if="!loadingList && !loadingHandout && !selectedPolicyId"
       shadow="never"
       class="state-card no-print"
     >
-      <el-empty description="当前企业下暂无已审核发布的五段式解读，请先从「匹配结果」进入政策详情生成并发布。">
+      <el-empty :description="`当前${subjectNoun}下暂无已审核发布的五段式解读，请先从「匹配结果」进入政策详情生成并发布。`">
         <el-button type="primary" @click="router.push('/matches')">前往政策匹配雷达</el-button>
         <el-button @click="router.push('/policies')">浏览政策库</el-button>
       </el-empty>
     </el-card>
 
-    <!-- A4 一页纸正文（带倾斜水印 + 离线二维码） -->
+    <!-- 单篇 A4 一页纸正文（带倾斜水印 + 离线二维码） -->
     <div v-else-if="handout && handout.status === 'published'" v-loading="loadingHandout" class="a4-wrap">
       <article class="a4-sheet">
         <div class="watermark-layer" aria-hidden="true">
@@ -289,7 +579,7 @@ onMounted(() => {
               <span class="mini-logo">策</span>
               <span class="brand-name">策衡 · 一页纸政策预审速递</span>
             </div>
-            <h1 class="sheet-title">{{ handout.policy.title }}</h1>
+            <h1 class="sheet-title">{{ cleanPolicyTitle(handout.policy.title) }}</h1>
             <div class="header-tags">
               <span class="sheet-badge" :class="handout.policy.is_non_active ? 'danger' : 'ok'">
                 {{ STATUS_LABELS[handout.policy.status] || handout.policy.status }}
@@ -321,19 +611,37 @@ onMounted(() => {
         </header>
 
         <section class="ent-strip">
-          <div class="ent-item"><span class="k">面向企业：</span><strong>{{ handout.enterprise.name }}</strong></div>
+          <div class="ent-item">
+            <span class="k">{{ handout.enterprise.subject_type === 'research_team' ? '面向科研团队：' : '面向企业：' }}</span>
+            <strong>{{ handout.enterprise.name }}</strong>
+          </div>
           <div v-if="handout.enterprise.region_name" class="ent-item">
             <span class="k">所在地区：</span>{{ handout.enterprise.region_name }}
           </div>
           <div v-if="handout.enterprise.industry_name" class="ent-item">
             <span class="k">所属行业：</span>{{ handout.enterprise.industry_name }}
           </div>
-          <div v-if="handout.enterprise.scale" class="ent-item">
-            <span class="k">企业规模：</span>{{ handout.enterprise.scale }}
-          </div>
-          <div v-if="handout.enterprise.qualifications.length" class="ent-item ent-wide">
-            <span class="k">已有资质：</span>{{ handout.enterprise.qualifications.join('、') }}
-          </div>
+          <template v-if="sheetResearchMeta(handout)">
+            <div v-if="sheetResearchMeta(handout)?.leader_name" class="ent-item">
+              <span class="k">学术带头人：</span>
+              {{ sheetResearchMeta(handout)?.leader_name }}
+              <template v-if="sheetResearchMeta(handout)?.leader_title">（{{ sheetResearchMeta(handout)?.leader_title }}）</template>
+            </div>
+            <div v-if="sheetResearchMeta(handout)?.research_fields?.length" class="ent-item ent-wide">
+              <span class="k">研究方向：</span>{{ sheetResearchMeta(handout)?.research_fields?.join('、') }}
+            </div>
+            <div v-if="sheetResearchMeta(handout)?.collab_enterprises?.length" class="ent-item ent-wide">
+              <span class="k">协同企业：</span>{{ sheetResearchMeta(handout)?.collab_enterprises?.join('、') }}
+            </div>
+          </template>
+          <template v-else>
+            <div v-if="handout.enterprise.scale" class="ent-item">
+              <span class="k">企业规模：</span>{{ handout.enterprise.scale }}
+            </div>
+            <div v-if="handout.enterprise.qualifications.length" class="ent-item ent-wide">
+              <span class="k">已有资质：</span>{{ handout.enterprise.qualifications.join('、') }}
+            </div>
+          </template>
         </section>
 
         <section class="sections-grid">
@@ -447,10 +755,61 @@ onMounted(() => {
   font-weight: 600;
 }
 
+.batch-container {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.batch-summary-bar {
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  color: #0f172a;
+  font-size: 13.5px;
+}
+
+.batch-summary-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.skipped-list {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #93c5fd;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skipped-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.skipped-title {
+  color: #334155;
+  font-weight: 500;
+}
+
 .a4-wrap {
   display: flex;
   justify-content: center;
   padding: 6px 0 18px;
+}
+
+.batch-wrap {
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
 }
 
 .a4-sheet {
@@ -774,10 +1133,12 @@ onMounted(() => {
     display: none !important;
   }
 
-  .a4-wrap {
+  .a4-wrap,
+  .batch-wrap {
     padding: 0 !important;
     margin: 0 !important;
     display: block !important;
+    gap: 0 !important;
   }
 
   .a4-sheet {
@@ -787,6 +1148,16 @@ onMounted(() => {
     box-shadow: none !important;
     padding: 0 !important;
     margin: 0 !important;
+  }
+
+  .batch-sheet {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .batch-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
   }
 }
 </style>

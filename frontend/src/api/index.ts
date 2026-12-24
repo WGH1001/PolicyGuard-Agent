@@ -41,6 +41,8 @@ import type {
   EnterpriseListResponse,
   EnterpriseUpdatePayload,
   HandoutAvailableListResponse,
+  HandoutBatchPayload,
+  HandoutBatchResponse,
   HandoutResponse,
   HealthReadyResponse,
   MatchExportPayload,
@@ -844,5 +846,8 @@ export const handoutApi = {
     return get<HandoutResponse>(`/policies/${encodeURIComponent(policyId)}/handout`, {
       params: profileId !== undefined ? { profile_id: profileId } : undefined,
     })
+  },
+  batch(payload: HandoutBatchPayload): Promise<HandoutBatchResponse> {
+    return post<HandoutBatchResponse>('/handout/batch', payload, { timeout: 60000 })
   },
 }

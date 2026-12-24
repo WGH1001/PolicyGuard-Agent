@@ -14,6 +14,7 @@ import type {
 } from '@/api/types'
 import { useProfileStore } from '@/stores/profile'
 import { renderSafeMarkdown } from '@/utils/markdown'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 import CitationPanel from '@/components/CitationPanel.vue'
 import CopyActionBtn from '@/components/CopyActionBtn.vue'
 import ReActSteps from '@/components/ReActSteps.vue'
@@ -76,12 +77,25 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null
 const chatScrollRef = ref<HTMLElement | null>(null)
 let seqCounter = 0
 
-const QUICK_QUESTIONS = [
+const ENTERPRISE_QUICK_QUESTIONS = [
   '双湃智安符合专精特新小巨人吗？',
   '高新技术企业认定的研发费用占比要求是什么？',
   '研发费用税前加计扣除的比例标准是多少？',
   '北京市高新技术企业申请有什么地区与注册要求？',
 ]
+
+const RESEARCH_QUICK_QUESTIONS = [
+  '本科研团队适合申报哪些国家或北京市科研项目？',
+  '哪些工信或密码类专项适合与合作企业产学研联合申报？',
+  '自然科学基金和重点研发计划通常重点关注哪些申报要求？',
+  '如何结合已有纵向项目与获奖规划下一阶段申报？',
+]
+
+const quickQuestions = computed(() =>
+  profileStore.activeProfile?.subject_type === 'research_team'
+    ? RESEARCH_QUICK_QUESTIONS
+    : ENTERPRISE_QUICK_QUESTIONS,
+)
 
 const QUESTION_TYPE_LABELS: Record<string, string> = {
   greeting_guide: '日常问候与使用引导',
@@ -117,7 +131,7 @@ function policyStatusLabel(status: string | null | undefined): string {
 function formatPolicyOptionLabel(opt: QaPolicyOption): string {
   const st = (opt.status || 'active').trim().toLowerCase()
   const suffix = st !== 'active' ? `（${policyStatusLabel(st)}）` : ''
-  return `${opt.title}${suffix}`
+  return `${cleanPolicyTitle(opt.title)}${suffix}`
 }
 
 function formatShortTime(iso: string | null): string {
@@ -818,7 +832,7 @@ onBeforeUnmount(() => {
           @click="selectSession(sess.id)"
         >
           <div class="session-item-top">
-            <span class="session-name" :title="sess.title">{{ sess.title }}</span>
+            <span class="session-name" :title="cleanPolicyTitle(sess.title)">{{ cleanPolicyTitle(sess.title) }}</span>
             <el-tag v-if="sess.is_pinned" size="small" type="warning" effect="plain">置顶</el-tag>
           </div>
 
@@ -868,7 +882,7 @@ onBeforeUnmount(() => {
       <header class="chat-head">
         <div class="chat-head-left">
           <div class="chat-title-row">
-            <h2 class="chat-title">{{ activeSessionTitle }}</h2>
+            <h2 class="chat-title">{{ cleanPolicyTitle(activeSessionTitle) }}</h2>
             <el-button
               v-if="activePolicyId"
               link
@@ -927,7 +941,7 @@ onBeforeUnmount(() => {
           <el-empty description="当前会话暂无问答记录，可直接提问、上传补充材料或点击下方示例开始对话" />
           <div class="quick-grid">
             <button
-              v-for="pq in QUICK_QUESTIONS"
+              v-for="pq in quickQuestions"
               :key="pq"
               type="button"
               class="quick-chip"
@@ -1059,18 +1073,21 @@ onBeforeUnmount(() => {
                   item.suggested_questions &&
                   item.suggested_questions.length
                 "
-                class="followup-wrap"
+                class="followup-wrap followup-card"
               >
                 <span class="followup-label">推荐追问：</span>
-                <button
-                  v-for="sq in item.suggested_questions"
-                  :key="`${item.id}-${sq}`"
-                  type="button"
-                  class="followup-chip"
-                  @click="submitQuestion(sq)"
-                >
-                  {{ sq }}
-                </button>
+                <div class="followup-list">
+                  <button
+                    v-for="sq in item.suggested_questions"
+                    :key="`${item.id}-${sq}`"
+                    type="button"
+                    class="followup-chip"
+                    @click="submitQuestion(sq)"
+                  >
+                    <span>{{ sq }}</span>
+                    <span class="followup-arrow">→</span>
+                  </button>
+                </div>
               </div>
 
               <div class="bubble-foot">
@@ -1707,25 +1724,46 @@ onBeforeUnmount(() => {
 .followup-wrap {
   margin-top: 10px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
+}
+
+.followup-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
 }
 
 .followup-label {
   font-size: 11.5px;
+  font-weight: 600;
   color: var(--mut);
 }
 
+.followup-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .followup-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 1px solid var(--line);
-  background: var(--bg);
+  background: #ffffff;
   color: var(--txt-sec);
   border-radius: 999px;
   padding: 4px 10px;
   font-size: 12px;
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.followup-arrow {
+  color: var(--blue);
+  font-weight: 700;
 }
 
 .followup-chip:hover {

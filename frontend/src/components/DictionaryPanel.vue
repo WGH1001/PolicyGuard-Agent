@@ -60,7 +60,7 @@ async function toggleCoreDetail(kind: CoreDictionaryKind): Promise<void> {
   }
 }
 
-const activeType = ref<DictionaryType>('feature_category')
+const activeType = ref<DictionaryType>('department')
 const includeDisabled = ref(true)
 const loading = ref(false)
 const items = ref<DictionaryItem[]>([])
@@ -322,7 +322,7 @@ onMounted(() => {
       </div>
 
       <p class="type-desc">
-        {{ TYPE_OPTIONS.find((t) => t.key === activeType)?.desc }}
+        部门分组字典用于账号所属业务部门与职位分组管理 · 当前分类：{{ TYPE_OPTIONS.find((t) => t.key === activeType)?.desc }}
       </p>
 
       <el-table v-loading="loading" :data="items" border stripe size="small" style="width: 100%">

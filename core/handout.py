@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime
+from datetime import date, datetime
 import re
 from typing import Any, Optional
 
@@ -504,6 +504,53 @@ def _policy_header(pol: Policy) -> dict[str, Any]:
     }
 
 
+_PUBLIC_RESEARCH_META_KEYS: tuple[str, ...] = (
+    'institution',
+    'leader_name',
+    'leader_title',
+    'research_fields',
+    'academic_roles',
+    'prior_projects',
+    'awards',
+    'collab_enterprises',
+    'secondary_regions',
+)
+_BATCH_VALID_TIERS = frozenset({'strong', 'possible', 'low'})
+_ABSENT_REASON_LABELS: dict[str, str] = {
+    'link_only': '正文待补充（仅外链）',
+    'pending_review': '待人工复核',
+    'not_generated': '尚未生成已发布解读',
+    'policy_not_found': '政策不存在',
+}
+
+
+def _safe_public_research_meta(session: Session, raw: Any) -> Optional[dict[str, Any]]:
+    """仅提取公开白名单学术字段（零 PII），并将协同地区编码同步翻译为中文名称列表。"""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in _PUBLIC_RESEARCH_META_KEYS:
+        val = raw.get(key)
+        if isinstance(val, str):
+            s = val.strip()
+            if s:
+                out[key] = s
+        elif isinstance(val, list):
+            cleaned = [str(x).strip() for x in val if isinstance(x, str) and str(x).strip()]
+            if cleaned:
+                out[key] = cleaned
+    if out.get('secondary_regions'):
+        sec_names: list[str] = []
+        for rc in out['secondary_regions']:
+            reg = session.get(Region, rc)
+            nm = reg.region_name if reg is not None else None
+            if nm and nm not in sec_names:
+                sec_names.append(nm)
+        if sec_names:
+            out['secondary_region_names'] = sec_names
+    return out or None
+
+
 def _enterprise_summary(session: Session, ent, prof) -> dict[str, Any]:
     region_name = None
     if prof.region_code:
@@ -513,12 +560,20 @@ def _enterprise_summary(session: Session, ent, prof) -> dict[str, Any]:
     if prof.industry_code:
         ind = session.get(Industry, prof.industry_code)
         industry_name = ind.industry_name if ind else prof.industry_code
+    subject_type = str(getattr(ent, 'subject_type', None) or 'enterprise').strip() or 'enterprise'
+    research_meta = (
+        _safe_public_research_meta(session, getattr(prof, 'research_meta', None))
+        if subject_type == 'research_team'
+        else None
+    )
     return {
         'name': ent.name,
+        'subject_type': subject_type,
         'region_name': region_name,
         'industry_name': industry_name,
         'scale': prof.scale,
         'qualifications': list(prof.qualifications or []),
+        'research_meta': research_meta,
     }
 
 
@@ -698,5 +753,127 @@ def build_handout(
         'qr_data_uri': qr_uri,
         'published_at': pub_interp.published_at.isoformat() if pub_interp.published_at else None,
         'generated_at': generated_at,
+        'disclaimer': HANDOUT_DISCLAIMER,
+    }
+
+
+def build_batch_handouts(
+    session: Session,
+    tenant_id: int,
+    *,
+    policy_ids: Optional[list[str]] = None,
+    profile_id: Optional[int] = None,
+    as_of: Optional[date] = None,
+    applicable_only: bool = True,
+    tiers: Optional[list[str]] = None,
+    keyword: Optional[str] = None,
+) -> dict[str, Any]:
+    """C9.18 · 批量组装一页纸速递：复用单页真相源，仅汇总已发布解读，未解读明确计入 skipped。"""
+    tid = int(tenant_id)
+    ent, prof = _resolve_target_profile(session, tid, profile_id=profile_id, require_confirmed=True)
+    ent_summary = _enterprise_summary(session, ent, prof)
+
+    target_pids: list[str] = []
+    if policy_ids is not None:
+        if not isinstance(policy_ids, (list, tuple)):
+            raise EnterpriseServiceError(422, 'invalid_policy_ids', 'policy_ids 必须为字符串数组')
+        seen: set[str] = set()
+        for raw_pid in policy_ids:
+            if not isinstance(raw_pid, str):
+                continue
+            pid = raw_pid.strip()
+            if pid and pid not in seen:
+                seen.add(pid)
+                target_pids.append(pid)
+    else:
+        from backend.services.matching import _compute_all_for_profile
+        from core.matching import window_reason
+
+        if tiers is None:
+            selected_tiers = ['strong', 'possible']
+        else:
+            if not isinstance(tiers, (list, tuple)):
+                raise EnterpriseServiceError(422, 'invalid_tier', '匹配档位必须为数组')
+            selected_tiers = []
+            for raw_t in tiers:
+                if not isinstance(raw_t, str):
+                    raise EnterpriseServiceError(422, 'invalid_tier', '匹配档位仅支持 strong、possible 或 low')
+                t = raw_t.strip().lower()
+                if t not in _BATCH_VALID_TIERS:
+                    raise EnterpriseServiceError(422, 'invalid_tier', f'不支持的匹配档位：{raw_t}')
+                if t not in selected_tiers:
+                    selected_tiers.append(t)
+            if not selected_tiers:
+                raise EnterpriseServiceError(422, 'invalid_tier', '请至少选择一个匹配档位')
+
+        ref_date = as_of or date.today()
+        clean_kw = (keyword or '').strip().lower()
+        ranked, _closed_excluded, _total_scanned = _compute_all_for_profile(
+            session,
+            ent,
+            prof,
+            as_of=ref_date,
+            include_closed=not bool(applicable_only),
+        )
+        ranked_ids = [it['policy_id'] for it in ranked]
+        pol_map: dict[str, Policy] = {}
+        if ranked_ids:
+            pol_rows = session.query(Policy).filter(Policy.policy_id.in_(ranked_ids)).all()
+            pol_map = {p.policy_id: p for p in pol_rows}
+
+        for it in ranked:
+            if str(it.get('relevance') or '') not in selected_tiers:
+                continue
+            pol = pol_map.get(it['policy_id'])
+            if pol is None:
+                continue
+            if applicable_only:
+                st = (pol.status or 'active').strip() or 'active'
+                if st != 'active' or window_reason(pol, ref_date) is not None:
+                    continue
+            if clean_kw:
+                hay = ' '.join([
+                    str(pol.title or ''),
+                    str(pol.issuer or ''),
+                    str(pol.document_no or ''),
+                ]).lower()
+                if clean_kw not in hay:
+                    continue
+            target_pids.append(pol.policy_id)
+
+    items: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for pid in target_pids:
+        try:
+            res = build_handout(session, tid, pid, profile_id=ent.id)
+        except EnterpriseServiceError as exc:
+            if exc.code == 'policy_not_found':
+                skipped.append({
+                    'policy_id': pid,
+                    'title': '未找到政策',
+                    'absent_reason': 'policy_not_found',
+                    'reason_label': _ABSENT_REASON_LABELS['policy_not_found'],
+                })
+                continue
+            raise
+        if res['status'] == 'published':
+            items.append(res)
+        else:
+            reason = str(res.get('absent_reason') or 'not_generated').strip() or 'not_generated'
+            pol_hdr = res.get('policy') or {}
+            skipped.append({
+                'policy_id': pid,
+                'title': str(pol_hdr.get('title') or '未命名政策'),
+                'absent_reason': reason,
+                'reason_label': _ABSENT_REASON_LABELS.get(reason, '尚未生成已发布解读'),
+            })
+
+    return {
+        'enterprise': ent_summary,
+        'items': items,
+        'skipped': skipped,
+        'total_requested': len(target_pids),
+        'published_count': len(items),
+        'skipped_count': len(skipped),
         'disclaimer': HANDOUT_DISCLAIMER,
     }

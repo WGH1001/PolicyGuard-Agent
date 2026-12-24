@@ -12,8 +12,14 @@ import type {
   WatchlistStatus,
 } from '@/api/types'
 import ClauseDiffDrawer from '@/components/ClauseDiffDrawer.vue'
+import { useProfileStore } from '@/stores/profile'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 const router = useRouter()
+const profileStore = useProfileStore()
+const subjectLabel = computed(() =>
+  profileStore.activeProfile?.subject_type === 'research_team' ? '科研团队' : '企业',
+)
 
 const loading = ref(false)
 const errorCode = ref('')
@@ -339,7 +345,7 @@ onMounted(() => {
         </template>
         <div class="change-chip-list">
           <div v-for="chg in changes" :key="chg.id" class="change-row">
-            <span class="chg-title">{{ chg.policy_title }}</span>
+            <span class="chg-title">{{ cleanPolicyTitle(chg.policy_title) }}</span>
             <span class="chg-desc">{{ chg.change_summary }}</span>
             <el-button size="small" link type="primary" @click="openDiff(chg)">
               查看条款差异
@@ -370,7 +376,7 @@ onMounted(() => {
             @clear="fetchAll"
           />
           <el-button size="small" type="primary" @click="fetchAll">筛选</el-button>
-          <span v-if="listData" class="ent-chip">当前企业：{{ listData.enterprise_name }}</span>
+          <span v-if="listData" class="ent-chip">当前{{ subjectLabel }}：{{ listData.enterprise_name }}</span>
         </div>
       </el-card>
 
@@ -393,7 +399,7 @@ onMounted(() => {
             <div class="card-main">
               <div class="title-row">
                 <router-link :to="`/policies/${encodeURIComponent(item.policy_id)}`" class="policy-link">
-                  {{ item.policy_title }}
+                  {{ cleanPolicyTitle(item.policy_title) }}
                 </router-link>
                 <el-tag :type="statusTagType(item.status)" size="small" effect="dark">
                   {{ item.status_label }}

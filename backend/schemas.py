@@ -1130,10 +1130,12 @@ class HandoutPolicyHeaderOut(BaseModel):
 
 class HandoutEnterpriseSummaryOut(BaseModel):
     name: str
+    subject_type: str = 'enterprise'
     region_name: Optional[str] = None
     industry_name: Optional[str] = None
     scale: Optional[str] = None
     qualifications: list[str] = Field(default_factory=list)
+    research_meta: Optional[dict[str, Any]] = None
 
 
 class HandoutSectionOut(BaseModel):
@@ -1180,6 +1182,35 @@ class HandoutResponseOut(BaseModel):
     qr_data_uri: Optional[str] = None
     published_at: Optional[str] = None
     generated_at: str
+    disclaimer: str = '本速递仅压缩展示已审核发布的政策解读要点，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
+
+
+class HandoutBatchIn(BaseModel):
+    """C9.18 · 批量生成一页纸（合并打印 / 另存 PDF）请求体（严禁传 tenant_id）。"""
+    model_config = ConfigDict(extra='forbid')
+
+    policy_ids: Optional[list[str]] = None
+    profile_id: Optional[int] = None
+    as_of: Optional[str] = None
+    applicable_only: bool = True
+    tiers: Optional[list[str]] = None
+    keyword: Optional[str] = None
+
+
+class HandoutBatchSkippedItemOut(BaseModel):
+    policy_id: str
+    title: str
+    absent_reason: str
+    reason_label: str
+
+
+class HandoutBatchResponseOut(BaseModel):
+    enterprise: HandoutEnterpriseSummaryOut
+    items: list[HandoutResponseOut] = Field(default_factory=list)
+    skipped: list[HandoutBatchSkippedItemOut] = Field(default_factory=list)
+    total_requested: int = 0
+    published_count: int = 0
+    skipped_count: int = 0
     disclaimer: str = '本速递仅压缩展示已审核发布的政策解读要点，不构成申报资格认定，不承诺申报通过，不替代官方审核。'
 
 

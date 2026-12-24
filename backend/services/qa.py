@@ -196,8 +196,71 @@ class _StreamDelimiterFilter:
         return ''
 
 
-def _parse_stream_output(raw_text: str) -> tuple[str, Any]:
-    """容错解析流式或同步输出：未输出分隔符或尾部 JSON 残缺时保留自然语言正文与空引文。"""
+_SUGGESTION_PREFIX_RE = re.compile(
+    r'^\s*(?:[\d一二三四五六七八九十]+[\.、\)）]\s*|[-*•·]\s*)'
+)
+_SUGGESTION_FORBIDDEN_SUBSTRINGS: tuple[str, ...] = (
+    'clause_id',
+    'policy_id',
+    '---CITATIONS_JSON---',
+    'qa_attachment_sandbox',
+)
+
+
+def _sanitize_dynamic_suggestions(raw: Any) -> list[str]:
+    """清洗模型动态生成的上下文追问：去前导序号、长度 4..45 字、去重、最多 3 条。"""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        cleaned = _SUGGESTION_PREFIX_RE.sub('', item).strip().strip('"\'“”‘’')
+        cleaned = re.sub(r'\s+', ' ', cleaned)
+        if len(cleaned) < 4 or len(cleaned) > 45:
+            continue
+        low = cleaned.lower()
+        if any(bad in low for bad in _SUGGESTION_FORBIDDEN_SUBSTRINGS):
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _extract_json_value(text: str) -> Any:
+    """容错解析 JSON 对象或数组（兼容 dict 与裸 list）。"""
+    raw = (text or '').strip()
+    if not raw:
+        return None
+    if raw.startswith('```'):
+        raw = re.sub(r'^```(?:json)?\s*', '', raw, flags=re.IGNORECASE)
+        raw = re.sub(r'\s*```\s*$', '', raw).strip()
+    try:
+        return json.loads(raw)
+    except Exception:
+        pass
+    try:
+        return _extract_json_object(raw)
+    except Exception:
+        pass
+    arr_start = raw.find('[')
+    arr_end = raw.rfind(']')
+    if arr_start >= 0 and arr_end > arr_start:
+        try:
+            parsed = json.loads(raw[arr_start:arr_end + 1])
+            if isinstance(parsed, list):
+                return parsed
+        except Exception:
+            pass
+    return None
+
+
+def _parse_stream_output_with_suggestions(raw_text: str) -> tuple[str, Any, list[str]]:
+    """容错解析流式或同步输出：同时提取自然语言正文、引文数组与动态推荐追问。"""
     text = (raw_text or '').strip()
     if not text:
         raise ValueError('empty_llm_output')
@@ -207,11 +270,17 @@ def _parse_stream_output(raw_text: str) -> tuple[str, Any]:
         if not answer:
             raise ValueError('empty_answer_body')
         try:
-            cite_obj = _extract_json_object(cite_part)
-            raw_cites = cite_obj.get('citations') if isinstance(cite_obj, dict) else []
-            return answer, raw_cites if isinstance(raw_cites, list) else []
+            parsed = _extract_json_value(cite_part)
+            if isinstance(parsed, dict):
+                raw_cites = parsed.get('citations')
+                cites = raw_cites if isinstance(raw_cites, list) else []
+                suggestions = _sanitize_dynamic_suggestions(parsed.get('suggested_questions'))
+                return answer, cites, suggestions
+            if isinstance(parsed, list):
+                return answer, parsed, []
+            return answer, [], []
         except Exception:
-            return answer, []
+            return answer, [], []
 
     stripped = text.lstrip()
     if stripped.startswith('{') or stripped.startswith('```'):
@@ -221,11 +290,19 @@ def _parse_stream_output(raw_text: str) -> tuple[str, Any]:
                 answer = str(draft_obj.get('answer') or '').strip()
                 if answer:
                     raw_cites = draft_obj.get('citations')
-                    return answer, raw_cites if isinstance(raw_cites, list) else []
+                    cites = raw_cites if isinstance(raw_cites, list) else []
+                    suggestions = _sanitize_dynamic_suggestions(draft_obj.get('suggested_questions'))
+                    return answer, cites, suggestions
         except Exception:
             pass
 
-    return text, []
+    return text, [], []
+
+
+def _parse_stream_output(raw_text: str) -> tuple[str, Any]:
+    """容错解析流式或同步输出（保持 2 元组向后兼容）：未输出分隔符或尾部 JSON 残缺时保留自然语言正文与空引文。"""
+    answer, raw_cites, _suggestions = _parse_stream_output_with_suggestions(raw_text)
+    return answer, raw_cites
 
 
 # ── 多附件沙盒存储、魔数校验与提交后删盘（含伴生 OCR 缓存） ─────────────────────
@@ -1704,8 +1781,10 @@ def _build_qa_messages(
                 '绝不编造条款、数字、日期或文号，绝不下官方“符合/不符合申报资格”结论或承诺通过。\n'
                 '输出格式要求：\n'
                 '1. 先直接输出流畅的中文回答正文（不要用 JSON 包裹正文，不要输出多余代码围栏）；\n'
-                f'2. 如回答引用了上方政策库条款，正文结束后另起一行输出固定分隔符 {_CITATIONS_DELIMITER}\n'
-                '3. 分隔符下一行仅输出合法 JSON：{"citations": [{"clause_id": "...", "char_start": 整数, "char_end": 整数, "quote": "逐字原文切片"}]}\n'
+                f'2. 正文结束后另起一行输出固定分隔符 {_CITATIONS_DELIMITER}\n'
+                '3. 分隔符下一行仅输出合法 JSON：'
+                '{"citations": [{"clause_id": "...", "char_start": 整数, "char_end": 整数, "quote": "逐字原文切片"}], '
+                '"suggested_questions": ["结合本轮回答给出2-3条精准下一步追问，每条8-28字"]}\n'
                 '约束：每条 citation 的 quote 必须逐字等于对应政策库条款切片且偏移位于条款范围内；严禁伪造 clause_id。'
                 + extra_hints
             )
@@ -1714,7 +1793,10 @@ def _build_qa_messages(
                 '你是「策衡」企业政策资质预审智能体的政策问答助手。'
                 '当前未检索到直接命中的政策库原文条款；请基于用户提供的补充材料（如有）或一般政策常识友好解答与引导，'
                 '坦诚说明当前未直接命中库内政策条款，引导用户补充具体政策名称/文号或上传参考材料。'
-                '直接输出自然流畅的中文正文，不要编造政策库条款编号或文号，不做官方资格认定或通过承诺。'
+                '直接输出自然流畅的中文正文，不要编造政策库条款编号或文号，不做官方资格认定或通过承诺。\n'
+                f'正文结束后请另起一行输出固定分隔符 {_CITATIONS_DELIMITER}\n'
+                '并在下一行输出合法 JSON：'
+                '{"citations": [], "suggested_questions": ["结合本轮回答给出2-3条精准下一步追问，每条8-28字"]}'
                 + extra_hints
             )
     else:
@@ -1724,7 +1806,8 @@ def _build_qa_messages(
                 '请优先依据提供的政策原文证据与用户补充材料客观、清晰地回答，'
                 '绝不编造条款、数字、日期或文号，绝不下官方“符合/不符合申报资格”结论或承诺通过。'
                 '请输出合法 JSON 对象：{"answer": "中文回答", "citations": [{"clause_id": "...", '
-                '"char_start": 整数, "char_end": 整数, "quote": "逐字原文切片"}]}。'
+                '"char_start": 整数, "char_end": 整数, "quote": "逐字原文切片"}], '
+                '"suggested_questions": ["结合本轮回答给出2-3条精准下一步追问"]}。'
                 '约束：citations 仅填写真实命中的政策库条款，quote 必须逐字等于对应条款切片且偏移位于条款范围内。'
                 + extra_hints
             )
@@ -1733,7 +1816,8 @@ def _build_qa_messages(
                 '你是「策衡」企业政策资质预审智能体的政策问答助手。'
                 '当前未检索到直接命中的政策库原文条款；请基于用户提供的补充材料（如有）或一般政策常识友好解答与引导，'
                 '不编造政策库条款，不做官方资格认定或通过承诺。'
-                '请输出合法 JSON 对象：{"answer": "中文友好回答", "citations": []}。'
+                '请输出合法 JSON 对象：{"answer": "中文友好回答", "citations": [], '
+                '"suggested_questions": ["结合本轮回答给出2-3条精准下一步追问"]}。'
                 + extra_hints
             )
 
@@ -2335,10 +2419,11 @@ def ask_policy_qa(
             raw_content = ''
 
     try:
-        answer_text, raw_citations = _parse_stream_output(str(raw_content))
+        answer_text, raw_citations, dynamic_suggestions = _parse_stream_output_with_suggestions(str(raw_content))
     except ValueError:
         answer_text = '暂未收到有效回答内容，请稍后重试或换一种问法。'
         raw_citations = []
+        dynamic_suggestions = []
 
     kept_citations, kept_facts, has_uncertain = _filter_qa_citations(
         session,
@@ -2357,15 +2442,19 @@ def ask_policy_qa(
         q_type=q_type,
         version_degraded=ctx['version_degraded'],
     )
-    suggested_questions = generate_suggested_questions(
-        question=clean_q,
-        question_type=q_type,
-        target_policy_title=policy_title,
-        has_attachments=bool(attachments),
-        has_evidence=bool(evidence),
-        match_gaps=match_gaps,
-        self_check_gaps=self_check_gaps,
-        planner_suggestions=planner_suggestions,
+    suggested_questions = (
+        dynamic_suggestions
+        if dynamic_suggestions
+        else generate_suggested_questions(
+            question=clean_q,
+            question_type=q_type,
+            target_policy_title=policy_title,
+            has_attachments=bool(attachments),
+            has_evidence=bool(evidence),
+            match_gaps=match_gaps,
+            self_check_gaps=self_check_gaps,
+            planner_suggestions=planner_suggestions,
+        )
     )
 
     qa_session = ctx['qa_session']
@@ -2651,10 +2740,11 @@ def ask_policy_qa_stream(
         )
 
     try:
-        answer_text, raw_citations = _parse_stream_output(filt.full_raw)
+        answer_text, raw_citations, dynamic_suggestions = _parse_stream_output_with_suggestions(filt.full_raw)
     except ValueError:
         answer_text = '暂未收到有效回答内容，请稍后重试或换一种问法。'
         raw_citations = []
+        dynamic_suggestions = []
 
     kept_citations, kept_facts, has_uncertain = _filter_qa_citations(
         session,
@@ -2679,15 +2769,19 @@ def ask_policy_qa_stream(
     if cancel_event is not None and cancel_event.is_set():
         return
 
-    suggested_questions = generate_suggested_questions(
-        question=clean_q,
-        question_type=q_type,
-        target_policy_title=policy_title,
-        has_attachments=bool(attachments),
-        has_evidence=bool(evidence),
-        match_gaps=match_gaps,
-        self_check_gaps=self_check_gaps,
-        planner_suggestions=planner_suggestions,
+    suggested_questions = (
+        dynamic_suggestions
+        if dynamic_suggestions
+        else generate_suggested_questions(
+            question=clean_q,
+            question_type=q_type,
+            target_policy_title=policy_title,
+            has_attachments=bool(attachments),
+            has_evidence=bool(evidence),
+            match_gaps=match_gaps,
+            self_check_gaps=self_check_gaps,
+            planner_suggestions=planner_suggestions,
+        )
     )
 
     qa_session = ctx['qa_session']

@@ -62,6 +62,7 @@ async function ensureWatchlistLoaded(): Promise<void> {
 import { onMounted, onUnmounted, ref as localRef } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import type { MatchItem, MatchRelevance } from '@/api/types'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 defineProps<{
   tier: MatchRelevance
@@ -200,7 +201,7 @@ function safeExternalUrl(url: string | null): string | null {
         <div class="card-head-row">
           <div class="card-main-info">
             <div class="title-line">
-              <span class="policy-title">{{ item.title }}</span>
+              <span class="policy-title">{{ cleanPolicyTitle(item.title) }}</span>
               <el-tag
                 v-if="item.content_status === 'link_only'"
                 type="warning"

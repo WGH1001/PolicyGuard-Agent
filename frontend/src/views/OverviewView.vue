@@ -118,10 +118,10 @@ const statsCards = computed(() => {
 })
 
 const flowSteps = [
-  { no: '01', title: '企业画像建档', desc: '输入企业名秒级抽取轻量画像，确认后激活。', to: '/enterprises' },
-  { no: '02', title: '确定性匹配雷达', desc: '三级硬过滤 + Decimal 固定权重三档分档。', to: '/matches' },
+  { no: '01', title: '主体画像建档', desc: '支持企业与高校科研团队轻量建档，确认后激活。', to: '/enterprises' },
+  { no: '02', title: '确定性匹配雷达', desc: '地区/行业/窗口三重筛选，权重透明可解释。', to: '/matches' },
   { no: '03', title: '五段解读与自评', desc: '条款三联逐字核验 + 适用条件仅汇总缺项。', to: '/policies' },
-  { no: '04', title: '可溯源政策问答', desc: '五类分流 + 三道 0-Token 前置拦截拒答。', to: '/qa' },
+  { no: '04', title: '可溯源政策问答', desc: '自主工具检索 + 原文逐字核验 + 联网动态补充。', to: '/qa' },
   { no: '05', title: '台账与申报日历', desc: '五态单向流转、变更追踪与 T-30/7/3/1 提醒。', to: '/calendar' },
   { no: '06', title: '一页纸 A4 速递', desc: '仅读已发布解读，含倾斜水印与离线二维码。', to: '/handout' },
 ]
@@ -236,7 +236,13 @@ onMounted(() => {
     <template v-if="profileStore.activeProfile">
       <div class="active-wrap">
         <div class="section-label">
-          <span>当前激活企业画像</span>
+          <span>
+            {{
+              profileStore.activeProfile.subject_type === 'research_team'
+                ? '当前激活科研团队画像'
+                : '当前激活企业画像'
+            }}
+          </span>
           <el-button link type="primary" size="small" @click="router.push('/enterprises')">
             切换或编辑 →
           </el-button>
@@ -247,14 +253,14 @@ onMounted(() => {
     <el-card v-else shadow="never" class="guide-card">
       <div class="guide-body">
         <div>
-          <div class="guide-title">尚未激活企业画像</div>
+          <div class="guide-title">尚未激活主体画像</div>
           <div class="guide-desc">
-            输入企业名称（如「北京双湃智安」）即可生成轻量画像草稿，人工确认地区与行业后解锁匹配、自评、台账与速递。
+            输入企业或高校科研团队名称即可生成轻量画像草稿，人工确认地区与行业后解锁匹配、自评、台账与速递。
           </div>
         </div>
         <div class="guide-actions">
           <el-button type="primary" @click="startQuickIntake">立即智能建档</el-button>
-          <el-button @click="router.push('/enterprises')">前往企业列表</el-button>
+          <el-button @click="router.push('/enterprises')">前往主体列表</el-button>
         </div>
       </div>
     </el-card>

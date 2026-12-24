@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
 > 版本：v1.0.0（2026-12-22）
-> 状态：**C0–C9.16（至 `d4d7b48`）已冻结提交；C9.17（高校科研团队双主体视角与科研政策通道接入）已验收待复核提交。**
+> 状态：**C0–C9.17（至 `e886dcb`）已冻结提交；C9.18（全站前端精修、问答动态追问与批量一页纸打印）已验收待复核提交。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -480,6 +480,11 @@ class GateResult:
   - 科研官方通道扩充：`config/discovery_channels.yaml` 在原有 18 条基础上追加 8 条 `*.gov.cn` 官方科研/基金/网信/教育栏目（共 26 条：NSFC、科技部、国家密码管理局、中央网信办、教育部、北京科委、北京教委、辽宁教育厅），`backend/services/policy_discovery.py::load_discovery_channels` 透传可选 `target_subjects` 列表；
   - 问答、ReAct 与批量导出自适应联动：`backend/services/qa.py::_format_profile_context(session, prof, ent=None)`、`core/policy_react_agent.py::tool_get_match_breakdown`、`backend/services/match_export.py::build_content_disposition(..., subject_type='enterprise')` 与 `_build_docx_bytes` 均支持科研团队中文画像、中文协同地区、申报方式提示与独立文件名前缀（`科研团队有效可申报政策汇总_`），全程零裸编码/内部 ID，企业主体输出 100% 保持原样；
   - 前端双主体体验：`frontend/src/api/types.ts`、`EnterprisesView.vue`、`ProfileCard.vue`、`App.vue` 新增「企业 / 高校科研团队」主体切换、筛选、9 键科研公开表单与隐私警示、`ProfileCard` 中文展示及顶栏主体徽章（智能建档仅向 `/api/enterprises/smart-intake` 提交 `{ name, intro }`，不动 `routers/enterprises.py` 与 `components.d.ts`）。
+- C9.18 全站前端精修、问答动态追问与批量一页纸打印契约（无数据库迁移，版本号保持 `1.0.0` 不递增）：
+  - 标题脏后缀清洗：`backend/services/policy.py::clean_policy_title(title)` 与 `frontend/src/utils/policyTitle.ts::cleanPolicyTitle(title)` 循环剥离尾部冗余栏目后缀（如 `_政策文件`、`_政策解读`、`政策解读_政策解读`、` - 政策文件`、`__通知公告`），新手动入库时兜底清洗，绝不篡改历史数据库行；全站 8 个展示页（`PoliciesView`、`MatchTier`、`WatchlistView`、`CalendarView`、`HandoutView`、`AdminReviewView`、`PolicyDetailView`、`QaView`）统一接入；
+  - 政策问答零额外调用动态追问：`backend/services/qa.py` 保持 `_parse_stream_output(raw_text) -> tuple[str, Any]` 2 元组兼容不变，新增 `_parse_stream_output_with_suggestions(raw_text) -> tuple[str, Any, list[str]]` 与 `_sanitize_dynamic_suggestions(raw)`（去前导序号、长度 `4..45` 字、禁含内部词、去重、最多 3 条）；流式有/无证据与同步提示词统一引导在既有 `---CITATIONS_JSON---` 后输出 `{"citations": [...], "suggested_questions": [...]}`（兼容裸 `list`），动态追问优先采用、空/无效时回落 `generate_suggested_questions()`，流式正文零泄露；`QaView.vue` 按激活主体动态切换企业/科研团队开场 4 示例并卡片化展示「推荐追问」；
+  - 批量一页纸接口与打印：`backend/schemas.py::HandoutEnterpriseSummaryOut` 增补可选 `subject_type` 与 `research_meta`（严格 9 键公开白名单 + `secondary_region_names`，零 PII），新增 `HandoutBatchIn`、`HandoutBatchSkippedItemOut`、`HandoutBatchResponseOut`；`core/handout.py` 新增 `build_batch_handouts(session, tenant_id, *, policy_ids=None, profile_id=None, as_of=None, applicable_only=True, tiers=None, keyword=None)`，复用 `_resolve_target_profile`、`_compute_all_for_profile`、`window_reason` 与 `build_handout` 单一真相源，仅已发布解读入 `items`，其余入 `skipped` 并附中性中文 `reason_label`（绝不编造）；`backend/routers/handouts.py` 新增 `POST /api/handout/batch`（强鉴权 `401`、query/body 禁传 `tenant_id` 报 `422`、非 JSON `415`、跨租户 `profile_id` 报 `404`）；`MatchesView.vue` 下拉新增「批量生成一页纸（合并打印 / 存 PDF）」跳转 `/handout?batch=1&...`，`HandoutView.vue` 支持 `?batch=1` 多页 `.batch-sheet`（`break-after: page`）合并 A4 打印与 `showSkipped` 轻量展开跳过清单；
+  - 全局中文包与逐页精修：`frontend/components.d.ts` 预列 `ElConfigProvider`、`ElTooltip`；`App.vue` 包裹 `<el-config-provider :locale="zhCn">` 且菜单改「主体画像」；`OverviewView`、`EnterprisesView`、`AuditLogView`（两表 `ID 86`、`所属租户 145`、状态码 `170px`、中文操作类型 + tooltip、`formatAuditDetail`）、`SourcesPanel`（补 `.ac.cn` + 接入方式中文）、`DiscoveryPanel`（「科研/基金」徽章 + `subjectTab` 主体筛选）、`AdminReviewView`（终态 `approved` 展示「含语义提示（已通过）」/「已核验通过」）、`DictionaryPanel`（默认 `'department'`）全部完成精修并完整保留既有全部测试源码锚点。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：基于原文与补充材料友好作答，严禁编造引文透出与官方资格结论/承诺，`link_only` 政策显式拦截 `409`。
@@ -514,4 +519,5 @@ class GateResult:
 | C9.14 | 政策解读分级发布、旧待审单只追加收口与人工复核台可视化重构 | 已冻结（`1317c5e`） |
 | C9.15 | 企业有效政策批量导出（`.docx`/`.csv`）、建档修复、Redis AOF 挂载与版本纪律固化 | 已冻结（`f5d0f4c`） |
 | C9.16 | 全站去人为限制（ReAct 自主联网、`.ac.cn`/去 6 栏 50 条、手动 `.pdf`/`.md` 去 10 MB、画像去字数/项数并保留自定义标签） | 已冻结（`d4d7b48`） |
-| C9.17 | 高校科研团队双主体视角、双轨匹配与跨行业防误杀、8 条科研通道（共 26 条）及问答/ReAct/批量导出联动 | 已冻结（2026-12-22） |
+| C9.17 | 高校科研团队双主体视角、双轨匹配与跨行业防误杀、8 条科研通道（共 26 条）及问答/ReAct/批量导出联动 | 已冻结（`e886dcb`） |
+| C9.18 | 全站中文包与标题脏后缀清洗、逐页前端精修、零额外耗时问答动态追问与批量一页纸（`POST /api/handout/batch`） | 已冻结（2026-12-24） |

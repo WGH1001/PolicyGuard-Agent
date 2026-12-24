@@ -183,6 +183,17 @@ function handleExportCommand(command: string): void {
     void runBatchExport('csv', true, ['strong', 'possible'])
     return
   }
+  if (command === 'batch-handout') {
+    const query: Record<string, string> = {
+      batch: '1',
+      applicable_only: includeClosed.value ? '0' : '1',
+      tiers: selectedTier.value || 'strong,possible',
+    }
+    if (asOf.value) query.as_of = asOf.value
+    if (keyword.value.trim()) query.keyword = keyword.value.trim()
+    void router.push({ path: '/handout', query })
+    return
+  }
   if (command === 'custom') {
     exportApplicableOnly.value = true
     exportTierStrong.value = true
@@ -218,6 +229,9 @@ onMounted(() => {
             <el-dropdown-menu>
               <el-dropdown-item command="docx">导出 Word 汇总报告（.docx）</el-dropdown-item>
               <el-dropdown-item command="csv">导出 Excel 表格（.csv）</el-dropdown-item>
+              <el-dropdown-item command="batch-handout" divided>
+                批量生成一页纸（合并打印 / 存 PDF）
+              </el-dropdown-item>
               <el-dropdown-item command="custom" divided>自定义导出范围…</el-dropdown-item>
             </el-dropdown-menu>
           </template>

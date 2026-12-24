@@ -502,8 +502,8 @@ onMounted(async () => {
   <div class="enterprises-page">
     <div class="page-head">
       <div>
-        <h2>企业画像</h2>
-        <p>一次建档、长期跟踪。同一租户按需维护多份企业档案，同时仅激活 1 个用于后续政策匹配。</p>
+        <h2>主体画像</h2>
+        <p>一次建档、长期跟踪。同一租户按需维护多份企业或高校科研团队档案，同时仅激活 1 个用于后续政策匹配。</p>
       </div>
 
       <div class="head-actions">
@@ -511,7 +511,7 @@ onMounted(async () => {
           智能建档
         </el-button>
         <el-button @click="openCreateDialog">
-          新建企业
+          新建主体
         </el-button>
       </div>
     </div>
@@ -635,20 +635,47 @@ onMounted(async () => {
           </el-table-column>
 
           <el-table-column label="规模" width="105">
-            <template #default="{ row }">{{ row.scale || '待补充' }}</template>
+            <template #default="{ row }">
+              <span v-if="row.subject_type === 'research_team'" class="muted-text">—</span>
+              <span v-else>{{ row.scale || '待补充' }}</span>
+            </template>
           </el-table-column>
 
-          <el-table-column label="已有资质" min-width="190">
+          <el-table-column label="已有资质 / 研究方向" min-width="190">
             <template #default="{ row }">
-              <div v-if="row.qualifications?.length" class="table-tags">
-                <el-tag v-for="q in row.qualifications.slice(0, 3)" :key="q" size="small" type="success" effect="light">
-                  {{ q }}
-                </el-tag>
-                <el-tag v-if="row.qualifications.length > 3" size="small" type="info" effect="plain">
-                  +{{ row.qualifications.length - 3 }}
-                </el-tag>
-              </div>
-              <span v-else class="muted-text">待补充</span>
+              <template v-if="row.subject_type === 'research_team'">
+                <div v-if="row.research_meta?.research_fields?.length" class="table-tags">
+                  <el-tag
+                    v-for="field in row.research_meta.research_fields.slice(0, 2)"
+                    :key="field"
+                    size="small"
+                    type="primary"
+                    effect="plain"
+                  >
+                    {{ field }}
+                  </el-tag>
+                  <el-tag
+                    v-if="row.research_meta.research_fields.length > 2"
+                    size="small"
+                    type="info"
+                    effect="plain"
+                  >
+                    +{{ row.research_meta.research_fields.length - 2 }}
+                  </el-tag>
+                </div>
+                <span v-else class="muted-text">—</span>
+              </template>
+              <template v-else>
+                <div v-if="row.qualifications?.length" class="table-tags">
+                  <el-tag v-for="q in row.qualifications.slice(0, 3)" :key="q" size="small" type="success" effect="light">
+                    {{ q }}
+                  </el-tag>
+                  <el-tag v-if="row.qualifications.length > 3" size="small" type="info" effect="plain">
+                    +{{ row.qualifications.length - 3 }}
+                  </el-tag>
+                </div>
+                <span v-else class="muted-text">待补充</span>
+              </template>
             </template>
           </el-table-column>
 
@@ -664,8 +691,10 @@ onMounted(async () => {
             </template>
           </el-table-column>
 
-          <el-table-column label="更新时间" width="150">
-            <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+          <el-table-column label="更新时间" width="176">
+            <template #default="{ row }">
+              <span class="updated-time-cell">{{ formatTime(row.updated_at) }}</span>
+            </template>
           </el-table-column>
 
           <el-table-column label="操作" width="220" fixed="right">
@@ -1188,6 +1217,12 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.updated-time-cell {
+  display: inline-block;
+  padding-right: 10px;
+  white-space: nowrap;
 }
 
 @media (max-width: 720px) {

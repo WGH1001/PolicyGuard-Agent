@@ -38,6 +38,22 @@ const LEVEL_LABELS: Record<string, string> = {
   district: '区级',
 }
 
+const ACCESS_MODE_LABELS: Record<string, string> = {
+  manual_import: '手动导入',
+  'manual+html': '手动导入',
+  manual: '手动导入',
+  official_fetch: '官方抓取',
+  offline_package: '离线导入',
+  offline: '离线导入',
+  online: '在线采集',
+}
+
+function accessModeLabel(mode?: string | null): string {
+  const raw = (mode || '').trim()
+  if (!raw) return '受控接入'
+  return ACCESS_MODE_LABELS[raw] || ACCESS_MODE_LABELS[raw.toLowerCase()] || raw
+}
+
 const CHECK_LABELS: Record<string, { text: string; type: 'success' | 'warning' | 'danger' | 'info' }> = {
   ok: { text: '连通正常', type: 'success' },
   fake_ip: { text: 'Fake-IP 提示', type: 'warning' },
@@ -188,7 +204,7 @@ onMounted(() => {
       :closable="false"
       show-icon
       class="panel-alert"
-      title="仅允许登记官方政务/受控渠道域名（.gov.cn / .edu.cn / .org.cn），禁止商业聚合平台与公众号抓取；连通检查失败绝不覆盖上次成功记录。"
+      title="仅允许登记官方政务/受控渠道域名（.gov.cn / .edu.cn / .org.cn / .ac.cn），禁止商业聚合平台与公众号抓取；连通检查失败绝不覆盖上次成功记录。"
     />
 
     <div v-if="data" class="stat-strip">
@@ -252,7 +268,11 @@ onMounted(() => {
         </template>
       </el-table-column>
 
-      <el-table-column label="接入方式" width="120" prop="access_mode" />
+      <el-table-column label="接入方式" width="120">
+        <template #default="{ row }">
+          <el-tag size="small" effect="plain" type="info">{{ accessModeLabel(row.access_mode) }}</el-tag>
+        </template>
+      </el-table-column>
 
       <el-table-column label="关联政策" width="84" align="center">
         <template #default="{ row }">
@@ -319,7 +339,7 @@ onMounted(() => {
           <el-input v-model="formName" placeholder="如：北京市科委中关村管委会官网" />
         </el-form-item>
         <el-form-item label="官方网址">
-          <el-input v-model="formUrl" placeholder="仅限 .gov.cn / .edu.cn / .org.cn" />
+          <el-input v-model="formUrl" placeholder="仅限 .gov.cn / .edu.cn / .org.cn / .ac.cn" />
         </el-form-item>
         <el-form-item label="发布机关">
           <el-input v-model="formPublisher" placeholder="可选" />

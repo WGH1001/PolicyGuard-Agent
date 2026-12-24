@@ -1278,10 +1278,12 @@ export interface HandoutResponse {
   }
   enterprise: {
     name: string
+    subject_type?: SubjectType
     region_name: string | null
     industry_name: string | null
     scale: string | null
     qualifications: string[]
+    research_meta?: (ResearchMeta & { secondary_region_names?: string[] }) | null
   }
   sections: Array<{ section: string; content: string }>
   citations: Array<{
@@ -1316,6 +1318,32 @@ export interface HandoutResponse {
   qr_data_uri: string | null
   published_at: string | null
   generated_at: string
+  disclaimer: string
+}
+
+export interface HandoutBatchPayload {
+  policy_ids?: string[] | null
+  profile_id?: number | null
+  as_of?: string | null
+  applicable_only?: boolean
+  tiers?: MatchRelevance[] | null
+  keyword?: string | null
+}
+
+export interface HandoutBatchSkippedItem {
+  policy_id: string
+  title: string
+  absent_reason: string
+  reason_label: string
+}
+
+export interface HandoutBatchResponse {
+  enterprise: HandoutResponse['enterprise']
+  items: HandoutResponse[]
+  skipped: HandoutBatchSkippedItem[]
+  total_requested: number
+  published_count: number
+  skipped_count: number
   disclaimer: string
 }
 
@@ -1714,6 +1742,7 @@ export interface DiscoveryChannelItem {
   site_search_url: string | null
   enabled: boolean
   source_synced: boolean
+  target_subjects?: string[]
   last_check_status: string | null
   last_checked_at: string | null
 }

@@ -5,9 +5,16 @@ from __future__ import annotations
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import ValidationError
 
 from backend import auth as auth_mod
-from backend.schemas import HandoutAvailableListOut, HandoutResponseOut
+from backend.schemas import (
+    HandoutAvailableListOut,
+    HandoutBatchIn,
+    HandoutBatchResponseOut,
+    HandoutResponseOut,
+)
+from backend.services.calendar import parse_iso_date
 from backend.services.enterprise import EnterpriseServiceError
 from core import handout as handout_mod
 
@@ -48,6 +55,49 @@ def create_handouts_router(session_factory) -> APIRouter:
         with session_factory() as session:
             try:
                 return handout_mod.list_available_handouts(session, tid, profile_id=profile_id)
+            except EnterpriseServiceError as exc:
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/api/handout/batch', response_model=HandoutBatchResponseOut)
+    async def post_batch_handouts(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        _actor, tid = _require_tenant_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        ctype = (request.headers.get('content-type') or '').lower()
+        if 'application/json' not in ctype:
+            raise _http_error(415, 'unsupported_media_type', '请求体必须为 application/json')
+        try:
+            raw_body = await request.json()
+        except Exception as exc:
+            raise _http_error(422, 'invalid_json', '请求体 JSON 格式错误') from exc
+        if not isinstance(raw_body, dict):
+            raise _http_error(422, 'invalid_payload', '请求体必须为 JSON 对象')
+        for k in raw_body.keys():
+            if str(k).strip().lower() == 'tenant_id':
+                raise _http_error(
+                    422, 'tenant_id_not_allowed',
+                    '不允许在请求体中传入 tenant_id，租户身份由登录凭据决定',
+                )
+        try:
+            payload = HandoutBatchIn.model_validate(raw_body)
+        except ValidationError as exc:
+            raise _http_error(422, 'invalid_payload', '批量一页纸参数校验失败') from exc
+
+        with session_factory() as session:
+            try:
+                ref_date = parse_iso_date(payload.as_of, 'as_of')
+                return handout_mod.build_batch_handouts(
+                    session,
+                    tid,
+                    policy_ids=payload.policy_ids,
+                    profile_id=payload.profile_id,
+                    as_of=ref_date,
+                    applicable_only=payload.applicable_only,
+                    tiers=payload.tiers,
+                    keyword=payload.keyword,
+                )
             except EnterpriseServiceError as exc:
                 raise _http_error(exc.status_code, exc.code, exc.message) from exc
 

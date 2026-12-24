@@ -15,6 +15,7 @@ import ClauseDiffDrawer from '@/components/ClauseDiffDrawer.vue'
 import CopyActionBtn from '@/components/CopyActionBtn.vue'
 import SelfCheckPanel from '@/components/SelfCheckPanel.vue'
 import { useAuthStore } from '@/stores/auth'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 const route = useRoute()
 const router = useRouter()
@@ -339,7 +340,7 @@ watch(currentPolicyId, () => {
       <el-card shadow="never" class="block-card meta-card">
         <div class="meta-head">
           <div class="title-block">
-            <h1 class="policy-title">{{ policy.title }}</h1>
+            <h1 class="policy-title">{{ cleanPolicyTitle(policy.title) }}</h1>
             <div class="tag-strip">
               <el-tag :type="policy.is_non_active ? 'danger' : 'success'" effect="dark" size="small">
                 {{ statusLabel(policy.status) }}

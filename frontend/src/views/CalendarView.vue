@@ -10,6 +10,7 @@ import type {
   CalendarRemindLevel,
   CalendarStatus,
 } from '@/api/types'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 const router = useRouter()
 
@@ -376,9 +377,9 @@ onMounted(() => {
                         ? 'is-mand'
                         : 'is-opp',
                   ]"
-                  :title="ev.title"
+                  :title="cleanPolicyTitle(ev.title)"
                 >
-                  {{ ev.title }}
+                  {{ cleanPolicyTitle(ev.title) }}
                 </router-link>
               </div>
             </div>
@@ -398,7 +399,7 @@ onMounted(() => {
                   {{ item.obligation_type_label }}
                 </el-tag>
                 <router-link :to="`/policies/${encodeURIComponent(item.policy_id)}`" class="policy-link">
-                  {{ item.title }}
+                  {{ cleanPolicyTitle(item.title) }}
                 </router-link>
                 <span v-if="item.effective_from" class="muted-meta">施行起始：{{ item.effective_from }}</span>
                 <span v-if="item.note" class="muted-meta">{{ item.note }}</span>
@@ -453,7 +454,7 @@ onMounted(() => {
                     </el-tag>
                   </div>
                   <router-link :to="`/policies/${encodeURIComponent(item.policy_id)}`" class="ob-title">
-                    {{ item.title }}
+                    {{ cleanPolicyTitle(item.title) }}
                   </router-link>
                   <div class="ob-meta">
                     <span v-if="item.region_name">地区：{{ item.region_name }}</span>

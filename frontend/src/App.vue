@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import {
   Aim,
   Bell,
@@ -141,9 +142,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <router-view v-if="isStandalonePage" />
+  <el-config-provider :locale="zhCn">
+    <router-view v-if="isStandalonePage" />
 
-  <div v-else class="app-shell" :class="{ 'is-embed': isEmbedMode }">
+    <div v-else class="app-shell" :class="{ 'is-embed': isEmbedMode }">
     <header class="app-header">
       <div class="brand-area" @click="router.push('/overview')">
         <span class="brand-logo">
@@ -318,7 +320,7 @@ onMounted(() => {
           </el-menu-item>
           <el-menu-item index="/enterprises">
             <el-icon><OfficeBuilding /></el-icon>
-            <span>企业画像</span>
+            <span>主体画像</span>
           </el-menu-item>
           <el-menu-item index="/policies">
             <el-icon><Collection /></el-icon>
@@ -392,7 +394,8 @@ onMounted(() => {
     </el-dialog>
 
     <NotificationDrawer />
-  </div>
+    </div>
+  </el-config-provider>
 </template>
 
 <style scoped>

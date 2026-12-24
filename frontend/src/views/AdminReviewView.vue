@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { policyApi, reviewApi } from '@/api'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 import type {
   InterpretationErrorItem,
   PolicyClauseItem,
@@ -551,8 +552,8 @@ onMounted(async () => {
         <el-table-column label="关联政策" min-width="280">
           <template #default="{ row }">
             <div class="policy-cell">
-              <div class="policy-cell-title" :title="row.policy_title || '未命名政策'">
-                {{ row.policy_title || '未命名政策' }}
+              <div class="policy-cell-title" :title="cleanPolicyTitle(row.policy_title) || '未命名政策'">
+                {{ cleanPolicyTitle(row.policy_title) || '未命名政策' }}
               </div>
               <div class="policy-cell-ref" :title="row.review_code">
                 复核单 #{{ row.id }}
@@ -567,13 +568,23 @@ onMounted(async () => {
         </el-table-column>
         <el-table-column label="校验风险" width="195">
           <template #default="{ row }">
-            <el-tag v-if="row.has_hard_errors" type="danger" size="small" effect="plain">
-              需修正引文（{{ row.error_count }}）
-            </el-tag>
-            <el-tag v-else-if="row.error_count > 0" type="warning" size="small" effect="plain">
-              仅语义待核（可直接通过）
-            </el-tag>
-            <el-tag v-else type="success" size="small" effect="plain">无异常</el-tag>
+            <template v-if="row.status === 'approved'">
+              <el-tag v-if="row.error_count > 0" type="info" size="small" effect="plain">
+                含语义提示（已通过）
+              </el-tag>
+              <el-tag v-else type="success" size="small" effect="plain">
+                已核验通过
+              </el-tag>
+            </template>
+            <template v-else>
+              <el-tag v-if="row.has_hard_errors" type="danger" size="small" effect="plain">
+                需修正引文（{{ row.error_count }}）
+              </el-tag>
+              <el-tag v-else-if="row.error_count > 0" type="warning" size="small" effect="plain">
+                仅语义待核（可直接通过）
+              </el-tag>
+              <el-tag v-else type="success" size="small" effect="plain">无异常</el-tag>
+            </template>
           </template>
         </el-table-column>
         <el-table-column label="入队时间" width="155">
@@ -600,7 +611,7 @@ onMounted(async () => {
       <div v-else-if="activeDetail" class="detail-body">
         <div class="detail-summary-row">
           <div class="summary-policy-title">
-            <strong>{{ activeDetail.policy_title || '未命名政策' }}</strong>
+            <strong>{{ cleanPolicyTitle(activeDetail.policy_title) || '未命名政策' }}</strong>
           </div>
           <div class="summary-tags">
             <el-button
