@@ -63,6 +63,8 @@ import type {
   NotificationListResponse,
   PlatformBranding,
   PlatformBrandingUpdatePayload,
+  PolicyBackfillBatchResponse,
+  PolicyBackfillUrlResponse,
   PolicyDetailResponse,
   PolicyDiffResponse,
   PolicyFacetsResponse,
@@ -75,6 +77,8 @@ import type {
   PolicySourceCreatePayload,
   PolicySourceItem,
   PolicySourceListResponse,
+  PolicyUpdateBatchResponse,
+  PolicyUpdateCheckResponse,
   PolicyVersionsResponse,
   ProfileConfirmPayload,
   QaAskPayload,
@@ -404,7 +408,10 @@ export const enterpriseApi = {
     return post<EnterpriseItem>(`/enterprises/${enterpriseId}/archive`)
   },
   smartIntake(payload: SmartIntakePayload): Promise<SmartIntakeResponse> {
-    return post<SmartIntakeResponse>('/enterprises/smart-intake', payload)
+    return post<SmartIntakeResponse>('/enterprises/smart-intake', payload, { timeout: 60000 })
+  },
+  smartIntakeUpload(formData: FormData): Promise<SmartIntakeResponse> {
+    return post<SmartIntakeResponse>('/enterprises/smart-intake/upload', formData, { timeout: 120000 })
   },
   confirmProfile(enterpriseId: number, payload: ProfileConfirmPayload): Promise<EnterpriseItem> {
     return post<EnterpriseItem>(`/enterprises/${enterpriseId}/profile/confirm`, payload)
@@ -755,6 +762,47 @@ export const policyLibraryApi = {
   },
   importUrl(payload: PolicyImportUrlPayload): Promise<PolicyImportResult> {
     return post<PolicyImportResult>('/policies/import-url', payload, { timeout: 60000 })
+  },
+  backfillUrl(policyId: string, sourceUrl?: string | null): Promise<PolicyBackfillUrlResponse> {
+    return post<PolicyBackfillUrlResponse>(
+      `/policies/${encodeURIComponent(policyId)}/backfill-url`,
+      sourceUrl ? { source_url: sourceUrl } : {},
+      { timeout: 60000 },
+    )
+  },
+  backfillFile(policyId: string, formData: FormData): Promise<PolicyImportResult> {
+    return post<PolicyImportResult>(
+      `/policies/${encodeURIComponent(policyId)}/backfill-file`,
+      formData,
+      { timeout: 60000 },
+    )
+  },
+  backfillText(
+    policyId: string,
+    payload: { raw_text: string; source_url?: string | null },
+  ): Promise<PolicyImportResult> {
+    return post<PolicyImportResult>(
+      `/policies/${encodeURIComponent(policyId)}/backfill-file`,
+      payload,
+      { timeout: 60000 },
+    )
+  },
+  backfillBatch(payload?: { policy_ids?: string[]; limit?: number }): Promise<PolicyBackfillBatchResponse> {
+    return post<PolicyBackfillBatchResponse>('/policies/backfill-link-only-batch', payload || {}, {
+      timeout: 300000,
+    })
+  },
+  checkUpdate(policyId: string): Promise<PolicyUpdateCheckResponse> {
+    return post<PolicyUpdateCheckResponse>(
+      `/policies/${encodeURIComponent(policyId)}/check-update`,
+      {},
+      { timeout: 60000 },
+    )
+  },
+  checkUpdatesBatch(payload?: { policy_ids?: string[]; limit?: number }): Promise<PolicyUpdateBatchResponse> {
+    return post<PolicyUpdateBatchResponse>('/policies/check-updates-batch', payload || {}, {
+      timeout: 300000,
+    })
   },
 }
 

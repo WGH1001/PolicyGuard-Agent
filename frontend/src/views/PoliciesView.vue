@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
+import { ElMessageBox } from 'element-plus/es/components/message-box/index'
 import { policyLibraryApi, watchlistApi } from '@/api'
 import type {
   PolicyFacetsResponse,
@@ -32,6 +33,20 @@ const sourceId = ref('')
 const sortBy = ref<'published_desc' | 'deadline_asc' | 'updated_desc'>('published_desc')
 
 const claimingId = ref<string | null>(null)
+const backfillingId = ref<string | null>(null)
+const batchBackfilling = ref(false)
+const checkingUpdateId = ref<string | null>(null)
+const batchCheckingUpdates = ref(false)
+
+// 仅外链原地上传/粘贴补齐弹窗（仅 admin）
+const backfillDialogOpen = ref(false)
+const backfillSubmitting = ref(false)
+const backfillTarget = ref<PolicyListItem | null>(null)
+const backfillMode = ref<'file' | 'text'>('file')
+const backfillFile = ref<File | null>(null)
+const backfillFileInputRef = ref<HTMLInputElement | null>(null)
+const backfillRawText = ref('')
+const backfillSourceUrl = ref('')
 
 // 版本 / 附件抽屉
 const versionDrawerOpen = ref(false)
@@ -446,6 +461,169 @@ async function saveStatus(): Promise<void> {
   }
 }
 
+function openBackfillDialog(item: PolicyListItem): void {
+  backfillTarget.value = item
+  backfillMode.value = 'file'
+  backfillFile.value = null
+  if (backfillFileInputRef.value) backfillFileInputRef.value.value = ''
+  backfillRawText.value = ''
+  backfillSourceUrl.value = item.source_url || ''
+  backfillDialogOpen.value = true
+}
+
+function handleBackfillFileChange(ev: Event): void {
+  const input = ev.target as HTMLInputElement
+  const f = input.files?.[0] || null
+  if (!f) {
+    backfillFile.value = null
+    return
+  }
+  if (!/\.(html|htm|txt|md|docx|pdf)$/i.test(f.name)) {
+    ElMessage.error('仅支持 .html / .htm / .txt / .md / .docx / .pdf 格式文件')
+    input.value = ''
+    backfillFile.value = null
+    return
+  }
+  backfillFile.value = f
+}
+
+async function handleBackfillUrl(item: PolicyListItem): Promise<void> {
+  if (backfillingId.value) return
+  backfillingId.value = item.policy_id
+  try {
+    const res = await policyLibraryApi.backfillUrl(item.policy_id)
+    if (res.ok) {
+      ElMessage.success(res.message || `补齐成功，已切分 ${res.clause_count} 段原文条款`)
+      await Promise.all([fetchFacets(), fetchList()])
+    } else {
+      try {
+        await ElMessageBox.confirm(
+          `${res.message || '官方页面暂时无法直抓正文'}。是否立即通过上传文件或粘贴正文原地补齐？`,
+          '一键抓正文未成功',
+          {
+            confirmButtonText: '上传 / 粘贴补齐',
+            cancelButtonText: '暂不处理',
+            type: 'warning',
+          },
+        )
+        openBackfillDialog(item)
+      } catch {
+        // 用户取消
+      }
+    }
+  } catch (err) {
+    ElMessage.error(extractError(err, '一键抓正文失败'))
+  } finally {
+    backfillingId.value = null
+  }
+}
+
+async function submitBackfill(): Promise<void> {
+  if (!backfillTarget.value) return
+  backfillSubmitting.value = true
+  try {
+    let res
+    if (backfillMode.value === 'file') {
+      if (!backfillFile.value) {
+        ElMessage.warning('请选择待补齐的政策原文文件')
+        backfillSubmitting.value = false
+        return
+      }
+      const fd = new FormData()
+      fd.append('file', backfillFile.value)
+      if (backfillSourceUrl.value.trim()) {
+        fd.append('source_url', backfillSourceUrl.value.trim())
+      }
+      res = await policyLibraryApi.backfillFile(backfillTarget.value.policy_id, fd)
+    } else {
+      if (!backfillRawText.value.trim()) {
+        ElMessage.warning('请粘贴官方政策正文文本（至少 20 字）')
+        backfillSubmitting.value = false
+        return
+      }
+      res = await policyLibraryApi.backfillText(backfillTarget.value.policy_id, {
+        raw_text: backfillRawText.value,
+        source_url: backfillSourceUrl.value.trim() || null,
+      })
+    }
+    backfillDialogOpen.value = false
+    ElMessage.success(`原地补齐成功，已切分 ${res.clause_count} 段原文条款`)
+    await Promise.all([fetchFacets(), fetchList()])
+  } catch (err) {
+    ElMessage.error(extractError(err, '原地补齐正文失败'))
+  } finally {
+    backfillSubmitting.value = false
+  }
+}
+
+async function handleBatchBackfillLinkOnly(): Promise<void> {
+  if (batchBackfilling.value) return
+  batchBackfilling.value = true
+  try {
+    const res = await policyLibraryApi.backfillBatch({ limit: 50 })
+    if (res.total === 0) {
+      ElMessage.info('当前库内暂无带官方链接的仅外链政策可补抓')
+    } else if (res.succeeded > 0) {
+      ElMessage.success(`批量补抓完成：共处理 ${res.total} 篇，成功补齐 ${res.succeeded} 篇，未成功 ${res.failed} 篇`)
+    } else {
+      ElMessage.warning(`批量补抓完成：共处理 ${res.total} 篇，均未成功（可能受反爬或链接失效影响），可对单篇点击「上传补齐」`)
+    }
+    await Promise.all([fetchFacets(), fetchList()])
+  } catch (err) {
+    ElMessage.error(extractError(err, '批量补抓仅外链失败'))
+  } finally {
+    batchBackfilling.value = false
+  }
+}
+
+async function handleCheckSingleUpdate(item: PolicyListItem): Promise<void> {
+  if (checkingUpdateId.value) return
+  checkingUpdateId.value = item.policy_id
+  try {
+    const res = await policyLibraryApi.checkUpdate(item.policy_id)
+    if (res.status === 'unchanged') {
+      ElMessage.success(res.message || '官网正文核验一致，暂无更新')
+    } else if (res.status === 'updated' && res.new_policy_id) {
+      const ds = res.diff_summary
+      const summaryTxt = ds ? `（修改 ${ds.modified} 条、新增 ${ds.added} 条、删除 ${ds.removed} 条）` : ''
+      ElMessage.success(`检测到官网更新并已新建修订版${summaryTxt}`)
+      await Promise.all([fetchFacets(), fetchList()])
+      openDiff(res.new_policy_id, item.policy_id, cleanPolicyTitle(item.title))
+    } else if (res.status === 'already_recorded') {
+      ElMessage.info(res.message)
+    } else {
+      ElMessage.warning(res.message || '暂无法完成官网更新检测')
+    }
+  } catch (err) {
+    ElMessage.error(extractError(err, '检测官网更新失败'))
+  } finally {
+    checkingUpdateId.value = null
+  }
+}
+
+async function handleBatchCheckUpdates(): Promise<void> {
+  if (batchCheckingUpdates.value) return
+  batchCheckingUpdates.value = true
+  try {
+    const res = await policyLibraryApi.checkUpdatesBatch({ limit: 30 })
+    if (res.checked === 0) {
+      ElMessage.info('当前库内暂无可巡检的现行含正文官方政策')
+    } else {
+      const msg = `官网更新巡检完成：共核验 ${res.checked} 篇，发现更新 ${res.updated} 篇，核验一致 ${res.unchanged} 篇，抓取失败 ${res.failed} 篇`
+      if (res.updated > 0) {
+        ElMessage.success(msg)
+      } else {
+        ElMessage.info(msg)
+      }
+      await Promise.all([fetchFacets(), fetchList()])
+    }
+  } catch (err) {
+    ElMessage.error(extractError(err, '批量检测官网更新失败'))
+  } finally {
+    batchCheckingUpdates.value = false
+  }
+}
+
 onMounted(() => {
   void fetchFacets()
   void fetchList()
@@ -460,6 +638,22 @@ onMounted(() => {
         <p>全局共享政策目录：支持多维组合检索、版本与附件溯源；仅外链政策显式标注，管理员可手动保底导入并维护状态。</p>
       </div>
       <div class="head-actions">
+        <el-button
+          v-if="authStore.isAdmin && (listData?.counts.link_only_count ?? 0) > 0"
+          plain
+          :loading="batchBackfilling"
+          @click="handleBatchBackfillLinkOnly"
+        >
+          批量补抓仅外链
+        </el-button>
+        <el-button
+          v-if="authStore.isAdmin"
+          plain
+          :loading="batchCheckingUpdates"
+          @click="handleBatchCheckUpdates"
+        >
+          批量检测官网更新
+        </el-button>
         <el-button v-if="authStore.isAdmin" @click="router.push('/admin/discovery')">
           政策发现与来源治理
         </el-button>
@@ -616,6 +810,35 @@ onMounted(() => {
           </div>
 
           <div class="card-actions">
+            <template v-if="authStore.isAdmin && item.content_status === 'link_only'">
+              <el-button
+                v-if="safeExternalUrl(item.source_url)"
+                size="small"
+                type="warning"
+                plain
+                :loading="backfillingId === item.policy_id"
+                @click="handleBackfillUrl(item)"
+              >
+                一键抓正文
+              </el-button>
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                @click="openBackfillDialog(item)"
+              >
+                上传补齐
+              </el-button>
+            </template>
+            <el-button
+              v-if="authStore.isAdmin && item.content_status !== 'link_only' && safeExternalUrl(item.source_url)"
+              size="small"
+              plain
+              :loading="checkingUpdateId === item.policy_id"
+              @click="handleCheckSingleUpdate(item)"
+            >
+              检测更新
+            </el-button>
             <el-button
               v-if="item.content_status !== 'link_only'"
               size="small"
@@ -889,6 +1112,61 @@ onMounted(() => {
       <template #footer>
         <el-button @click="statusDialogOpen = false">取消</el-button>
         <el-button type="primary" :loading="savingStatus" @click="saveStatus">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 仅外链原地上传/粘贴补齐弹窗（仅 admin） -->
+    <el-dialog
+      v-model="backfillDialogOpen"
+      :title="backfillTarget ? `原地补齐正文 · ${cleanPolicyTitle(backfillTarget.title)}` : '原地补齐正文'"
+      width="560px"
+      destroy-on-close
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        class="dialog-alert"
+        title="补齐后将原地升级当前政策为「有原文正文」，保留原有记录关联并自动切分条款，支持后续自动解读与逐字引用校验。"
+      />
+      <el-form label-width="96px">
+        <el-form-item label="补齐方式">
+          <el-radio-group v-model="backfillMode" size="small">
+            <el-radio-button value="file">上传文件</el-radio-button>
+            <el-radio-button value="text">粘贴正文</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="backfillMode === 'file'" label="政策原文" required>
+          <input
+            ref="backfillFileInputRef"
+            type="file"
+            accept=".html,.htm,.txt,.md,.docx,.pdf"
+            @change="handleBackfillFileChange"
+          />
+          <div v-if="backfillFile" class="muted-txt" style="margin-left: 8px">
+            已选：{{ backfillFile.name }}（{{ formatBytes(backfillFile.size) }}）
+          </div>
+        </el-form-item>
+        <el-form-item v-else label="政策正文" required>
+          <el-input
+            v-model="backfillRawText"
+            type="textarea"
+            :rows="6"
+            placeholder="请粘贴来自官方门户的完整正文（至少 20 字）"
+          />
+        </el-form-item>
+        <el-form-item label="官方链接">
+          <el-input
+            v-model="backfillSourceUrl"
+            placeholder="可选：更新官方原文链接（.gov.cn / .edu.cn / .org.cn / .ac.cn）"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="backfillDialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="backfillSubmitting" @click="submitBackfill">
+          确认原地补齐
+        </el-button>
       </template>
     </el-dialog>
 

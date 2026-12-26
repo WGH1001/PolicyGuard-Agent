@@ -8,6 +8,7 @@ function emptyCategoryCounts(): Record<NotificationCategory, number> {
     task_progress: 0,
     permission: 0,
     review: 0,
+    policy_change: 0,
     other: 0,
   }
 }

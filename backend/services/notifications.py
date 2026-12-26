@@ -24,7 +24,7 @@ from core.privacy_sanitizer import sanitize_text
 
 logger = logging.getLogger(__name__)
 
-NOTIFICATION_CATEGORIES = ('task_progress', 'permission', 'review', 'other')
+NOTIFICATION_CATEGORIES = ('task_progress', 'permission', 'review', 'policy_change', 'other')
 
 _SECRET_KV_RE = re.compile(
     r'(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|authorization)\s*[:=]\s*[^\s,;，；]+'

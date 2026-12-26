@@ -14,6 +14,10 @@ from starlette.concurrency import run_in_threadpool
 
 from backend import auth as auth_mod
 from backend.schemas import (
+    PolicyBackfillBatchIn,
+    PolicyBackfillBatchOut,
+    PolicyBackfillUrlIn,
+    PolicyBackfillUrlOut,
     PolicyFacetsOut,
     PolicyFetchUrlIn,
     PolicyFetchUrlOut,
@@ -21,10 +25,14 @@ from backend.schemas import (
     PolicyImportUrlIn,
     PolicyListItemOut,
     PolicyListResponseOut,
+    PolicyUpdateBatchIn,
+    PolicyUpdateBatchOut,
+    PolicyUpdateCheckOut,
     PolicyVersionsOut,
 )
 from backend.services import policy as pol_svc
 from backend.services import policy_discovery as disc_svc
+from backend.services import policy_update as upd_svc
 from backend.services.enterprise import EnterpriseServiceError
 
 
@@ -299,6 +307,221 @@ def create_policies_router(session_factory) -> APIRouter:
             except EnterpriseServiceError as exc:
                 session.rollback()
                 raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/backfill-link-only-batch', response_model=PolicyBackfillBatchOut)
+    async def backfill_link_only_batch(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        raw: dict = {}
+        body_bytes = await request.body()
+        if body_bytes.strip():
+            try:
+                parsed = await request.json()
+            except Exception as exc:
+                raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+            if not isinstance(parsed, dict):
+                raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+            _assert_no_key_tenant_id(parsed.keys())
+            raw = parsed
+        try:
+            body = PolicyBackfillBatchIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '批量补抓参数不合法') from exc
+
+        def _run() -> dict:
+            with session_factory() as session:
+                try:
+                    res = pol_svc.backfill_link_only_batch(
+                        session,
+                        policy_ids=body.policy_ids,
+                        limit=body.limit,
+                        actor=actor,
+                    )
+                    session.commit()
+                    return res
+                except EnterpriseServiceError as exc:
+                    session.rollback()
+                    raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+        return await run_in_threadpool(_run)
+
+    @router.post('/check-updates-batch', response_model=PolicyUpdateBatchOut)
+    async def check_updates_batch(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        raw: dict = {}
+        body_bytes = await request.body()
+        if body_bytes.strip():
+            try:
+                parsed = await request.json()
+            except Exception as exc:
+                raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+            if not isinstance(parsed, dict):
+                raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+            _assert_no_key_tenant_id(parsed.keys())
+            raw = parsed
+        try:
+            body = PolicyUpdateBatchIn.model_validate(raw)
+        except Exception as exc:
+            raise _http_error(422, 'invalid_payload', '批量更新检测参数不合法') from exc
+
+        def _run() -> dict:
+            with session_factory() as session:
+                try:
+                    res = upd_svc.check_policies_official_updates_batch(
+                        session,
+                        policy_ids=body.policy_ids,
+                        limit=body.limit,
+                        actor=actor,
+                    )
+                    session.commit()
+                    return res
+                except EnterpriseServiceError as exc:
+                    session.rollback()
+                    raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+        return await run_in_threadpool(_run)
+
+    @router.post('/{policy_id}/backfill-url', response_model=PolicyBackfillUrlOut)
+    async def backfill_policy_from_url(
+        policy_id: str,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        override_url: Optional[str] = None
+        body_bytes = await request.body()
+        if body_bytes.strip():
+            try:
+                raw = await request.json()
+            except Exception as exc:
+                raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+            if not isinstance(raw, dict):
+                raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+            _assert_no_key_tenant_id(raw.keys())
+            try:
+                parsed_in = PolicyBackfillUrlIn.model_validate(raw)
+                override_url = parsed_in.source_url
+            except Exception as exc:
+                raise _http_error(422, 'invalid_payload', '补抓 URL 参数不合法') from exc
+
+        def _run() -> dict:
+            with session_factory() as session:
+                try:
+                    res = pol_svc.backfill_link_only_policy_from_url(
+                        session,
+                        policy_id,
+                        override_url=override_url,
+                        actor=actor,
+                    )
+                    session.commit()
+                    return res
+                except EnterpriseServiceError as exc:
+                    session.rollback()
+                    raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+        return await run_in_threadpool(_run)
+
+    @router.post('/{policy_id}/backfill-file', response_model=PolicyImportResultOut)
+    async def backfill_policy_from_file(
+        policy_id: str,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        content_type = (request.headers.get('content-type') or '').lower()
+        raw_bytes: bytes
+        ext: str
+        override_url: Optional[str] = None
+
+        if content_type.startswith('multipart/form-data'):
+            form = await request.form()
+            _assert_no_key_tenant_id(form.keys())
+            upload = form.get('file')
+            if upload is None or not hasattr(upload, 'read'):
+                raise _http_error(422, 'required_field_missing', '请上传 .html / .htm / .txt / .md / .docx / .pdf 政策文件')
+            filename = str(getattr(upload, 'filename', '') or '').strip()
+            ext = Path(filename).suffix.lower()
+            if ext not in pol_svc.ALLOWED_IMPORT_EXTS:
+                raise _http_error(
+                    422,
+                    'unsupported_import_format',
+                    '仅支持 .html / .htm / .txt / .md / .docx / .pdf 格式文件',
+                )
+            raw_bytes = await upload.read()
+            raw_u = form.get('source_url')
+            if isinstance(raw_u, str) and raw_u.strip():
+                override_url = raw_u.strip()
+        elif content_type.startswith('application/json'):
+            try:
+                body = await request.json()
+            except Exception as exc:
+                raise _http_error(422, 'invalid_json', '请求体不是合法 JSON') from exc
+            if not isinstance(body, dict):
+                raise _http_error(422, 'invalid_payload', '请求体必须是 JSON 对象')
+            _assert_no_key_tenant_id(body.keys())
+            raw_text = body.get('raw_text')
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                raise _http_error(422, 'required_field_missing', '粘贴补齐必须提供非空 raw_text 正文')
+            raw_bytes = raw_text.encode('utf-8')
+            ext = '.txt'
+            if isinstance(body.get('source_url'), str) and body['source_url'].strip():
+                override_url = body['source_url'].strip()
+        else:
+            raise _http_error(
+                415,
+                'unsupported_media_type',
+                '仅支持 multipart/form-data 文件上传或 application/json 正文粘贴补齐',
+            )
+
+        with session_factory() as session:
+            try:
+                result = pol_svc.backfill_link_only_policy_bytes(
+                    session,
+                    policy_id,
+                    raw_bytes=raw_bytes,
+                    ext=ext,
+                    source_url=override_url,
+                    actor=actor,
+                )
+                session.commit()
+                return result
+            except EnterpriseServiceError as exc:
+                session.rollback()
+                raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/{policy_id}/check-update', response_model=PolicyUpdateCheckOut)
+    async def check_policy_update(
+        policy_id: str,
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor = _require_admin_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+
+        def _run() -> dict:
+            with session_factory() as session:
+                try:
+                    res = upd_svc.check_policy_official_update(
+                        session,
+                        policy_id,
+                        actor=actor,
+                    )
+                    session.commit()
+                    return res
+                except EnterpriseServiceError as exc:
+                    session.rollback()
+                    raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+        return await run_in_threadpool(_run)
 
     @router.get('/{policy_id}/versions', response_model=PolicyVersionsOut)
     def get_versions(

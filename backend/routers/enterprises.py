@@ -93,12 +93,64 @@ def create_enterprises_router(session_factory) -> APIRouter:
                     clean.get('name', ''),
                     clean.get('intro'),
                     actor=actor,
+                    subject_type=str(clean.get('subject_type') or 'enterprise'),
+                    source_url=clean.get('source_url'),
                 )
                 session.commit()
                 return result
 
         try:
             return await run_in_threadpool(_run)
+        except ent_svc.EnterpriseServiceError as exc:
+            raise _http_error(exc.status_code, exc.code, exc.message) from exc
+
+    @router.post('/smart-intake/upload')
+    async def smart_intake_upload(
+        request: Request,
+        user_payload: Optional[dict] = Depends(auth_mod.get_optional_user),
+    ):
+        actor, tid = _require_tenant_actor(user_payload)
+        _assert_no_query_tenant_id(request)
+        content_type = (request.headers.get('content-type') or '').lower()
+        if not content_type.startswith('multipart/form-data'):
+            raise _http_error(
+                415,
+                'unsupported_media_type',
+                '文件智能建档接口仅接受 multipart/form-data 上传请求',
+            )
+        form = await request.form()
+        for fk in form.keys():
+            if str(fk).strip().lower() == 'tenant_id':
+                raise _http_error(
+                    422,
+                    'tenant_id_not_allowed',
+                    '不允许在表单中传入 tenant_id，租户身份由登录凭据决定',
+                )
+        upload = form.get('file')
+        if upload is None or not hasattr(upload, 'read'):
+            raise _http_error(422, 'required_field_missing', '请上传公开介绍文件（PDF / Word / TXT / MD / 图片）')
+        filename = str(getattr(upload, 'filename', '') or '').strip()
+        raw_bytes = await upload.read()
+        subject_type = str(form.get('subject_type') or 'enterprise').strip() or 'enterprise'
+        raw_name = form.get('name')
+        opt_name = str(raw_name).strip() if isinstance(raw_name, str) and raw_name.strip() else None
+
+        def _run_upload() -> dict:
+            with session_factory() as session:
+                result = ent_svc.smart_intake_from_file(
+                    session,
+                    tid,
+                    raw_bytes=raw_bytes,
+                    filename=filename,
+                    subject_type=subject_type,
+                    name=opt_name,
+                    actor=actor,
+                )
+                session.commit()
+                return result
+
+        try:
+            return await run_in_threadpool(_run_upload)
         except ent_svc.EnterpriseServiceError as exc:
             raise _http_error(exc.status_code, exc.code, exc.message) from exc
 

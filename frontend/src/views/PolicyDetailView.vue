@@ -2,12 +2,13 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
-import { policyApi, watchlistApi } from '@/api'
+import { policyApi, policyLibraryApi, watchlistApi } from '@/api'
 import type {
   CitationItem,
   InterpretationResponse,
   PolicyClauseItem,
   PolicyDetailResponse,
+  PolicyUpdateCheckResponse,
   WatchlistItem,
 } from '@/api/types'
 import CitationPanel from '@/components/CitationPanel.vue'
@@ -45,6 +46,9 @@ const highlighted = ref<{ clauseKey: string; start: number; end: number; quote: 
 const watchlistEntry = ref<WatchlistItem | null>(null)
 const claimingWatch = ref(false)
 const diffDrawerOpen = ref(false)
+const diffCompareTo = ref<string | null>(null)
+const checkingUpdate = ref(false)
+const updateCheckResult = ref<PolicyUpdateCheckResponse | null>(null)
 
 const FIXED_SECTIONS = ['一句话结论', '谁可能受影响', '关键条件与时间', '下一步建议', '原文出处'] as const
 
@@ -218,6 +222,8 @@ async function loadAll(): Promise<void> {
   highlighted.value = null
   interpNotice.value = null
   watchlistEntry.value = null
+  updateCheckResult.value = null
+  diffCompareTo.value = null
   try {
     policy.value = await policyApi.detail(pid)
     void loadWatchlistEntry(pid)
@@ -306,6 +312,45 @@ async function handleGenerate(): Promise<void> {
   }
 }
 
+async function handleCheckOfficialUpdate(): Promise<void> {
+  if (!policy.value || isLinkOnly.value || checkingUpdate.value) return
+  checkingUpdate.value = true
+  updateCheckResult.value = null
+  try {
+    const res = await policyLibraryApi.checkUpdate(policy.value.policy_id)
+    updateCheckResult.value = res
+    if (res.status === 'unchanged') {
+      ElMessage.success('官网正文核验一致，暂无更新')
+    } else if (res.status === 'updated') {
+      const ds = res.diff_summary
+      const diffTxt = ds ? `修改 ${ds.modified} 条 · 新增 ${ds.added} 条 · 删除 ${ds.removed} 条` : ''
+      ElMessage.success(diffTxt ? `检测到官网更新（${diffTxt}），已创建新版并保留旧版原文` : res.message)
+      if (policy.value && policy.value.status === 'active') {
+        policy.value.status = 'superseded'
+        policy.value.is_non_active = true
+      }
+    } else if (res.status === 'already_recorded') {
+      ElMessage.info(res.message)
+    } else {
+      ElMessage.warning(res.message || '官网检测未完成，请稍后重试')
+    }
+  } catch (err) {
+    ElMessage.error(extractApiError(err).message || '检测官网更新失败')
+  } finally {
+    checkingUpdate.value = false
+  }
+}
+
+function openDefaultDiff(): void {
+  diffCompareTo.value = null
+  diffDrawerOpen.value = true
+}
+
+function openUpdatedDiff(targetPolicyId: string): void {
+  diffCompareTo.value = targetPolicyId
+  diffDrawerOpen.value = true
+}
+
 watch(currentPolicyId, () => {
   void loadAll()
 }, { immediate: true })
@@ -387,7 +432,16 @@ watch(currentPolicyId, () => {
             >
               针对本政策提问
             </el-button>
-            <el-button size="small" plain @click="diffDrawerOpen = true">
+            <el-button
+              v-if="authStore.isAdmin && !isLinkOnly && safeExternalUrl(policy.source_url)"
+              size="small"
+              plain
+              :loading="checkingUpdate"
+              @click="handleCheckOfficialUpdate"
+            >
+              检测官网更新
+            </el-button>
+            <el-button size="small" plain @click="openDefaultDiff">
               版本对照
             </el-button>
             <a
@@ -401,6 +455,43 @@ watch(currentPolicyId, () => {
             </a>
           </div>
         </div>
+
+        <el-alert
+          v-if="updateCheckResult && (updateCheckResult.new_policy_id || updateCheckResult.existing_policy_id)"
+          type="success"
+          show-icon
+          :closable="true"
+          class="non-active-alert"
+          @close="updateCheckResult = null"
+        >
+          <template #title>
+            <div class="update-banner-row">
+              <span>
+                {{ updateCheckResult.message }}
+                <template v-if="updateCheckResult.diff_summary">
+                  （修改 {{ updateCheckResult.diff_summary.modified }} · 新增 {{ updateCheckResult.diff_summary.added }} · 删除 {{ updateCheckResult.diff_summary.removed }}）
+                </template>
+              </span>
+              <div class="update-banner-actions">
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  @click="openUpdatedDiff((updateCheckResult.new_policy_id || updateCheckResult.existing_policy_id)!)"
+                >
+                  查看新旧条款对比
+                </el-button>
+                <el-button
+                  size="small"
+                  type="primary"
+                  @click="router.push(`/policies/${encodeURIComponent((updateCheckResult.new_policy_id || updateCheckResult.existing_policy_id)!)}`)"
+                >
+                  前往新版详情 →
+                </el-button>
+              </div>
+            </div>
+          </template>
+        </el-alert>
 
         <el-alert
           v-if="policy.is_non_active"
@@ -661,6 +752,7 @@ watch(currentPolicyId, () => {
       <ClauseDiffDrawer
         v-model="diffDrawerOpen"
         :policy-id="policy.policy_id"
+        :compare-to="diffCompareTo"
         :policy-title="policy.title"
       />
     </template>
@@ -737,6 +829,21 @@ watch(currentPolicyId, () => {
 
 .non-active-alert {
   margin-top: 12px;
+}
+
+.update-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.update-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .meta-grid {

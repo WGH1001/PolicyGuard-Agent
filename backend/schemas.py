@@ -156,8 +156,10 @@ class SmartIntakeRequest(BaseModel):
     """POST /api/enterprises/smart-intake 双轨智能建档请求体（仅返回草稿）。"""
     model_config = ConfigDict(extra='forbid')
 
-    name: str = Field(min_length=1, max_length=256)
+    name: Optional[str] = Field(default=None, max_length=256)
     intro: Optional[str] = Field(default=None)
+    source_url: Optional[str] = Field(default=None, max_length=1024)
+    subject_type: SubjectType = 'enterprise'
 
 
 class ProfileConfirmRequest(BaseModel):
@@ -1280,7 +1282,7 @@ class SecurityPolicyOut(BaseModel):
 
 class NotificationOut(BaseModel):
     notification_id: str
-    category: Literal['task_progress', 'permission', 'review', 'other']
+    category: Literal['task_progress', 'permission', 'review', 'policy_change', 'other']
     title: str
     content: str
     related_type: Optional[str] = None
@@ -1298,7 +1300,7 @@ class NotificationListOut(BaseModel):
 
 
 class NotificationReadAllIn(BaseModel):
-    category: Optional[Literal['task_progress', 'permission', 'review', 'other']] = None
+    category: Optional[Literal['task_progress', 'permission', 'review', 'policy_change', 'other']] = None
 
 
 class NotificationReadAllOut(BaseModel):
@@ -1387,7 +1389,7 @@ class SecurityPolicyUpdateIn(BaseModel):
 
 class NotificationOut(BaseModel):
     notification_id: str
-    category: Literal['task_progress', 'permission', 'review', 'other']
+    category: Literal['task_progress', 'permission', 'review', 'policy_change', 'other']
     title: str
     content: str
     related_type: Optional[str] = None
@@ -1405,7 +1407,7 @@ class NotificationListOut(BaseModel):
 
 
 class NotificationReadAllIn(BaseModel):
-    category: Optional[Literal['task_progress', 'permission', 'review', 'other']] = None
+    category: Optional[Literal['task_progress', 'permission', 'review', 'policy_change', 'other']] = None
 
 
 class NotificationReadAllOut(BaseModel):
@@ -1860,3 +1862,78 @@ class ModelPricingDeleteOut(BaseModel):
     reverted_to_yaml_default: bool = False
     fallback_prompt_price_per_m: Optional[str] = None
     fallback_completion_price_per_m: Optional[str] = None
+
+
+# ── C9.19: 政策库仅外链原地补齐 & 官网政策版本变更巡检 ────────────────────────
+
+class PolicyBackfillUrlIn(BaseModel):
+    """POST /api/policies/{policy_id}/backfill-url 请求体（可选覆盖新官方 URL）。"""
+    model_config = ConfigDict(extra='forbid')
+
+    source_url: Optional[str] = Field(default=None, max_length=1024)
+
+
+class PolicyBackfillUrlOut(BaseModel):
+    ok: bool
+    policy_id: str
+    status: str
+    message: str
+    policy: Optional[PolicyListItemOut] = None
+    file_sha256: Optional[str] = None
+    clause_count: int = 0
+    storage_key: Optional[str] = None
+
+
+class PolicyBackfillBatchIn(BaseModel):
+    """POST /api/policies/backfill-link-only-batch 请求体。"""
+    model_config = ConfigDict(extra='forbid')
+
+    policy_ids: Optional[list[str]] = None
+    limit: int = Field(default=50, ge=1, le=50)
+
+
+class PolicyBackfillBatchItemOut(BaseModel):
+    policy_id: str
+    title: str
+    ok: bool
+    status: str
+    message: str
+    clause_count: int = 0
+
+
+class PolicyBackfillBatchOut(BaseModel):
+    total: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    items: list[PolicyBackfillBatchItemOut] = Field(default_factory=list)
+
+
+class PolicyUpdateCheckOut(BaseModel):
+    policy_id: str
+    title: str
+    status: Literal['unchanged', 'updated', 'already_recorded', 'fetch_failed', 'skipped']
+    changed: bool = False
+    message: str
+    last_verified_at: Optional[str] = None
+    new_policy_id: Optional[str] = None
+    existing_policy_id: Optional[str] = None
+    diff_summary: Optional[DiffSummaryOut] = None
+    notified_count: int = 0
+
+
+class PolicyUpdateBatchIn(BaseModel):
+    """POST /api/policies/check-updates-batch 请求体。"""
+    model_config = ConfigDict(extra='forbid')
+
+    policy_ids: Optional[list[str]] = None
+    limit: int = Field(default=30, ge=1, le=100)
+
+
+class PolicyUpdateBatchOut(BaseModel):
+    checked: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    already_recorded: int = 0
+    skipped: int = 0
+    failed: int = 0
+    items: list[PolicyUpdateCheckOut] = Field(default_factory=list)

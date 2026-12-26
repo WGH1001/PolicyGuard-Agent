@@ -160,20 +160,31 @@ async function fetchList(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// 智能建档（纯 JSON 双轨抽取 → 人工核对 → 保存/确认）
+// 智能建档（公开文件阅后即焚 / 公开官网抓取 / 简介文本 → 人工核对 → 保存/确认）
 // ---------------------------------------------------------------------------
 const intakeVisible = ref(false)
 const intakeLoading = ref(false)
 const intakeSaving = ref(false)
+const intakeInputMode = ref<'file' | 'url' | 'text'>('file')
+const intakeFile = ref<File | null>(null)
+const intakeFileInputRef = ref<HTMLInputElement | null>(null)
 const intakeForm = reactive({
   subject_type: 'enterprise' as SubjectType,
   name: '',
   intro: '',
+  source_url: '',
 })
 const intakeUsedIntro = ref(false)
 const intakeResult = ref<SmartIntakeResponse | null>(null)
 const intakeSourceNotice = computed(() => {
   if (!intakeResult.value) return ''
+  const inputSrc = intakeResult.value.provenance?.input_source
+  if (inputSrc === 'file_upload') {
+    return '数据来源：基于上传的公开介绍文件提取（原文件已阅后即焚即时销毁，未落盘保存），请人工核对后确认入库。'
+  }
+  if (inputSrc === 'official_url') {
+    return '数据来源：基于公开官网 / 主页链接抓取并脱敏抽取，请人工核对后确认入库。'
+  }
   if (intakeUsedIntro.value) {
     return '数据来源：基于用户粘贴的公开简介 / 官网摘要抽取，请人工核对后确认入库。'
   }
@@ -195,47 +206,138 @@ const draftEdit = reactive({
   activateAfterSave: true,
 })
 
+function handleIntakeFileChange(ev: Event): void {
+  const input = ev.target as HTMLInputElement
+  const f = input.files?.[0] || null
+  if (!f) {
+    intakeFile.value = null
+    return
+  }
+  if (!/\.(pdf|docx|txt|md|png|jpe?g)$/i.test(f.name)) {
+    ElMessage.error('仅支持 .pdf / .docx / .txt / .md / .png / .jpg / .jpeg 格式的公开介绍文件')
+    input.value = ''
+    intakeFile.value = null
+    return
+  }
+  intakeFile.value = f
+}
+
+function clearIntakeFile(): void {
+  intakeFile.value = null
+  if (intakeFileInputRef.value) intakeFileInputRef.value.value = ''
+}
+
 function openSmartIntake(prefillName?: unknown): void {
+  const cleanPrefill = typeof prefillName === 'string' ? prefillName : ''
   intakeForm.subject_type = 'enterprise'
-  intakeForm.name = typeof prefillName === 'string' ? prefillName : ''
+  intakeForm.name = cleanPrefill
   intakeForm.intro = ''
+  intakeForm.source_url = ''
+  intakeInputMode.value = cleanPrefill ? 'text' : 'file'
+  clearIntakeFile()
   intakeUsedIntro.value = false
   intakeResult.value = null
   intakeVisible.value = true
 }
 
+function applyIntakeDraftResult(res: SmartIntakeResponse, targetSubject: SubjectType): void {
+  const effSubject: SubjectType =
+    res.draft.subject_type === 'research_team' || targetSubject === 'research_team'
+      ? 'research_team'
+      : 'enterprise'
+  intakeResult.value = res
+  draftEdit.subject_type = effSubject
+  draftEdit.name = res.draft.name
+  draftEdit.region_code = res.draft.region_code || ''
+  draftEdit.industry_code =
+    res.draft.industry_code || (effSubject === 'research_team' ? defaultResearchIndustryCode() : '')
+  draftEdit.scale = effSubject === 'research_team' ? '' : (res.draft.scale || '')
+  draftEdit.policy_types = [...(res.draft.policy_types || [])]
+  draftEdit.qualifications = [...(res.draft.qualifications || [])]
+  draftEdit.keywords = [...(res.draft.keywords || [])]
+  const rm = res.draft.research_meta
+  if (effSubject === 'research_team') {
+    draftEdit.research_meta = {
+      institution: rm?.institution || res.draft.name || '',
+      leader_name: rm?.leader_name || '',
+      leader_title: rm?.leader_title || '',
+      research_fields: rm?.research_fields?.length ? [...rm.research_fields] : [...(res.draft.keywords || [])],
+      academic_roles: [...(rm?.academic_roles || [])],
+      prior_projects: [...(rm?.prior_projects || [])],
+      awards: [...(rm?.awards || [])],
+      collab_enterprises: [...(rm?.collab_enterprises || [])],
+      secondary_regions: [...(rm?.secondary_regions || [])],
+    }
+  } else {
+    draftEdit.research_meta = emptyResearchMeta()
+  }
+  draftEdit.activateAfterSave = !activeItem.value
+}
+
 async function runSmartIntake(): Promise<void> {
   const cleanName = intakeForm.name.trim()
-  if (!cleanName) {
-    ElMessage.warning(intakeForm.subject_type === 'research_team' ? '请先输入团队或机构名称' : '请先输入企业名称')
+  const cleanIntro = intakeForm.intro.trim()
+  const cleanUrl = intakeForm.source_url.trim()
+  const targetSubject = intakeForm.subject_type
+
+  if (intakeInputMode.value === 'file') {
+    if (!intakeFile.value) {
+      ElMessage.warning('请先选择待解析的公开介绍文件（PDF / Word / 文本 / 图片）')
+      return
+    }
+    intakeLoading.value = true
+    try {
+      const fd = new FormData()
+      fd.append('file', intakeFile.value)
+      fd.append('subject_type', targetSubject)
+      if (cleanName) fd.append('name', cleanName)
+      const res = await enterpriseApi.smartIntakeUpload(fd)
+      intakeUsedIntro.value = true
+      applyIntakeDraftResult(res, targetSubject)
+    } catch (err) {
+      ElMessage.error(extractErrorMessage(err, '文件解析与智能建档失败'))
+    } finally {
+      intakeLoading.value = false
+    }
     return
   }
-  const cleanIntro = intakeForm.intro.trim()
+
+  if (intakeInputMode.value === 'url') {
+    if (!cleanUrl) {
+      ElMessage.warning('请先粘贴企业官网或高校实验室公开主页链接')
+      return
+    }
+    intakeLoading.value = true
+    try {
+      const res = await enterpriseApi.smartIntake({
+        name: cleanName || null,
+        source_url: cleanUrl,
+        subject_type: targetSubject,
+      })
+      intakeUsedIntro.value = true
+      applyIntakeDraftResult(res, targetSubject)
+    } catch (err) {
+      ElMessage.error(extractErrorMessage(err, '官网链接抓取与智能建档失败'))
+    } finally {
+      intakeLoading.value = false
+    }
+    return
+  }
+
+  if (!cleanName && !cleanIntro) {
+    ElMessage.warning(targetSubject === 'research_team' ? '请先输入团队或机构名称，或粘贴公开简介' : '请先输入企业名称，或粘贴公开简介')
+    return
+  }
   const usedIntro = Boolean(cleanIntro)
   intakeLoading.value = true
   try {
-    // 严格仅传 { name, intro }，严禁向 /smart-intake 传入 subject_type
     const res = await enterpriseApi.smartIntake({
-      name: cleanName,
+      name: cleanName || null,
       intro: cleanIntro || null,
+      subject_type: targetSubject,
     })
     intakeUsedIntro.value = usedIntro
-    intakeResult.value = res
-    draftEdit.subject_type = intakeForm.subject_type
-    draftEdit.name = res.draft.name
-    draftEdit.region_code = res.draft.region_code || ''
-    draftEdit.industry_code =
-      res.draft.industry_code || (intakeForm.subject_type === 'research_team' ? defaultResearchIndustryCode() : '')
-    draftEdit.scale = intakeForm.subject_type === 'research_team' ? '' : (res.draft.scale || '')
-    draftEdit.policy_types = [...(res.draft.policy_types || [])]
-    draftEdit.qualifications = [...(res.draft.qualifications || [])]
-    draftEdit.keywords = [...(res.draft.keywords || [])]
-    draftEdit.research_meta = {
-      ...emptyResearchMeta(),
-      institution: intakeForm.subject_type === 'research_team' ? res.draft.name : '',
-      research_fields: intakeForm.subject_type === 'research_team' ? [...(res.draft.keywords || [])] : [],
-    }
-    draftEdit.activateAfterSave = !activeItem.value
+    applyIntakeDraftResult(res, targetSubject)
   } catch (err) {
     ElMessage.error(extractErrorMessage(err, '智能建档解析失败'))
   } finally {
@@ -727,11 +829,11 @@ onMounted(async () => {
       免责说明：本模块仅用于维护企业轻量订阅画像，不采集财务报表、研发辅助账、员工明细、社保记录、审计报告或证件/申报材料原件，不构成申报资格认定，不承诺申报结果。
     </div>
 
-    <!-- 智能建档弹窗（纯 JSON，无文件上传） -->
+    <!-- 智能建档弹窗（公开文件阅后即焚 / 官网链接 / 简介文本三通道） -->
     <el-dialog
       v-model="intakeVisible"
       title="智能建档（轻量画像草稿）"
-      width="720px"
+      width="760px"
       :close-on-click-modal="false"
       destroy-on-close
     >
@@ -748,13 +850,29 @@ onMounted(async () => {
       />
 
       <el-form label-position="top">
-        <el-form-item label="主体类型">
-          <el-radio-group v-model="intakeForm.subject_type" size="small">
-            <el-radio-button value="enterprise">企业</el-radio-button>
-            <el-radio-button value="research_team">高校科研团队</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item :label="intakeForm.subject_type === 'research_team' ? '科研团队 / 机构名称（必填）' : '企业名称（必填）'" required>
+        <div class="two-col">
+          <el-form-item label="主体类型">
+            <el-radio-group v-model="intakeForm.subject_type" size="small">
+              <el-radio-button value="enterprise">企业</el-radio-button>
+              <el-radio-button value="research_team">高校科研团队</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item label="输入方式">
+            <el-radio-group v-model="intakeInputMode" size="small">
+              <el-radio-button value="file">上传公开介绍文件</el-radio-button>
+              <el-radio-button value="url">粘贴官网 / 主页链接</el-radio-button>
+              <el-radio-button value="text">粘贴简介文本</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+        </div>
+
+        <el-form-item
+          :label="
+            intakeForm.subject_type === 'research_team'
+              ? (intakeInputMode === 'text' ? '科研团队 / 机构名称' : '科研团队 / 机构名称（可选，留空自动识别）')
+              : (intakeInputMode === 'text' ? '企业名称' : '企业名称（可选，留空自动识别）')
+          "
+        >
           <el-input
             v-model="intakeForm.name"
             maxlength="256"
@@ -763,17 +881,56 @@ onMounted(async () => {
             @keyup.enter="runSmartIntake"
           />
         </el-form-item>
-        <el-form-item label="公开简介 / 官网摘要（可选）">
+
+        <el-form-item v-if="intakeInputMode === 'file'" label="上传公开介绍文件（PDF / Word / 文本 / 图片）" required>
+          <div class="intake-upload-box">
+            <input
+              ref="intakeFileInputRef"
+              type="file"
+              accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg"
+              @change="handleIntakeFileChange"
+            />
+            <div v-if="intakeFile" class="intake-file-meta">
+              <span>已选文件：<strong>{{ intakeFile.name }}</strong>（{{ Math.max(1, Math.round(intakeFile.size / 1024)) }} KB）</span>
+              <el-button size="small" link type="danger" @click="clearIntakeFile">清除</el-button>
+            </div>
+            <div class="intake-upload-tip">
+              文件仅在内存中提取公开信息并即时销毁，不落盘保存；企查查等需登录网站请上传其导出的公开简介 PDF
+            </div>
+          </div>
+        </el-form-item>
+
+        <el-form-item v-else-if="intakeInputMode === 'url'" label="公开官网 / 高校实验室主页链接" required>
+          <el-input
+            v-model="intakeForm.source_url"
+            maxlength="1024"
+            placeholder="例如：https://www.example.com/about 或高校课题组/实验室公开主页"
+            clearable
+            @keyup.enter="runSmartIntake"
+          />
+          <div class="intake-upload-tip" style="margin-top: 6px">
+            支持普通公网企业官网与高校主页；若遇登录墙或反爬拦截，请切换「上传公开介绍文件」或「粘贴简介文本」。
+          </div>
+        </el-form-item>
+
+        <el-form-item v-else label="公开简介 / 官网摘要（可选）">
           <el-input
             v-model="intakeForm.intro"
             type="textarea"
-            :rows="3"
-            placeholder="可粘贴官网公开简介，用于辅助识别地区、行业、资质与关键词"
+            :rows="4"
+            placeholder="可粘贴官网公开简介或科研团队公开介绍，用于辅助识别地区、行业、资质与关键词"
           />
         </el-form-item>
+
         <el-form-item>
           <el-button type="primary" :loading="intakeLoading" @click="runSmartIntake">
-            生成画像草稿
+            {{
+              intakeInputMode === 'file'
+                ? '解析文件并生成画像草稿'
+                : intakeInputMode === 'url'
+                  ? '抓取链接并生成画像草稿'
+                  : '生成画像草稿'
+            }}
           </el-button>
         </el-form-item>
       </el-form>
@@ -870,6 +1027,17 @@ onMounted(async () => {
             <el-form-item label="产学研协同企业（公开名称，可选）">
               <el-select v-model="draftEdit.research_meta.collab_enterprises" multiple clearable filterable allow-create default-first-option placeholder="例如：北京双湃智安科技有限公司" style="width: 100%" />
             </el-form-item>
+            <el-form-item label="代表性公开纵向项目（名称/类别摘要，可选）">
+              <el-select v-model="draftEdit.research_meta.prior_projects" multiple clearable filterable allow-create default-first-option placeholder="输入公开纵向项目名称后回车" style="width: 100%" />
+            </el-form-item>
+            <div class="two-col">
+              <el-form-item label="公开学术/联盟任职（可选）">
+                <el-select v-model="draftEdit.research_meta.academic_roles" multiple clearable filterable allow-create default-first-option placeholder="输入公开学术兼职后回车" style="width: 100%" />
+              </el-form-item>
+              <el-form-item label="代表性科技奖励与荣誉（可选）">
+                <el-select v-model="draftEdit.research_meta.awards" multiple clearable filterable allow-create default-first-option placeholder="输入省部级/国家级奖项后回车" style="width: 100%" />
+              </el-form-item>
+            </div>
           </template>
           <el-form-item label="关注政策类型（可选）">
             <el-select v-model="draftEdit.policy_types" multiple clearable filterable allow-create default-first-option placeholder="选择或输入关注的政策类型" style="width: 100%">
@@ -1151,6 +1319,31 @@ onMounted(async () => {
 
 .dialog-alert {
   margin-bottom: 14px;
+}
+
+.intake-upload-box {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.intake-file-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--navy);
+}
+
+.intake-upload-tip {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mut);
 }
 
 .draft-head {

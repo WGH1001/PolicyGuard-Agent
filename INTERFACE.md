@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.0.0（2026-12-22）
-> 状态：**C0–C9.17（至 `e886dcb`）已冻结提交；C9.18（全站前端精修、问答动态追问与批量一页纸打印）已验收待复核提交。**
+> 版本：v1.0.0（2026-12-26）
+> 状态：**C0–C9.18（至 `69d092e`）已冻结提交；C9.19（多模态文件/官网智能建档、政策库仅外链补齐与官网版本更新巡检）已全量验收并随本轮提交。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -175,14 +175,18 @@ def update_calendar_obligation(session, tenant_id: int, obligation_id: int, *, s
 # scripts/migrate_c7_watchlist.py（C7 已冻结）
 def migrate(database_url: str | None = None) -> dict[str, object]: ...
 
-# core/source_guard.py（C3 已实现）
+# core/source_guard.py（C3 / C9.6a / C9.19）
 def validate_source_url(url: str) -> str: ...
 def check_host_dns(hostname: str, *, resolver=None) -> tuple[str, str | None]: ...
 def probe_source_url(url: str, *, timeout: float = 8.0, max_redirects: int = 3,
                      resolver=None, http_client_factory=None) -> dict: ...
+def validate_public_http_url(url: str) -> str: ...
+def safe_fetch_public_url(url: str, *, max_bytes: int = 5 * 1024 * 1024, timeout: float = 15.0,
+                          max_redirects: int = 3, resolver=None, http_client_factory=None) -> dict: ...
 def split_text_into_clauses(extracted_text: str) -> list[dict]: ...
 
-# backend/services/policy.py（C3 已实现）
+# backend/services/policy.py（C3 / C9.18 / C9.19）
+def clean_policy_title(title: str | None) -> str: ...
 def list_policies(session, *, page=1, page_size=20, keyword=None, region_code=None,
                   industry_code=None, policy_type=None, status=None, content_status=None,
                   source_id=None, sort='published_desc') -> dict: ...
@@ -191,6 +195,18 @@ def get_policy_versions(session, policy_id: str) -> dict: ...
 def import_manual_policy(session, *, raw_bytes: bytes, ext: str, title: str, source_id: str,
                          region_code: str, policy_type: str, industry_codes=None, **kwargs) -> dict: ...
 def update_policy_status(session, policy_id: str, *, raw_fields: dict, actor=None) -> dict: ...
+def backfill_link_only_policy_bytes(session, policy_id: str, *, raw_bytes: bytes, ext: str,
+                                    source_url=None, actor=None) -> dict: ...
+def backfill_link_only_policy_from_url(session, policy_id: str, *, override_url=None,
+                                       actor=None, fetcher=None, resolver=None, http_client_factory=None) -> dict: ...
+def backfill_link_only_batch(session, *, policy_ids=None, limit: int = 50,
+                             actor=None, fetcher=None, resolver=None, http_client_factory=None) -> dict: ...
+
+# backend/services/policy_update.py（C9.19）
+def check_policy_official_update(session, policy_id: str, *, actor=None, fetcher=None,
+                                 resolver=None, http_client_factory=None) -> dict: ...
+def check_policies_official_updates_batch(session, *, policy_ids=None, limit: int = 30,
+                                          actor=None, fetcher=None, resolver=None, http_client_factory=None) -> dict: ...
 
 # backend/services/source.py（C3 已实现）
 def list_sources(session, *, level=None, status=None, origin=None, keyword=None) -> dict: ...
@@ -292,8 +308,13 @@ def update_enterprise(session, tenant_id: int, enterprise_id: int,
 def activate_enterprise(session, tenant_id: int, enterprise_id: int, actor: dict) -> dict: ...
 def archive_enterprise(session, tenant_id: int, enterprise_id: int, actor: dict) -> dict: ...
 def lookup_enterprise(session, tenant_id: int, name: str, intro: str | None = None) -> dict: ...
-def smart_intake(session, tenant_id: int, name: str, intro: str | None = None,
-                 gateway=None, *, actor: dict | None = None) -> dict: ...
+def smart_intake(session, tenant_id: int, name: str | None = '', intro: str | None = None,
+                 gateway=None, *, actor: dict | None = None, subject_type: str = 'enterprise',
+                 source_url: str | None = None, input_source: str | None = None,
+                 file_discarded: bool = False, **kwargs) -> dict: ...
+def smart_intake_from_file(session, tenant_id: int, *, raw_bytes: bytes, filename: str,
+                           subject_type: str = 'enterprise', name: str | None = None,
+                           gateway=None, actor: dict | None = None) -> dict: ...
 def ensure_demo_enterprise(session, tenant_id: int | None = None) -> dict: ...
 
 # backend/services/profile.py
@@ -485,6 +506,11 @@ class GateResult:
   - 政策问答零额外调用动态追问：`backend/services/qa.py` 保持 `_parse_stream_output(raw_text) -> tuple[str, Any]` 2 元组兼容不变，新增 `_parse_stream_output_with_suggestions(raw_text) -> tuple[str, Any, list[str]]` 与 `_sanitize_dynamic_suggestions(raw)`（去前导序号、长度 `4..45` 字、禁含内部词、去重、最多 3 条）；流式有/无证据与同步提示词统一引导在既有 `---CITATIONS_JSON---` 后输出 `{"citations": [...], "suggested_questions": [...]}`（兼容裸 `list`），动态追问优先采用、空/无效时回落 `generate_suggested_questions()`，流式正文零泄露；`QaView.vue` 按激活主体动态切换企业/科研团队开场 4 示例并卡片化展示「推荐追问」；
   - 批量一页纸接口与打印：`backend/schemas.py::HandoutEnterpriseSummaryOut` 增补可选 `subject_type` 与 `research_meta`（严格 9 键公开白名单 + `secondary_region_names`，零 PII），新增 `HandoutBatchIn`、`HandoutBatchSkippedItemOut`、`HandoutBatchResponseOut`；`core/handout.py` 新增 `build_batch_handouts(session, tenant_id, *, policy_ids=None, profile_id=None, as_of=None, applicable_only=True, tiers=None, keyword=None)`，复用 `_resolve_target_profile`、`_compute_all_for_profile`、`window_reason` 与 `build_handout` 单一真相源，仅已发布解读入 `items`，其余入 `skipped` 并附中性中文 `reason_label`（绝不编造）；`backend/routers/handouts.py` 新增 `POST /api/handout/batch`（强鉴权 `401`、query/body 禁传 `tenant_id` 报 `422`、非 JSON `415`、跨租户 `profile_id` 报 `404`）；`MatchesView.vue` 下拉新增「批量生成一页纸（合并打印 / 存 PDF）」跳转 `/handout?batch=1&...`，`HandoutView.vue` 支持 `?batch=1` 多页 `.batch-sheet`（`break-after: page`）合并 A4 打印与 `showSkipped` 轻量展开跳过清单；
   - 全局中文包与逐页精修：`frontend/components.d.ts` 预列 `ElConfigProvider`、`ElTooltip`；`App.vue` 包裹 `<el-config-provider :locale="zhCn">` 且菜单改「主体画像」；`OverviewView`、`EnterprisesView`、`AuditLogView`（两表 `ID 86`、`所属租户 145`、状态码 `170px`、中文操作类型 + tooltip、`formatAuditDetail`）、`SourcesPanel`（补 `.ac.cn` + 接入方式中文）、`DiscoveryPanel`（「科研/基金」徽章 + `subjectTab` 主体筛选）、`AdminReviewView`（终态 `approved` 展示「含语义提示（已通过）」/「已核验通过」）、`DictionaryPanel`（默认 `'department'`）全部完成精修并完整保留既有全部测试源码锚点。
+- C9.19 多模态文件/官网智能建档、政策库仅外链原地补齐与官网版本巡检契约（零数据库迁移，版本号保持 `1.0.0` 不递增）：
+  - 公网企业/高校主页安全抓取（`core/source_guard.py`）：保持 `validate_source_url` 100% 不变；新增 `validate_public_http_url(url)` 与 `safe_fetch_public_url(url, *, max_bytes=5*1024*1024, timeout=15.0, max_redirects=3, resolver=None, http_client_factory=None)`，放行普通公网企业官网与高校主页（不限 `.gov.cn`），强制拦截非 HTTP(S)、凭据、IP 字面量、本地/单标签内网名、DNS 命中私网/Fake-IP，逐跳重验防重定向绕过，对 401/403/429、滑块页与企查查/天眼查等已知登录墙域名返回 `status='login_wall'` 与清晰中文提示；
+  - 双通道智能建档与科研团队 9 键抽取（`backend/services/enterprise.py` + `backend/routers/enterprises.py`）：`POST /api/enterprises` 保持严拒 multipart `415` 零回归；扩展 `POST /api/enterprises/smart-intake`（`_ALLOWED_SMART_INTAKE_KEYS = {'name', 'intro', 'source_url', 'subject_type'}`，支持公网链接抓取与名称自动推断）；新增 `POST /api/enterprises/smart-intake/upload`（注册在 `/{enterprise_id}` 之前，支持 `.pdf/.docx/.txt/.md/.png/.jpg/.jpeg` 魔数校验 + `TemporaryDirectory` 阅后即焚解析 + 手机/邮箱/身份证/银行卡/出生日期/住址全量脱敏，绝不落盘 `data/` 或写附件表）；`subject_type='research_team'` 时启用科研团队专用 Prompt + 确定性兜底抽取 9 键 `research_meta`（含省市中文名自动映射 `regions` 6 位编码）并强制过 `_validate_research_meta` 白名单；响应 `provenance` 标明 `input_source` 与 `file_discarded: true`，写 `AuditLog(action='enterprise_smart_intake')` 且零敏感明文；
+  - 政策库仅外链原地补齐（`backend/services/policy.py` + `backend/routers/policies.py`）：仅 `admin` 可执行（非 admin `403`，禁传 `tenant_id` `422`）；新增 `backfill_link_only_policy_bytes` / `backfill_link_only_policy_from_url` / `backfill_link_only_batch` 与路由 `POST /api/policies/backfill-link-only-batch`（静态优先）、`POST /api/policies/{policy_id}/backfill-url`、`POST /api/policies/{policy_id}/backfill-file`（multipart 或 JSON `raw_text`）；保留原 `policy_id` 原地升级为 `full_text`，落盘 `manual/{YYYY}/{MM}/{policy_id}{ext}` 且 `PolicyFile(origin='manual_import', extracted_sha256=sha256)` 100% 通过 `citation_gate` 检查 11–15；已有 `full_text` 报 `409 already_full_text`，跨政策重复报 `409 duplicate_policy_file`，写 `AuditLog(action='policy_backfill_full_text')`；
+  - 官网政策版本变更巡检与只增不改版本链（`backend/services/policy_update.py` + `backend/routers/policies.py` + `backend/services/notifications.py`）：`NOTIFICATION_CATEGORIES` 与 `NotificationOut` / `NotificationDrawer.vue` 增补 `'policy_change'`；新增 `check_policy_official_update` / `check_policies_official_updates_batch` 与路由 `POST /api/policies/check-updates-batch`（静态优先）、`POST /api/policies/{policy_id}/check-update`；哈希一致刷 `last_verified_at` 返 `unchanged`；哈希变化严格只增不改创建修订版 `Policy`（`revision_of`/`supersedes` 链接旧版、继承来源/地区/类型/行业、重算 `eligible_subjects`、旧版原为 `active` 时置 `superseded` 且原文完整保留）、复用 `compute_clause_diff(session, new_pid, compare_to=old.policy_id)` 生成差异摘要、向已关注旧版政策的租户活跃用户推送租户隔离 `policy_change` 站内通知（链接新版详情）、写 `AuditLog(action='policy_update_detected')`；二次重检返回 `already_recorded` 幂等不重复建版；抓取失败安全降级 `fetch_failed`。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：基于原文与补充材料友好作答，严禁编造引文透出与官方资格结论/承诺，`link_only` 政策显式拦截 `409`。
@@ -520,4 +546,5 @@ class GateResult:
 | C9.15 | 企业有效政策批量导出（`.docx`/`.csv`）、建档修复、Redis AOF 挂载与版本纪律固化 | 已冻结（`f5d0f4c`） |
 | C9.16 | 全站去人为限制（ReAct 自主联网、`.ac.cn`/去 6 栏 50 条、手动 `.pdf`/`.md` 去 10 MB、画像去字数/项数并保留自定义标签） | 已冻结（`d4d7b48`） |
 | C9.17 | 高校科研团队双主体视角、双轨匹配与跨行业防误杀、8 条科研通道（共 26 条）及问答/ReAct/批量导出联动 | 已冻结（`e886dcb`） |
-| C9.18 | 全站中文包与标题脏后缀清洗、逐页前端精修、零额外耗时问答动态追问与批量一页纸（`POST /api/handout/batch`） | 已冻结（2026-12-24） |
+| C9.18 | 全站中文包与标题脏后缀清洗、逐页前端精修、零额外耗时问答动态追问与批量一页纸（`POST /api/handout/batch`） | 已冻结（`69d092e`） |
+| C9.19 | 多模态文件（阅后即焚）/ 官网链接智能建档、政策库仅外链原地补齐正文与官网版本变更只增不改巡检 | 已冻结（2026-12-26） |

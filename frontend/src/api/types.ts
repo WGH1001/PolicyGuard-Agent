@@ -289,12 +289,15 @@ export interface EnterpriseUpdatePayload {
 }
 
 export interface SmartIntakePayload {
-  name: string
+  name?: string | null
   intro?: string | null
+  source_url?: string | null
+  subject_type?: SubjectType
 }
 
 export interface SmartIntakeDraft {
   name: string
+  subject_type?: SubjectType | string
   region_code: string | null
   region_name: string | null
   industry_code: string | null
@@ -303,6 +306,7 @@ export interface SmartIntakeDraft {
   policy_types: string[]
   qualifications: string[]
   keywords: string[]
+  research_meta?: ResearchMeta | null
 }
 
 export interface SmartIntakeResponse {
@@ -1177,6 +1181,56 @@ export interface PolicyImportResult {
   storage_key: string
 }
 
+export interface PolicyBackfillUrlResponse {
+  ok: boolean
+  policy_id: string
+  status: string
+  message: string
+  policy: PolicyListItem | null
+  file_sha256: string | null
+  clause_count: number
+  storage_key: string | null
+}
+
+export interface PolicyBackfillBatchItem {
+  policy_id: string
+  title: string
+  ok: boolean
+  status: string
+  message: string
+  clause_count: number
+}
+
+export interface PolicyBackfillBatchResponse {
+  total: number
+  succeeded: number
+  failed: number
+  items: PolicyBackfillBatchItem[]
+}
+
+export interface PolicyUpdateCheckResponse {
+  policy_id: string
+  title: string
+  status: 'unchanged' | 'updated' | 'already_recorded' | 'fetch_failed' | 'skipped'
+  changed: boolean
+  message: string
+  last_verified_at: string | null
+  new_policy_id: string | null
+  existing_policy_id: string | null
+  diff_summary: DiffSummary | null
+  notified_count: number
+}
+
+export interface PolicyUpdateBatchResponse {
+  checked: number
+  updated: number
+  unchanged: number
+  already_recorded: number
+  skipped: number
+  failed: number
+  items: PolicyUpdateCheckResponse[]
+}
+
 export interface PolicySourceItem {
   source_id: string
   source_name: string
@@ -1461,7 +1515,7 @@ export interface SecurityPolicyUpdatePayload {
 
 // ── C8.5b: 多类型通知中心、字典管理与全站联合检索 ────────────────────────────
 
-export type NotificationCategory = 'task_progress' | 'permission' | 'review' | 'other'
+export type NotificationCategory = 'task_progress' | 'permission' | 'review' | 'policy_change' | 'other'
 
 export interface NotificationItem {
   notification_id: string

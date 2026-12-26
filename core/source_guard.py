@@ -49,6 +49,31 @@ _PRIVATE_NETWORKS = (
 
 _CLAUSE_NO_RE = re.compile(r'^(第[一二三四五六七八九十百千万0-9]+[条章节款])')
 
+PUBLIC_LOGIN_WALL_MESSAGE = (
+    '该页面受登录或反爬限制无法直抓，请上传该网站导出的公开简介 PDF/Word 或直接粘贴简介文本'
+)
+
+_PUBLIC_LOGIN_WALL_DOMAINS: tuple[str, ...] = (
+    'qcc.com',
+    'qichacha.com',
+    'tianyancha.com',
+    'qixin.com',
+    'aiqicha.baidu.com',
+    'gsxt.gov.cn',
+    'linkedin.com',
+    'zhihu.com',
+    'weibo.com',
+    'mp.weixin.qq.com',
+)
+
+_PUBLIC_LOGIN_WALL_RE = re.compile(
+    r'(?:请先登录|扫码登录|账号密码登录|手机验证码登录|立即登录|登录后查看|'
+    r'滑动验证|滑块验证|人机验证|安全验证|访问过于频繁|请求被拦截|'
+    r'just a moment|cloudflare|captcha|verify you are human|access denied|waf\s*block)',
+    re.IGNORECASE,
+)
+_PUBLIC_DOC_EXTS = ('.html', '.htm', '.shtml', '.txt', '.md', '.pdf', '.docx')
+
 
 class SourceGuardError(Exception):
     """官方来源 URL 安全校验异常（携带稳定错误码）。"""
@@ -533,6 +558,370 @@ def safe_fetch_url(
         f'重定向次数超过上限（{max_redirects} 次）',
         final_url=current_url,
     )
+
+
+def _is_login_wall_host(host: str) -> bool:
+    h = (host or '').strip().lower().rstrip('.')
+    return any(_matches_domain(h, dom) for dom in _PUBLIC_LOGIN_WALL_DOMAINS)
+
+
+def validate_public_http_url(url: str) -> str:
+    """C9.19 · 校验企业官网或高校主页公网 HTTP(S) URL（防 SSRF，不限制 .gov.cn）。"""
+    if not isinstance(url, str) or not url.strip():
+        raise SourceGuardError(422, 'unsafe_public_url', '官网或主页链接不能为空')
+    cleaned = url.strip()
+    if any(ch in cleaned for ch in ('\r', '\n', '\t', ' ', '\x00')):
+        raise SourceGuardError(422, 'unsafe_public_url', '链接包含非法空白或控制字符')
+
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or '').lower()
+    if scheme not in ('http', 'https'):
+        raise SourceGuardError(422, 'unsafe_public_url', '链接仅允许 http:// 或 https:// 协议')
+    if parsed.username is not None or parsed.password is not None:
+        raise SourceGuardError(422, 'unsafe_public_url', '链接不允许携带账号凭据信息')
+
+    host = (parsed.hostname or '').strip().lower().rstrip('.')
+    if not host:
+        raise SourceGuardError(422, 'unsafe_public_url', '链接缺少有效域名')
+    if (
+        host == 'localhost'
+        or host.endswith('.localhost')
+        or host.endswith('.local')
+        or host.endswith('.internal')
+        or '.' not in host
+    ):
+        raise SourceGuardError(422, 'unsafe_public_url', f'禁止访问本地或内网主机名：{host}')
+    if _is_ip_literal(host):
+        raise SourceGuardError(422, 'unsafe_public_url', f'禁止直接访问 IP 字面量地址：{host}')
+    return cleaned
+
+
+def _infer_public_ext(url: str, content_type: str) -> str:
+    path = (urlparse(url).path or '').lower()
+    for candidate_ext in _PUBLIC_DOC_EXTS:
+        if path.endswith(candidate_ext):
+            return '.html' if candidate_ext == '.shtml' else candidate_ext
+    ct = (content_type or '').split(';', 1)[0].strip().lower()
+    if ct == 'application/pdf':
+        return '.pdf'
+    if ct == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+        return '.docx'
+    if ct in ('text/plain', 'text/markdown'):
+        return '.txt'
+    return '.html'
+
+
+def _extract_public_html_title(raw_bytes: bytes) -> Optional[str]:
+    from core.text_normalize import _decode_bytes_bj27
+
+    head = _decode_bytes_bj27(raw_bytes[:32768])
+    for pat in (r'<h1[^>]*>([\s\S]*?)</h1>', r'<title[^>]*>([\s\S]*?)</title>'):
+        m = re.search(pat, head, re.IGNORECASE)
+        if m:
+            txt = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', m.group(1))).strip()
+            if len(txt) >= 2:
+                return txt[:200]
+    return None
+
+
+def _inspect_public_response(
+    current_url: str,
+    resp: Any,
+    max_bytes: int,
+) -> tuple[str, Any]:
+    code = int(getattr(resp, 'status_code', 0) or 0)
+    resp_headers = getattr(resp, 'headers', None) or {}
+    if code in (301, 302, 303, 307, 308):
+        location = str(resp_headers.get('location') or resp_headers.get('Location') or '').strip()
+        if not location:
+            return 'done', _fetch_err(
+                'http_error',
+                f'源站返回 HTTP {code} 但缺少重定向 Location',
+                http_status=code,
+                final_url=current_url,
+            )
+        next_url = urljoin(current_url, location)
+        try:
+            validated_next = validate_public_http_url(next_url)
+        except SourceGuardError as exc:
+            return 'done', _fetch_err(
+                'ssrf_blocked',
+                f'重定向目标被安全拦截：{exc.message}',
+                http_status=code,
+                final_url=next_url,
+            )
+        next_host = (urlparse(validated_next).hostname or '').strip().lower()
+        if _is_login_wall_host(next_host):
+            return 'done', _fetch_err(
+                'login_wall',
+                PUBLIC_LOGIN_WALL_MESSAGE,
+                http_status=code,
+                final_url=validated_next,
+            )
+        return 'redirect', validated_next
+
+    content_type = str(resp_headers.get('content-type') or resp_headers.get('Content-Type') or '').strip()
+    if code in (401, 403, 429):
+        return 'done', _fetch_err(
+            'login_wall',
+            PUBLIC_LOGIN_WALL_MESSAGE,
+            http_status=code,
+            final_url=current_url,
+            content_type=content_type,
+            ext=_infer_public_ext(current_url, content_type),
+        )
+    if not (200 <= code < 300):
+        return 'done', _fetch_err(
+            'http_error',
+            f'页面访问失败（HTTP {code}），请确认链接可公开访问或改用上传简介文件/粘贴简介文本',
+            http_status=code,
+            final_url=current_url,
+            content_type=content_type,
+            ext=_infer_public_ext(current_url, content_type),
+        )
+
+    bad_mime = _is_unsupported_mime(current_url, content_type)
+    if bad_mime:
+        return 'done', _fetch_err(
+            'unsupported_mime',
+            f'目标链接不是可解析的公开网页或文档（{content_type or "unknown"}）',
+            http_status=code,
+            final_url=current_url,
+            content_type=content_type,
+            ext='',
+        )
+
+    raw_cl = resp_headers.get('content-length') or resp_headers.get('Content-Length')
+    if raw_cl is not None:
+        try:
+            if int(str(raw_cl).strip()) > max_bytes:
+                return 'done', _fetch_err(
+                    'too_large',
+                    f'网页或文档体积超过 {max_bytes // (1024 * 1024)} MB 上限',
+                    http_status=code,
+                    final_url=current_url,
+                    content_type=content_type,
+                    ext=_infer_public_ext(current_url, content_type),
+                )
+        except ValueError:
+            pass
+
+    return 'read', (code, content_type)
+
+
+def safe_fetch_public_url(
+    url: str,
+    *,
+    max_bytes: int = 5 * 1024 * 1024,
+    timeout: float = 15.0,
+    max_redirects: int = 3,
+    resolver: Optional[Callable[[str], list[str]]] = None,
+    http_client_factory: Optional[Callable[..., Any]] = None,
+) -> dict[str, Any]:
+    """C9.19 · 安全抓取公开企业官网/高校主页（逐跳防 SSRF/Fake-IP + 登录墙识别）。"""
+    from core.text_normalize import _decode_bytes_bj27, extract_text_bj27
+
+    try:
+        current_url = validate_public_http_url(url)
+    except SourceGuardError as exc:
+        err = _fetch_err('ssrf_blocked', exc.message, final_url=url)
+        err['text'] = ''
+        err['page_title'] = None
+        return err
+
+    init_host = (urlparse(current_url).hostname or '').strip().lower()
+    if _is_login_wall_host(init_host):
+        err = _fetch_err('login_wall', PUBLIC_LOGIN_WALL_MESSAGE, final_url=current_url)
+        err['text'] = ''
+        err['page_title'] = None
+        return err
+
+    client_factory = http_client_factory or httpx.Client
+    headers = {
+        'User-Agent': (
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+            'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+        ),
+        'Accept': 'text/html,application/xhtml+xml,text/plain,application/pdf;q=0.9,*/*;q=0.8',
+    }
+
+    for _hop in range(max_redirects + 1):
+        host = (urlparse(current_url).hostname or '').strip().lower()
+        if _is_login_wall_host(host):
+            err = _fetch_err('login_wall', PUBLIC_LOGIN_WALL_MESSAGE, final_url=current_url)
+            err['text'] = ''
+            err['page_title'] = None
+            return err
+
+        dns_status, dns_err = check_host_dns(host, resolver=resolver)
+        if dns_status != 'ok':
+            err = _fetch_err(dns_status, dns_err or 'DNS 解析异常', final_url=current_url)
+            err['text'] = ''
+            err['page_title'] = None
+            return err
+
+        code = 0
+        content_type = ''
+        raw_bytes = b''
+        redirect_next: Optional[str] = None
+        try:
+            with client_factory(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=timeout,
+                headers=headers,
+            ) as client:
+                stream_fn = getattr(client, 'stream', None)
+                if callable(stream_fn):
+                    with stream_fn('GET', current_url) as resp:
+                        action, payload = _inspect_public_response(current_url, resp, max_bytes)
+                        if action == 'done':
+                            payload['text'] = ''
+                            payload['page_title'] = None
+                            return payload
+                        if action == 'redirect':
+                            redirect_next = payload
+                        else:
+                            code, content_type = payload
+                            chunks: list[bytes] = []
+                            total = 0
+                            for chunk in resp.iter_bytes():
+                                if not chunk:
+                                    continue
+                                total += len(chunk)
+                                if total > max_bytes:
+                                    err = _fetch_err(
+                                        'too_large',
+                                        f'下载内容超过 {max_bytes // (1024 * 1024)} MB 上限',
+                                        http_status=code,
+                                        final_url=current_url,
+                                        content_type=content_type,
+                                        ext=_infer_public_ext(current_url, content_type),
+                                    )
+                                    err['text'] = ''
+                                    err['page_title'] = None
+                                    return err
+                                chunks.append(chunk)
+                            raw_bytes = b''.join(chunks)
+                else:
+                    resp = client.get(current_url)
+                    action, payload = _inspect_public_response(current_url, resp, max_bytes)
+                    if action == 'done':
+                        payload['text'] = ''
+                        payload['page_title'] = None
+                        return payload
+                    if action == 'redirect':
+                        redirect_next = payload
+                    else:
+                        code, content_type = payload
+                        raw_bytes = bytes(getattr(resp, 'content', b'') or b'')
+                        if len(raw_bytes) > max_bytes:
+                            err = _fetch_err(
+                                'too_large',
+                                f'下载内容超过 {max_bytes // (1024 * 1024)} MB 上限',
+                                http_status=code,
+                                final_url=current_url,
+                                content_type=content_type,
+                                ext=_infer_public_ext(current_url, content_type),
+                            )
+                            err['text'] = ''
+                            err['page_title'] = None
+                            return err
+        except Exception as exc:
+            err = _fetch_err(
+                'unreachable',
+                f'页面不可达或请求超时（{type(exc).__name__}），请检查链接或改用上传简介文件/粘贴简介文本',
+                final_url=current_url,
+            )
+            err['text'] = ''
+            err['page_title'] = None
+            return err
+
+        if redirect_next is not None:
+            current_url = redirect_next
+            continue
+
+        ext = _infer_public_ext(current_url, content_type)
+        if not raw_bytes:
+            err = _fetch_err(
+                'empty_body',
+                '页面返回空内容，请改用上传公开简介文件或直接粘贴简介文本',
+                http_status=code,
+                final_url=current_url,
+                content_type=content_type,
+                ext=ext,
+            )
+            err['text'] = ''
+            err['page_title'] = None
+            return err
+
+        page_title: Optional[str] = None
+        if ext in ('.html', '.htm'):
+            page_title = _extract_public_html_title(raw_bytes)
+
+        try:
+            extracted = extract_text_bj27(raw_bytes, ext).strip()
+        except Exception as exc:
+            err = _fetch_err(
+                'parse_failed',
+                f'网页内容解析失败：{type(exc).__name__}',
+                http_status=code,
+                final_url=current_url,
+                content_type=content_type,
+                ext=ext,
+            )
+            err['text'] = ''
+            err['page_title'] = page_title
+            return err
+
+        raw_head = _decode_bytes_bj27(raw_bytes[:16384]) if ext in ('.html', '.htm') else ''
+        if len(extracted) < 600 and (_PUBLIC_LOGIN_WALL_RE.search(extracted) or _PUBLIC_LOGIN_WALL_RE.search(raw_head)):
+            err = _fetch_err(
+                'login_wall',
+                PUBLIC_LOGIN_WALL_MESSAGE,
+                http_status=code,
+                final_url=current_url,
+                content_type=content_type,
+                ext=ext,
+            )
+            err['text'] = ''
+            err['page_title'] = page_title
+            return err
+
+        if len(extracted) < 10:
+            err = _fetch_err(
+                'empty_body',
+                '未能从该网页提取到有效公开正文，请上传公开简介 PDF/Word 或直接粘贴简介文本',
+                http_status=code,
+                final_url=current_url,
+                content_type=content_type,
+                ext=ext,
+            )
+            err['text'] = ''
+            err['page_title'] = page_title
+            return err
+
+        return {
+            'ok': True,
+            'status': 'ok',
+            'error': None,
+            'http_status': code,
+            'final_url': current_url,
+            'content_type': content_type,
+            'ext': ext,
+            'raw_bytes': raw_bytes,
+            'text': extracted,
+            'page_title': page_title,
+        }
+
+    err = _fetch_err(
+        'http_error',
+        f'重定向次数超过上限（{max_redirects} 次）',
+        final_url=current_url,
+    )
+    err['text'] = ''
+    err['page_title'] = None
+    return err
 
 
 def split_text_into_clauses(extracted_text: str) -> list[dict[str, Any]]:

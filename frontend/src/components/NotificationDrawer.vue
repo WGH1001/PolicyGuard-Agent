@@ -13,6 +13,7 @@ const currentPage = ref<number>(1)
 
 const CATEGORY_TABS: Array<{ key: 'all' | NotificationCategory; label: string }> = [
   { key: 'all', label: '全部' },
+  { key: 'policy_change', label: '政策更新' },
   { key: 'task_progress', label: '任务进度' },
   { key: 'review', label: '审核流转' },
   { key: 'permission', label: '权限安全' },
@@ -20,6 +21,7 @@ const CATEGORY_TABS: Array<{ key: 'all' | NotificationCategory; label: string }>
 ]
 
 const CATEGORY_META: Record<string, { label: string; type: 'primary' | 'success' | 'warning' | 'info' }> = {
+  policy_change: { label: '政策更新', type: 'warning' },
   task_progress: { label: '任务进度', type: 'primary' },
   review: { label: '审核流转', type: 'warning' },
   permission: { label: '权限安全', type: 'success' },

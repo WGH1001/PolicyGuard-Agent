@@ -36,7 +36,7 @@ from backend.services.dictionary import ALLOWED_POLICY_TYPES
 from backend.services.enterprise import EnterpriseServiceError
 from backend.services.policy_guard import LINK_ONLY_LABEL
 from core.matching import infer_eligible_subjects
-from core.policy_fetcher import _validate_file_magic
+from core.policy_fetcher import _validate_file_magic, fetch_and_extract_policy
 from core.source_guard import SourceGuardError, split_text_into_clauses, validate_source_url
 from core.text_normalize import extract_text_bj27, sha256_bytes, sha256_text
 
@@ -703,3 +703,361 @@ def update_policy_status(
         for pi in session.query(PolicyIndustry).filter(PolicyIndustry.policy_id == pol.policy_id).all()
     ]
     return _serialize_policy_row(pol, src.source_name if src else None, inds)
+
+
+def _safe_policy_file_stem(policy_id: str) -> str:
+    cleaned = re.sub(r'[^A-Za-z0-9._\-]+', '_', (policy_id or '').strip()).strip('._')
+    return cleaned or f'POL-{uuid4().hex[:8].upper()}'
+
+
+def backfill_link_only_policy_bytes(
+    session: Session,
+    policy_id: str,
+    *,
+    raw_bytes: bytes,
+    ext: str,
+    source_url: Optional[str] = None,
+    actor: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """C9.19 · 原地将 link_only 政策补齐为 full_text（保留 policy_id，100% 兼容检查 11–15）。"""
+    clean_pid = (policy_id or '').strip()
+    pol = session.get(Policy, clean_pid) if clean_pid else None
+    if pol is None:
+        raise EnterpriseServiceError(404, 'policy_not_found', '未找到指定的政策文件')
+    if pol.content_status != 'link_only':
+        raise EnterpriseServiceError(409, 'already_full_text', '该政策已包含完整正文，禁止覆盖已有原文')
+
+    if not raw_bytes:
+        raise EnterpriseServiceError(422, 'required_field_missing', '补齐文件内容不能为空')
+
+    norm_ext = (ext or '').strip().lower()
+    if norm_ext not in ALLOWED_IMPORT_EXTS:
+        raise EnterpriseServiceError(
+            422,
+            'unsupported_import_format',
+            '仅支持 .html / .htm / .txt / .md / .docx / .pdf 格式文件或粘贴正文',
+        )
+
+    eff_url: Optional[str] = pol.source_url
+    if source_url and str(source_url).strip():
+        try:
+            eff_url = validate_source_url(str(source_url))
+        except SourceGuardError as exc:
+            raise EnterpriseServiceError(exc.status_code, exc.code, exc.message) from exc
+
+    magic_err = _validate_file_magic(raw_bytes, norm_ext)
+    if magic_err:
+        raise EnterpriseServiceError(422, 'invalid_file_magic', magic_err)
+
+    try:
+        extracted = extract_text_bj27(raw_bytes, norm_ext)
+    except Exception as exc:
+        raise EnterpriseServiceError(422, 'unsupported_import_format', f'文件解析失败：{type(exc).__name__}') from exc
+
+    if len((extracted or '').strip()) < 20:
+        if norm_ext == '.pdf':
+            raise EnterpriseServiceError(
+                422,
+                'extracted_text_too_short',
+                '未提取到可选中正文（不足 20 字），请确认是否为纯图片扫描件或加密 PDF',
+            )
+        raise EnterpriseServiceError(422, 'extracted_text_too_short', '抽取到的政策正文不足 20 字，请确认文件内容完整')
+
+    file_sha = sha256_bytes(raw_bytes)
+    text_sha = sha256_text(extracted)
+
+    dup_file = (
+        session.query(PolicyFile)
+        .filter(PolicyFile.sha256 == file_sha, PolicyFile.policy_id != pol.policy_id)
+        .first()
+    )
+    if dup_file is not None:
+        dup_pol = session.get(Policy, dup_file.policy_id)
+        dup_title = dup_pol.title if dup_pol else dup_file.policy_id
+        raise EnterpriseServiceError(
+            409,
+            'duplicate_policy_file',
+            f'检测到相同原始文件（SHA256 重复），库内已存在政策「{dup_title}」，禁止静默重复入库',
+        )
+
+    dup_pol_txt = (
+        session.query(Policy)
+        .filter(Policy.raw_text_sha256 == text_sha, Policy.policy_id != pol.policy_id)
+        .first()
+    )
+    if dup_pol_txt is not None:
+        raise EnterpriseServiceError(
+            409,
+            'duplicate_policy_file',
+            f'检测到完全相同的政策正文，库内已存在政策「{dup_pol_txt.title}」，禁止重复补齐',
+        )
+
+    now = datetime.now()
+    safe_stem = _safe_policy_file_stem(pol.policy_id)
+    rel_key = f'manual/{now.strftime("%Y")}/{now.strftime("%m")}/{safe_stem}{norm_ext}'
+    root = _storage_root().resolve()
+    target_path = (root / rel_key).resolve()
+    if not target_path.is_relative_to(root):
+        raise EnterpriseServiceError(422, 'unsafe_storage_key', '存储路径越界')
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_bytes(raw_bytes)
+
+    fid = f'F-{pol.policy_id}-BODY'
+    if session.get(PolicyFile, fid) is not None:
+        fid = f'F-{pol.policy_id}-BODY-{uuid4().hex[:6].upper()}'
+
+    try:
+        # 清理可能残留的旧条款占位后原地重建
+        session.query(PolicyClause).filter(PolicyClause.policy_id == pol.policy_id).delete(synchronize_session=False)
+        session.flush()
+
+        pfile = PolicyFile(
+            file_id=fid,
+            policy_id=pol.policy_id,
+            role='body',
+            storage_key=rel_key,
+            sha256=file_sha,
+            extracted_sha256=file_sha,
+            extracted_text=extracted,
+            mime_type=_MIME_BY_EXT.get(norm_ext, 'application/octet-stream'),
+            byte_size=len(raw_bytes),
+            parse_status='parsed',
+            origin='manual_import',
+            source_url=eff_url,
+            fetched_at=now,
+        )
+        session.add(pfile)
+        session.flush()
+
+        clauses = split_text_into_clauses(extracted)
+        for cl in clauses:
+            session.add(PolicyClause(
+                clause_id=f'CL-{pol.policy_id}-{cl["seq"]:04d}',
+                policy_id=pol.policy_id,
+                file_id=fid,
+                seq=cl['seq'],
+                clause_no=cl['clause_no'],
+                char_start=cl['char_start'],
+                char_end=cl['char_end'],
+                text=cl['text'],
+                source_sha256=file_sha,
+                origin='manual_import',
+            ))
+
+        pol.content_status = 'full_text'
+        pol.body_status_label = None
+        pol.auto_interpretation_enabled = True
+        pol.raw_text = extracted
+        pol.raw_text_available = True
+        pol.raw_text_sha256 = text_sha
+        pol.eligible_subjects = infer_eligible_subjects(pol.title, pol.issuer, extracted, pol.policy_type)
+        pol.last_verified_at = now
+        pol.updated_at = now
+        if eff_url:
+            pol.source_url = eff_url
+
+        session.add(AuditLog(
+            user_name=str((actor or {}).get('sub') or 'admin'),
+            role=str((actor or {}).get('role') or 'admin'),
+            tenant_id=(actor or {}).get('tenant_id'),
+            action='policy_backfill_full_text',
+            target=f'policy:{pol.policy_id}',
+            detail=json.dumps({
+                'policy_id': pol.policy_id,
+                'ext': norm_ext,
+                'sha256': file_sha,
+                'clause_count': len(clauses),
+            }, ensure_ascii=False),
+            created_at=now,
+        ))
+        session.flush()
+    except Exception:
+        if target_path.exists():
+            target_path.unlink(missing_ok=True)
+        raise
+
+    src = session.get(PolicySource, pol.source_id) if pol.source_id else None
+    inds = [
+        {'industry_code': pi.industry_code, 'industry_name': pi.industry_name or pi.industry_code}
+        for pi in session.query(PolicyIndustry).filter(PolicyIndustry.policy_id == pol.policy_id).all()
+    ]
+    return {
+        'policy': _serialize_policy_row(pol, src.source_name if src else None, inds),
+        'file_sha256': file_sha,
+        'clause_count': len(clauses),
+        'storage_key': rel_key,
+    }
+
+
+def backfill_link_only_policy_from_url(
+    session: Session,
+    policy_id: str,
+    *,
+    override_url: Optional[str] = None,
+    actor: Optional[dict[str, Any]] = None,
+    fetcher: Optional[Any] = None,
+    resolver: Optional[Any] = None,
+    http_client_factory: Optional[Any] = None,
+) -> dict[str, Any]:
+    """C9.19 · 读取原链接或覆盖官方 URL 抓取并原地补齐 link_only 政策正文。"""
+    clean_pid = (policy_id or '').strip()
+    pol = session.get(Policy, clean_pid) if clean_pid else None
+    if pol is None:
+        raise EnterpriseServiceError(404, 'policy_not_found', '未找到指定的政策文件')
+    if pol.content_status != 'link_only':
+        raise EnterpriseServiceError(409, 'already_full_text', '该政策已包含完整正文，禁止覆盖已有原文')
+
+    raw_url = (override_url or '').strip() or (pol.source_url or '').strip()
+    if not raw_url:
+        raise EnterpriseServiceError(
+            422,
+            'missing_source_url',
+            '该政策未登记官方原文链接，请填写官方网址或直接通过上传文件/粘贴文本补齐',
+        )
+    try:
+        validated_url = validate_source_url(raw_url)
+    except SourceGuardError as exc:
+        raise EnterpriseServiceError(exc.status_code, exc.code, exc.message) from exc
+
+    if callable(fetcher):
+        fetched = fetcher(validated_url)
+    else:
+        fetched = fetch_and_extract_policy(
+            validated_url,
+            resolver=resolver,
+            http_client_factory=http_client_factory,
+        )
+
+    if not fetched or not fetched.get('ok'):
+        v_status = str((fetched or {}).get('verification_status') or 'fetch_failed')
+        v_err = str((fetched or {}).get('verification_error') or '官方页面抓取失败（可能受反爬、失效或扫描件限制），请改用上传/粘贴补齐')
+        return {
+            'ok': False,
+            'policy_id': pol.policy_id,
+            'status': v_status,
+            'message': v_err,
+            'policy': None,
+            'file_sha256': None,
+            'clause_count': 0,
+            'storage_key': None,
+        }
+
+    raw_bytes = bytes(fetched.get('raw_bytes') or b'')
+    ext = str(fetched.get('raw_ext') or '.html').lower()
+    final_url = str(fetched.get('final_url') or validated_url)
+    res = backfill_link_only_policy_bytes(
+        session,
+        pol.policy_id,
+        raw_bytes=raw_bytes,
+        ext=ext,
+        source_url=final_url,
+        actor=actor,
+    )
+    return {
+        'ok': True,
+        'policy_id': pol.policy_id,
+        'status': 'backfilled',
+        'message': f'已成功抓取官方原文并原地补齐正文（共切分 {res["clause_count"]} 段条款）',
+        'policy': res['policy'],
+        'file_sha256': res['file_sha256'],
+        'clause_count': res['clause_count'],
+        'storage_key': res['storage_key'],
+    }
+
+
+def backfill_link_only_batch(
+    session: Session,
+    *,
+    policy_ids: Optional[list[str]] = None,
+    limit: int = 50,
+    actor: Optional[dict[str, Any]] = None,
+    fetcher: Optional[Any] = None,
+    resolver: Optional[Any] = None,
+    http_client_factory: Optional[Any] = None,
+) -> dict[str, Any]:
+    """C9.19 · 批量补抓仅外链政策（逐篇 SAVEPOINT 事务隔离，最多 50 篇）。"""
+    max_n = max(1, min(50, int(limit or 50)))
+    target_rows: list[Policy] = []
+    if policy_ids:
+        seen_ids: set[str] = set()
+        for raw_id in policy_ids:
+            pid = str(raw_id or '').strip()
+            if not pid or pid in seen_ids:
+                continue
+            seen_ids.add(pid)
+            pol = session.get(Policy, pid)
+            if pol is not None:
+                target_rows.append(pol)
+            if len(target_rows) >= max_n:
+                break
+    else:
+        rows = (
+            session.query(Policy)
+            .filter(
+                Policy.content_status == 'link_only',
+                Policy.source_url.isnot(None),
+            )
+            .order_by(Policy.published_at.desc(), Policy.policy_id.asc())
+            .all()
+        )
+        for pol in rows:
+            if (pol.source_url or '').strip():
+                target_rows.append(pol)
+                if len(target_rows) >= max_n:
+                    break
+
+    items: list[dict[str, Any]] = []
+    succeeded = 0
+    failed = 0
+    for pol in target_rows:
+        pid = pol.policy_id
+        title = pol.title or pid
+        try:
+            with session.begin_nested():
+                res = backfill_link_only_policy_from_url(
+                    session,
+                    pid,
+                    actor=actor,
+                    fetcher=fetcher,
+                    resolver=resolver,
+                    http_client_factory=http_client_factory,
+                )
+            if res['ok']:
+                succeeded += 1
+            else:
+                failed += 1
+            items.append({
+                'policy_id': pid,
+                'title': title,
+                'ok': bool(res['ok']),
+                'status': str(res['status']),
+                'message': str(res['message']),
+                'clause_count': int(res.get('clause_count') or 0),
+            })
+        except EnterpriseServiceError as exc:
+            failed += 1
+            items.append({
+                'policy_id': pid,
+                'title': title,
+                'ok': False,
+                'status': exc.code,
+                'message': exc.message,
+                'clause_count': 0,
+            })
+        except Exception as exc:
+            failed += 1
+            items.append({
+                'policy_id': pid,
+                'title': title,
+                'ok': False,
+                'status': 'unexpected_error',
+                'message': f'补齐异常：{type(exc).__name__}',
+                'clause_count': 0,
+            })
+
+    return {
+        'total': len(target_rows),
+        'succeeded': succeeded,
+        'failed': failed,
+        'items': items,
+    }
