@@ -26,6 +26,7 @@ const items = ref<EnterpriseItem[]>([])
 const usedCount = ref(0)
 const archivedCount = ref(0)
 const confirmedGuideName = ref<string | null>(null)
+const confirmedGuideSubjectType = ref<SubjectType>('enterprise')
 
 function emptyResearchMeta(): ResearchMeta {
   return {
@@ -391,6 +392,7 @@ async function saveFromIntake(confirmNow: boolean): Promise<void> {
     intakeVisible.value = false
     if (confirmNow) {
       confirmedGuideName.value = cleanName
+      confirmedGuideSubjectType.value = draftEdit.subject_type
     }
     ElMessage.success(confirmNow ? '主体画像已保存并确认' : '主体草稿已保存，请稍后人工确认画像')
     await fetchList()
@@ -515,6 +517,7 @@ async function submitEditor(confirmNow: boolean): Promise<void> {
     editorVisible.value = false
     if (confirmNow) {
       confirmedGuideName.value = cleanName
+      confirmedGuideSubjectType.value = editorForm.subject_type
     }
     ElMessage.success(confirmNow ? '画像已保存并确认' : '主体档案已保存')
     await fetchList()
@@ -629,7 +632,11 @@ onMounted(async () => {
     >
       <template #title>
         <div class="confirm-guide-row">
-          <span>「{{ confirmedGuideName }}」企业画像已确认完成，可立即查看匹配的政策清单。</span>
+          <span>
+            「{{ confirmedGuideName }}」{{
+              confirmedGuideSubjectType === 'research_team' ? '科研团队' : '企业'
+            }}画像已确认完成，可立即查看匹配的政策清单。
+          </span>
           <el-button type="primary" size="small" @click="router.push('/matches')">
             前往政策匹配雷达 →
           </el-button>

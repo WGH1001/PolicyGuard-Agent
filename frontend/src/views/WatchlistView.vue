@@ -299,13 +299,13 @@ onMounted(() => {
     </div>
 
     <el-card v-if="!loading && errorCode === 'no_active_enterprise'" shadow="never" class="state-card">
-      <el-empty description="尚未激活任何企业画像，请先建立并激活企业后再管理关注台账。">
-        <el-button type="primary" @click="router.push('/enterprises')">前往企业画像</el-button>
+      <el-empty description="尚未激活任何主体画像，请先建立并激活主体档案后再管理关注台账。">
+        <el-button type="primary" @click="router.push('/enterprises')">前往主体画像</el-button>
       </el-empty>
     </el-card>
 
     <el-card v-else-if="!loading && errorCode === 'profile_not_confirmed'" shadow="never" class="state-card">
-      <el-empty description="当前激活企业画像尚未完成确认，请先确认画像信息后再使用关注台账。">
+      <el-empty description="当前激活主体画像尚未完成确认，请先确认画像信息后再使用关注台账。">
         <el-button type="primary" @click="router.push('/enterprises')">前往确认画像</el-button>
       </el-empty>
     </el-card>
@@ -709,9 +709,9 @@ onMounted(() => {
 }
 
 .watch-card.is-expired-card {
-  border-color: #fecaca;
-  border-left: 4px solid #dc2626;
-  background: #fef2f2;
+  border-color: var(--red);
+  border-left: 4px solid var(--red);
+  background: var(--red-soft);
 }
 
 .card-top {
@@ -808,7 +808,7 @@ onMounted(() => {
 }
 
 .tl-card {
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 8px 12px;
@@ -837,7 +837,7 @@ onMounted(() => {
 
 .disclaimer-bar {
   padding: 10px 14px;
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   border: 1px solid var(--line);
   border-radius: 10px;
   font-size: 12px;

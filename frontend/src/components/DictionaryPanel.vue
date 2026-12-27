@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { dictionaryApi } from '@/api'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 import type {
   CoreDictionaryDetailOut,
   CoreDictionaryKind,
@@ -290,7 +291,9 @@ onMounted(() => {
           size="small"
           max-height="280"
         >
-          <el-table-column prop="policy_title" label="所属政策" min-width="240" show-overflow-tooltip />
+          <el-table-column label="所属政策" min-width="240" show-overflow-tooltip>
+            <template #default="{ row }">{{ cleanPolicyTitle(row.policy_title) || '—' }}</template>
+          </el-table-column>
           <el-table-column label="批次" width="110">
             <template #default="{ row }">{{ row.batch_no || '常规批次' }}</template>
           </el-table-column>

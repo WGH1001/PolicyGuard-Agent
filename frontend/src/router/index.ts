@@ -40,7 +40,7 @@ const routes: RouteRecordRaw[] = [
     path: '/enterprises',
     name: 'enterprises',
     component: EnterprisesView,
-    meta: { title: '企业画像' },
+    meta: { title: '主体画像' },
   },
   {
     path: '/policies',
@@ -82,7 +82,7 @@ const routes: RouteRecordRaw[] = [
     path: '/handout',
     name: 'handout',
     component: HandoutView,
-    meta: { title: '材料清点' },
+    meta: { title: '一页纸速递' },
   },
   {
     path: '/search',
@@ -186,6 +186,13 @@ router.beforeEach((to) => {
   }
 
   return true
+})
+
+router.afterEach((to) => {
+  if (typeof document !== 'undefined') {
+    const title = typeof to.meta?.title === 'string' ? to.meta.title.trim() : ''
+    document.title = title ? `${title} · 策衡` : '策衡 · 政策资质预审'
+  }
 })
 
 export default router

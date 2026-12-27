@@ -201,7 +201,7 @@ onMounted(() => {
         <el-input
           v-model="globalSearchText"
           size="small"
-          placeholder="搜索政策 / 台账 / 问答 / 企业…"
+          placeholder="搜索政策 / 台账 / 问答 / 主体…"
           clearable
           :prefix-icon="Search"
           @keyup.enter="handleGlobalSearch"

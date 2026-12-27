@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { matchApi } from '@/api'
 import type { MatchExportFormat, MatchItem, MatchRelevance, MatchResponse } from '@/api/types'
 import { useProfileStore } from '@/stores/profile'
 import MatchTier from '@/components/MatchTier.vue'
 
+const route = useRoute()
 const router = useRouter()
 const profileStore = useProfileStore()
 
@@ -30,6 +31,58 @@ const selectedTier = ref<'' | 'strong' | 'possible' | 'low'>('')
 const keyword = ref('')
 
 const matchData = ref<MatchResponse | null>(null)
+let syncingRoute = false
+
+const isResearchTeam = computed(() => matchData.value?.profile.subject_type === 'research_team')
+const researchMeta = computed(() => matchData.value?.profile.research_meta || null)
+
+function parseQueryString(val: unknown): string {
+  if (typeof val === 'string') return val.trim()
+  if (Array.isArray(val) && typeof val[0] === 'string') return val[0].trim()
+  return ''
+}
+
+function readFiltersFromRoute(): void {
+  const qAsOf = parseQueryString(route.query.as_of)
+  asOf.value = /^\d{4}-\d{2}-\d{2}$/.test(qAsOf) ? qAsOf : todayIso()
+
+  const qClosed = parseQueryString(route.query.include_closed).toLowerCase()
+  includeClosed.value = qClosed === '1' || qClosed === 'true'
+
+  const qTier = parseQueryString(route.query.tier)
+  selectedTier.value =
+    qTier === 'strong' || qTier === 'possible' || qTier === 'low' ? qTier : ''
+
+  keyword.value = parseQueryString(route.query.keyword)
+}
+
+function buildFilterQuery(): Record<string, string> {
+  const next: Record<string, string> = {}
+  const defaultDate = todayIso()
+  if (asOf.value && asOf.value !== defaultDate) next.as_of = asOf.value
+  if (includeClosed.value) next.include_closed = '1'
+  if (selectedTier.value) next.tier = selectedTier.value
+  if (keyword.value.trim()) next.keyword = keyword.value.trim()
+  return next
+}
+
+function syncFiltersToRoute(): void {
+  const next = buildFilterQuery()
+  const curAsOf = parseQueryString(route.query.as_of)
+  const curClosed = parseQueryString(route.query.include_closed)
+  const curTier = parseQueryString(route.query.tier)
+  const curKeyword = parseQueryString(route.query.keyword)
+  const same =
+    (next.as_of || '') === curAsOf &&
+    (next.include_closed || '') === curClosed &&
+    (next.tier || '') === curTier &&
+    (next.keyword || '') === curKeyword
+  if (same) return
+  syncingRoute = true
+  void router.replace({ query: next }).finally(() => {
+    syncingRoute = false
+  })
+}
 
 const exportDialogVisible = ref(false)
 const exportApplicableOnly = ref(true)
@@ -89,6 +142,7 @@ function extractApiError(err: unknown, fallback: string): { code: string; messag
 }
 
 async function fetchMatches(): Promise<void> {
+  syncFiltersToRoute()
   loading.value = true
   errorCode.value = ''
   errorMessage.value = ''
@@ -203,7 +257,17 @@ function handleExportCommand(command: string): void {
   }
 }
 
+watch(
+  () => [route.query.as_of, route.query.include_closed, route.query.tier, route.query.keyword],
+  () => {
+    if (syncingRoute) return
+    readFiltersFromRoute()
+    void fetchMatches()
+  },
+)
+
 onMounted(() => {
+  readFiltersFromRoute()
   void fetchMatches()
 })
 </script>
@@ -247,19 +311,19 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- 无激活企业引导 -->
+    <!-- 无激活主体引导 -->
     <el-card v-if="!loading && errorCode === 'no_active_enterprise'" shadow="never" class="state-card">
-      <el-empty description="当前租户尚未激活任何企业画像，请先建立并激活企业档案。">
+      <el-empty description="当前租户尚未激活任何主体画像，请先建立并激活主体档案。">
         <el-button type="primary" @click="router.push({ path: '/enterprises', query: { action: 'smart-intake' } })">
           立即智能建档
         </el-button>
-        <el-button @click="router.push('/enterprises')">前往企业列表</el-button>
+        <el-button @click="router.push('/enterprises')">前往主体画像</el-button>
       </el-empty>
     </el-card>
 
     <!-- 画像未确认引导 -->
     <el-card v-else-if="!loading && errorCode === 'profile_not_confirmed'" shadow="never" class="state-card">
-      <el-empty description="当前激活企业画像尚未完成人工确认，请确认所在地区与所属行业后再进行政策匹配。">
+      <el-empty description="当前激活主体画像尚未完成人工确认，请确认所在地区与所属行业后再进行政策匹配。">
         <el-button type="primary" @click="router.push('/enterprises')">前往确认画像</el-button>
       </el-empty>
     </el-card>
@@ -283,9 +347,21 @@ onMounted(() => {
         <div class="profile-summary-row">
           <div class="summary-left">
             <span class="ent-title">{{ matchData.profile.name }}</span>
+            <el-tag
+              size="small"
+              :type="isResearchTeam ? 'success' : 'info'"
+              effect="light"
+            >
+              {{ isResearchTeam ? '科研团队' : '企业' }}
+            </el-tag>
             <el-tag size="small" type="primary" effect="light">{{ matchData.profile.region_name || '未填地区' }}</el-tag>
             <el-tag size="small" effect="plain">{{ matchData.profile.industry_name || '未填行业' }}</el-tag>
-            <el-tag v-if="matchData.profile.scale" size="small" type="info" effect="plain">
+            <el-tag
+              v-if="matchData.profile.scale && !isResearchTeam"
+              size="small"
+              type="info"
+              effect="plain"
+            >
               {{ matchData.profile.scale }}
             </el-tag>
           </div>
@@ -297,13 +373,52 @@ onMounted(() => {
             <span>耗时 {{ matchData.elapsed_ms }} ms</span>
           </div>
         </div>
+        <div
+          v-if="
+            isResearchTeam &&
+            researchMeta &&
+            (researchMeta.institution ||
+              researchMeta.research_fields?.length ||
+              researchMeta.collab_enterprises?.length)
+          "
+          class="summary-tags research-meta-row"
+        >
+          <template v-if="researchMeta.institution">
+            <span class="mini-label">依托机构：</span>
+            <el-tag size="small" type="info" effect="plain">{{ researchMeta.institution }}</el-tag>
+          </template>
+          <template v-if="researchMeta.research_fields?.length">
+            <span class="mini-label" :class="{ gap: Boolean(researchMeta.institution) }">核心研究方向：</span>
+            <el-tag
+              v-for="field in researchMeta.research_fields"
+              :key="field"
+              size="small"
+              type="primary"
+              effect="plain"
+            >
+              {{ field }}
+            </el-tag>
+          </template>
+          <template v-if="researchMeta.collab_enterprises?.length">
+            <span class="mini-label gap">产学研协同企业：</span>
+            <el-tag
+              v-for="corp in researchMeta.collab_enterprises"
+              :key="corp"
+              size="small"
+              type="success"
+              effect="plain"
+            >
+              {{ corp }}
+            </el-tag>
+          </template>
+        </div>
         <div v-if="matchData.profile.keywords.length || matchData.profile.policy_types.length" class="summary-tags">
           <span v-if="matchData.profile.policy_types.length" class="mini-label">关注类型：</span>
           <el-tag v-for="pt in matchData.profile.policy_types" :key="pt" size="small" type="success" effect="plain">
             {{ pt }}
           </el-tag>
           <span v-if="!matchData.profile.policy_types.length" class="mini-hint">
-            尚未设置关注政策类型（可在企业画像页补充，命中偏好可额外加分）
+            尚未设置关注政策类型（可在主体画像页补充，命中偏好可额外加分）
           </span>
           <span v-if="matchData.profile.keywords.length" class="mini-label gap">关键词：</span>
           <el-tag v-for="kw in matchData.profile.keywords" :key="kw" size="small" effect="plain">
@@ -392,6 +507,14 @@ onMounted(() => {
       </el-card>
 
       <el-alert
+        v-if="matchData && (matchData.counts.subject_excluded || 0) > 0"
+        type="info"
+        show-icon
+        :closable="false"
+        :title="`已按高校科研团队身份自动过滤 ${matchData.counts.subject_excluded} 条仅限企业申报政策。`"
+      />
+
+      <el-alert
         v-if="matchData && !includeClosed && matchData.counts.closed_excluded > 0"
         type="info"
         show-icon
@@ -403,12 +526,12 @@ onMounted(() => {
       <div v-loading="loading" class="results-wrap">
         <el-empty
           v-if="!loading && matchData && matchData.items.length === 0"
-          description="当前筛选条件下暂无匹配政策，可尝试展开已截止政策、清空关键词或调整企业画像。"
+          description="当前筛选条件下暂无匹配政策，可尝试展开已截止政策、清空关键词或调整主体画像。"
         >
           <el-button v-if="!includeClosed" type="primary" @click="includeClosed = true; fetchMatches()">
             展开已截止 / 未生效政策
           </el-button>
-          <el-button @click="router.push('/enterprises')">调整企业画像</el-button>
+          <el-button @click="router.push('/enterprises')">调整主体画像</el-button>
         </el-empty>
 
         <template v-else-if="matchData">
@@ -441,7 +564,7 @@ onMounted(() => {
     </template>
 
     <div class="disclaimer-bar">
-      免责说明：本页仅基于企业轻量画像与政策公开元数据/正文执行确定性相关性筛选，不构成申报资格认定，不承诺申报通过，也不替代官方审核；「正文待补充（仅外链）」政策仅展示元数据匹配结果，不生成自动解读。
+      免责说明：本页仅基于主体轻量画像与政策公开元数据/正文执行确定性相关性筛选，不构成申报资格认定，不承诺申报通过，也不替代官方审核；「正文待补充（仅外链）」政策仅展示元数据匹配结果，不生成自动解读。
     </div>
 
     <el-dialog
@@ -674,7 +797,7 @@ onMounted(() => {
 
 .disclaimer-bar {
   padding: 10px 14px;
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   border: 1px solid var(--line);
   border-radius: 10px;
   font-size: 12px;
@@ -712,7 +835,7 @@ onMounted(() => {
   gap: 4px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   border: 1px solid var(--line);
   font-size: 12.5px;
   color: var(--mut);

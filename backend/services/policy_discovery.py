@@ -6,7 +6,7 @@
 2. 巡检与 URL 直抓先过 safe_fetch_url + 抽取验真 + SHA256 查重，统一入候选池；
 3. 入库复用 policy.import_manual_policy(..., allow_verified_pdf=True)，绝不绕过切条与 SHA 校验；
 4. 仅 pending 且 verified+new 的候选保留 discovery_cache 临时原文，处理后即时物理删除；
-5. 本模块严禁 print() 输出。
+5. 本模块严禁向标准输出打印调试信息。
 """
 from __future__ import annotations
 
@@ -1480,10 +1480,12 @@ def run_scheduled_patrol(
     *,
     interval_hours: Optional[float] = None,
     limit_per_channel: int = 8,
+    include_update_check: bool = True,
+    update_check_limit: Optional[int] = None,
     resolver: Optional[Callable[[str], list[str]]] = None,
     http_client_factory: Optional[Callable[..., Any]] = None,
 ) -> dict[str, Any]:
-    """C9.6b · 轻量定时栏目巡检（DB 周期防重入 + 可选 Redis 分布式锁）。"""
+    """C9.6b / C9.20 · 轻量定时栏目巡检与官网更新检测（DB 周期防重入 + 可选 Redis 分布式锁）。"""
     raw_hours = os.environ.get('DISCOVERY_SCHEDULE_INTERVAL_HOURS', '24')
     try:
         eff_hours = float(interval_hours if interval_hours is not None else raw_hours)
@@ -1530,4 +1532,54 @@ def run_scheduled_patrol(
         )
         session.commit()
         flush_pending_cache_deletes(session)
-        return {'skipped': False, 'run': res['run']}
+
+        if update_check_limit is None:
+            raw_upd_limit = os.environ.get('DISCOVERY_SCHEDULE_UPDATE_CHECK_LIMIT', '30')
+            try:
+                eff_upd_limit = int(raw_upd_limit)
+            except (TypeError, ValueError):
+                eff_upd_limit = 30
+        else:
+            eff_upd_limit = int(update_check_limit)
+
+        update_check_summary: dict[str, Any] = {
+            'skipped': True,
+            'checked': 0,
+            'updated': 0,
+            'unchanged': 0,
+            'already_recorded': 0,
+            'failed': 0,
+        }
+        if include_update_check and eff_upd_limit > 0:
+            try:
+                from backend.services import policy_update as policy_update_svc
+
+                upd_res = policy_update_svc.check_policies_official_updates_batch(
+                    session,
+                    limit=eff_upd_limit,
+                    actor={'sub': 'scheduler', 'role': 'admin'},
+                    resolver=resolver,
+                    http_client_factory=http_client_factory,
+                )
+                session.commit()
+                update_check_summary = {
+                    'skipped': False,
+                    'checked': int(upd_res.get('checked', 0)),
+                    'updated': int(upd_res.get('updated', 0)),
+                    'unchanged': int(upd_res.get('unchanged', 0)),
+                    'already_recorded': int(upd_res.get('already_recorded', 0)),
+                    'failed': int(upd_res.get('failed', 0)),
+                }
+            except Exception as exc:
+                session.rollback()
+                update_check_summary = {
+                    'skipped': False,
+                    'error': type(exc).__name__,
+                    'checked': 0,
+                    'updated': 0,
+                    'unchanged': 0,
+                    'already_recorded': 0,
+                    'failed': 1,
+                }
+
+        return {'skipped': False, 'run': res['run'], 'update_check': update_check_summary}

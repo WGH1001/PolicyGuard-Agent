@@ -624,6 +624,14 @@ async function handleBatchCheckUpdates(): Promise<void> {
   }
 }
 
+function handleBatchGovernanceCommand(command: string): void {
+  if (command === 'backfill-link-only') {
+    void handleBatchBackfillLinkOnly()
+  } else if (command === 'check-updates') {
+    void handleBatchCheckUpdates()
+  }
+}
+
 onMounted(() => {
   void fetchFacets()
   void fetchList()
@@ -638,22 +646,29 @@ onMounted(() => {
         <p>全局共享政策目录：支持多维组合检索、版本与附件溯源；仅外链政策显式标注，管理员可手动保底导入并维护状态。</p>
       </div>
       <div class="head-actions">
-        <el-button
-          v-if="authStore.isAdmin && (listData?.counts.link_only_count ?? 0) > 0"
-          plain
-          :loading="batchBackfilling"
-          @click="handleBatchBackfillLinkOnly"
-        >
-          批量补抓仅外链
-        </el-button>
-        <el-button
+        <el-dropdown
           v-if="authStore.isAdmin"
-          plain
-          :loading="batchCheckingUpdates"
-          @click="handleBatchCheckUpdates"
+          trigger="click"
+          :disabled="batchBackfilling || batchCheckingUpdates"
+          @command="handleBatchGovernanceCommand"
         >
-          批量检测官网更新
-        </el-button>
+          <el-button plain :loading="batchBackfilling || batchCheckingUpdates">
+            批量治理 ▾
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item
+                command="backfill-link-only"
+                :disabled="(listData?.counts.link_only_count ?? 0) === 0"
+              >
+                批量补抓仅外链
+              </el-dropdown-item>
+              <el-dropdown-item command="check-updates">
+                批量检测官网更新
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button v-if="authStore.isAdmin" @click="router.push('/admin/discovery')">
           政策发现与来源治理
         </el-button>
@@ -1289,8 +1304,8 @@ onMounted(() => {
 }
 
 .policy-card.is-link-only {
-  background: #fffbeb;
-  border-color: #fde68a;
+  background: var(--amber-soft);
+  border-color: var(--amber);
 }
 
 .card-top {
@@ -1401,7 +1416,7 @@ onMounted(() => {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 10px 12px;
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   margin-bottom: 8px;
   font-size: 13px;
   line-height: 1.6;

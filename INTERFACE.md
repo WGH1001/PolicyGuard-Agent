@@ -1,7 +1,7 @@
 # INTERFACE · 策衡（PolicyGuard-Agent）
 
-> 版本：v1.0.0（2026-12-26）
-> 状态：**C0–C9.18（至 `69d092e`）已冻结提交；C9.19（多模态文件/官网智能建档、政策库仅外链补齐与官网版本更新巡检）已全量验收并随本轮提交。**
+> 版本：v1.0.0（2026-12-27）
+> 状态：**C0–C9.19（至 `ac85ba6`）已冻结提交；C9.20（全站收官抛光、深色主题适配、双主体雷达/检索闭环与定时官网更新巡检）已全量验收并随本轮提交。**
 > 规则：已冻结签名严禁修改；如必须改，先经用户确认并回写本文件。
 
 ---
@@ -511,6 +511,10 @@ class GateResult:
   - 双通道智能建档与科研团队 9 键抽取（`backend/services/enterprise.py` + `backend/routers/enterprises.py`）：`POST /api/enterprises` 保持严拒 multipart `415` 零回归；扩展 `POST /api/enterprises/smart-intake`（`_ALLOWED_SMART_INTAKE_KEYS = {'name', 'intro', 'source_url', 'subject_type'}`，支持公网链接抓取与名称自动推断）；新增 `POST /api/enterprises/smart-intake/upload`（注册在 `/{enterprise_id}` 之前，支持 `.pdf/.docx/.txt/.md/.png/.jpg/.jpeg` 魔数校验 + `TemporaryDirectory` 阅后即焚解析 + 手机/邮箱/身份证/银行卡/出生日期/住址全量脱敏，绝不落盘 `data/` 或写附件表）；`subject_type='research_team'` 时启用科研团队专用 Prompt + 确定性兜底抽取 9 键 `research_meta`（含省市中文名自动映射 `regions` 6 位编码）并强制过 `_validate_research_meta` 白名单；响应 `provenance` 标明 `input_source` 与 `file_discarded: true`，写 `AuditLog(action='enterprise_smart_intake')` 且零敏感明文；
   - 政策库仅外链原地补齐（`backend/services/policy.py` + `backend/routers/policies.py`）：仅 `admin` 可执行（非 admin `403`，禁传 `tenant_id` `422`）；新增 `backfill_link_only_policy_bytes` / `backfill_link_only_policy_from_url` / `backfill_link_only_batch` 与路由 `POST /api/policies/backfill-link-only-batch`（静态优先）、`POST /api/policies/{policy_id}/backfill-url`、`POST /api/policies/{policy_id}/backfill-file`（multipart 或 JSON `raw_text`）；保留原 `policy_id` 原地升级为 `full_text`，落盘 `manual/{YYYY}/{MM}/{policy_id}{ext}` 且 `PolicyFile(origin='manual_import', extracted_sha256=sha256)` 100% 通过 `citation_gate` 检查 11–15；已有 `full_text` 报 `409 already_full_text`，跨政策重复报 `409 duplicate_policy_file`，写 `AuditLog(action='policy_backfill_full_text')`；
   - 官网政策版本变更巡检与只增不改版本链（`backend/services/policy_update.py` + `backend/routers/policies.py` + `backend/services/notifications.py`）：`NOTIFICATION_CATEGORIES` 与 `NotificationOut` / `NotificationDrawer.vue` 增补 `'policy_change'`；新增 `check_policy_official_update` / `check_policies_official_updates_batch` 与路由 `POST /api/policies/check-updates-batch`（静态优先）、`POST /api/policies/{policy_id}/check-update`；哈希一致刷 `last_verified_at` 返 `unchanged`；哈希变化严格只增不改创建修订版 `Policy`（`revision_of`/`supersedes` 链接旧版、继承来源/地区/类型/行业、重算 `eligible_subjects`、旧版原为 `active` 时置 `superseded` 且原文完整保留）、复用 `compute_clause_diff(session, new_pid, compare_to=old.policy_id)` 生成差异摘要、向已关注旧版政策的租户活跃用户推送租户隔离 `policy_change` 站内通知（链接新版详情）、写 `AuditLog(action='policy_update_detected')`；二次重检返回 `already_recorded` 幂等不重复建版；抓取失败安全降级 `fetch_failed`。
+- C9.20 全站收官抛光、深色主题适配、双主体雷达/检索闭环与定时官网更新巡检契约（零数据库迁移，版本号保持 `1.0.0` 不递增）：
+  - 定时巡检串联官网更新检测（`backend/services/policy_discovery.py::run_scheduled_patrol`）：新增可选关键字参数 `include_update_check: bool = True` 与 `update_check_limit: Optional[int] = None`（默认读取环境变量 `DISCOVERY_SCHEDULE_UPDATE_CHECK_LIMIT`，缺省 `30`，`0` 跳过）；在 `run_channel_patrol` 提交并清理缓存后，于独立 `try ... except Exception` 内调用 `policy_update.check_policies_official_updates_batch(session, limit=eff_limit, actor={'sub': 'scheduler', 'role': 'admin'}, resolver=resolver, http_client_factory=http_client_factory)` 并 `session.commit()`（异常时 `rollback` 降级绝不中断主巡检）；返回体保持 `'skipped': False, 'run': res['run']` 完全兼容，新增 `'update_check'` 汇总字典；
+  - 全站联合检索适配高校科研团队（`backend/services/search.py::search_all`）：保持 `category='enterprise'` 键名兼容不变；主体检索外联同租户 `EnterpriseProfile.research_meta` 公开白名单子集（仅 `institution`/`leader_name`/`research_fields`/`collab_enterprises`），支持直接检索带头人姓名、研究方向、依托机构与协同企业并严格按 `tenant_id` 与未归档隔离；`category_label` 更新为 `'主体画像'`，`snippet` 按 `subject_type` 适配为「高校科研团队 · 当前激活画像 / 未归档主体画像」，`empty_hint` 更新为 `'请输入关键词以检索政策库、关注台账、问答记录与主体画像'`；
+  - 前端双主体闭环、5 处标题清洗、深色主题对比度与收官细节：`MatchesView.vue` 新增主体徽章、科研团队 `research_meta` 摘要、`subject_excluded` 过滤提示及 `asOf`/`includeClosed`/`selectedTier`/`keyword` 与 `route.query` 双向同步，`MatchTier.vue` 展示 `application_mode_hint` 徽章；`ClauseDiffDrawer`/`SearchView`/`DiscoveryPanel`/`DictionaryPanel`/`NotificationDrawer` 补齐 `cleanPolicyTitle`；`CalendarView`/`PolicyDetailView`/`ClauseDiffDrawer` 清除硬编码浅色白块改用 `main.css` 语义变量；`router/index.ts` 校准 `/enterprises`（`主体画像`）与 `/handout`（`一页纸速递`）并增 `router.afterEach` 动态 `document.title`；`App.vue`/`OverviewView`/`WatchlistView`/`EnterprisesView` 清理双主体残留文案；`UsersManageView` 两表 `ID` 扩至 `86`、`SelfCheckPanel` 格式化时间、`AuditLogView` 补齐 4 个中文操作类型、`PoliciesView` 管理员次级批量按钮收拢进「批量治理 ▾」下拉菜单。
 - 解读读取：只读已发布版本；生成另走 POST。
 - 一页纸：只读已发布解读；无则 `status=absent`。
 - 问答：基于原文与补充材料友好作答，严禁编造引文透出与官方资格结论/承诺，`link_only` 政策显式拦截 `409`。
@@ -547,4 +551,5 @@ class GateResult:
 | C9.16 | 全站去人为限制（ReAct 自主联网、`.ac.cn`/去 6 栏 50 条、手动 `.pdf`/`.md` 去 10 MB、画像去字数/项数并保留自定义标签） | 已冻结（`d4d7b48`） |
 | C9.17 | 高校科研团队双主体视角、双轨匹配与跨行业防误杀、8 条科研通道（共 26 条）及问答/ReAct/批量导出联动 | 已冻结（`e886dcb`） |
 | C9.18 | 全站中文包与标题脏后缀清洗、逐页前端精修、零额外耗时问答动态追问与批量一页纸（`POST /api/handout/batch`） | 已冻结（`69d092e`） |
-| C9.19 | 多模态文件（阅后即焚）/ 官网链接智能建档、政策库仅外链原地补齐正文与官网版本变更只增不改巡检 | 已冻结（2026-12-26） |
+| C9.19 | 多模态文件（阅后即焚）/ 官网链接智能建档、政策库仅外链原地补齐正文与官网版本变更只增不改巡检 | 已冻结（`ac85ba6`） |
+| C9.20 | 全站收官抛光、深色主题对比度修复、双主体雷达/检索闭环、5 处标题清洗与定时官网更新巡检串联 | 已冻结（2026-12-27） |

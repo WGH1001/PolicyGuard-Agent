@@ -8,7 +8,7 @@ from typing import Any, Optional
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from backend.models import Enterprise, Policy, QaRecord, WatchlistItem
+from backend.models import Enterprise, EnterpriseProfile, Policy, QaRecord, WatchlistItem
 from backend.services.enterprise import EnterpriseServiceError
 from backend.services.policy_guard import LINK_ONLY_LABEL
 
@@ -19,7 +19,7 @@ _CATEGORY_LABELS = {
     'policy': '政策库',
     'watchlist': '关注台账',
     'qa': '政策问答',
-    'enterprise': '企业画像',
+    'enterprise': '主体画像',
 }
 _POLICY_STATUS_LABELS = {
     'active': '现行',
@@ -119,7 +119,7 @@ def search_all(
             'counts': empty_counts,
             'total': 0,
             'items': [],
-            'empty_hint': '请输入关键词以检索政策库、关注台账、问答记录与企业画像',
+            'empty_hint': '请输入关键词以检索政策库、关注台账、问答记录与主体画像',
         }
 
     kw_low = kw.lower()
@@ -270,28 +270,73 @@ def search_all(
                 '_key': f'{rec.question}:{rec.id}',
             })
 
-    # 4. 租户隔离未归档企业画像
+    # 4. 租户隔离未归档主体画像（同步联查科研团队公开字段）
     if not pol_status_filter:
         ent_rows = (
-            session.query(Enterprise)
+            session.query(Enterprise, EnterpriseProfile)
+            .outerjoin(
+                EnterpriseProfile,
+                (EnterpriseProfile.enterprise_id == Enterprise.id)
+                & (EnterpriseProfile.tenant_id == tid),
+            )
             .filter(
                 Enterprise.tenant_id == tid,
                 Enterprise.archived_at.is_(None),
-                Enterprise.name.ilike(like_pat),
             )
             .all()
         )
-        for ent in ent_rows:
-            score, field_lbl = _score_hit(kw_low, ent.name or '', [])
+        for ent, prof in ent_rows:
+            is_research = (ent.subject_type or 'enterprise') == 'research_team'
+            rm = prof.research_meta if (prof is not None and isinstance(prof.research_meta, dict)) else {}
+            secondary_fields: list[tuple[str, str]] = []
+            if rm:
+                inst = str(rm.get('institution') or '').strip()
+                leader = str(rm.get('leader_name') or '').strip()
+                r_fields = (
+                    ' '.join(str(x).strip() for x in rm['research_fields'] if str(x).strip())
+                    if isinstance(rm.get('research_fields'), list)
+                    else ''
+                )
+                collabs = (
+                    ' '.join(str(x).strip() for x in rm['collab_enterprises'] if str(x).strip())
+                    if isinstance(rm.get('collab_enterprises'), list)
+                    else ''
+                )
+                if inst:
+                    secondary_fields.append(('依托机构', inst))
+                if leader:
+                    secondary_fields.append(('团队带头人', leader))
+                if r_fields:
+                    secondary_fields.append(('研究方向', r_fields))
+                if collabs:
+                    secondary_fields.append(('协同企业', collabs))
+            score, field_lbl = _score_hit(kw_low, ent.name or '', secondary_fields)
             if score <= 0:
                 continue
             dt = ent.updated_at or ent.created_at
             st_lbl = '已确认' if ent.profile_status == 'confirmed' else '草稿'
+            if is_research:
+                base_snip = '高校科研团队 · 当前激活画像' if ent.is_active else '高校科研团队 · 未归档主体画像'
+                extra_parts: list[str] = []
+                leader_val = str(rm.get('leader_name') or '').strip()
+                if leader_val:
+                    extra_parts.append(f'带头人：{leader_val}')
+                if isinstance(rm.get('research_fields'), list):
+                    top_fields = [str(x).strip() for x in rm['research_fields'][:3] if str(x).strip()]
+                    if top_fields:
+                        extra_parts.append(f'研究方向：{"、".join(top_fields)}')
+                if isinstance(rm.get('collab_enterprises'), list):
+                    top_collabs = [str(x).strip() for x in rm['collab_enterprises'][:2] if str(x).strip()]
+                    if top_collabs and field_lbl == '协同企业':
+                        extra_parts.append(f'协同企业：{"、".join(top_collabs)}')
+                snippet = f'{base_snip} · {" · ".join(extra_parts)}' if extra_parts else f'{base_snip} · 点击查看或切换'
+            else:
+                snippet = '当前激活画像 · 点击查看或切换' if ent.is_active else '未归档主体画像 · 点击管理'
             all_hits.append({
                 'category': 'enterprise',
                 'category_label': _CATEGORY_LABELS['enterprise'],
                 'title': ent.name,
-                'snippet': '当前激活画像 · 点击查看或切换' if ent.is_active else '未归档企业画像 · 点击管理',
+                'snippet': snippet,
                 'matched_field': field_lbl,
                 'status': ent.profile_status or 'draft',
                 'status_label': st_lbl,
@@ -300,7 +345,7 @@ def search_all(
                 'date_label': _date_label(dt),
                 'link_path': '/enterprises',
                 'relevance_score': score,
-                'tags': [st_lbl] + (['当前激活'] if ent.is_active else []),
+                'tags': (['科研团队'] if is_research else ['企业']) + [st_lbl] + (['当前激活'] if ent.is_active else []),
                 '_ts': _to_timestamp(dt),
                 '_key': ent.name or '',
             })

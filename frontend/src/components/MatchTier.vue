@@ -231,6 +231,14 @@ function safeExternalUrl(url: string | null): string | null {
           <el-tag :type="windowBadgeType(item, asOf)" size="small" effect="light">
             {{ windowBadgeText(item, asOf) }}
           </el-tag>
+          <el-tag
+            v-if="item.application_mode_hint"
+            :type="item.application_mode_hint.includes('独立牵头') ? 'success' : 'primary'"
+            size="small"
+            effect="light"
+          >
+            {{ item.application_mode_hint }}
+          </el-tag>
           <el-tag v-if="item.window_closed" type="info" size="small" effect="plain">
             关闭项封顶较低相关
           </el-tag>
@@ -378,7 +386,7 @@ function safeExternalUrl(url: string | null): string | null {
 }
 
 .policy-match-card.is-closed {
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   opacity: 0.9;
 }
 
@@ -422,8 +430,8 @@ function safeExternalUrl(url: string | null): string | null {
   text-align: center;
   padding: 6px 12px;
   border-radius: 10px;
-  background: #f8fafc;
-  border: 1px solid #eef2f6;
+  background: var(--el-fill-color-lighter);
+  border: 1px solid var(--line);
   min-width: 80px;
 }
 
@@ -546,8 +554,8 @@ function safeExternalUrl(url: string | null): string | null {
 }
 
 .bd-item {
-  background: #f8fafc;
-  border: 1px solid #eef2f6;
+  background: var(--el-fill-color-lighter);
+  border: 1px solid var(--line);
   border-radius: 8px;
   padding: 6px 8px;
   display: flex;

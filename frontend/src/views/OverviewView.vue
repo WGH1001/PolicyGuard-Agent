@@ -223,8 +223,8 @@ onMounted(() => {
           v-model="quickName"
           size="small"
           clearable
-          placeholder="输入企业名，如：北京双湃智安"
-          style="width: 230px"
+          placeholder="输入企业或科研团队名称，如：北京双湃智安"
+          style="width: 260px"
           @keyup.enter="startQuickIntake"
         />
         <el-button type="primary" size="small" @click="startQuickIntake">

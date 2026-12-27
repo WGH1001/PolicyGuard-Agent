@@ -513,7 +513,7 @@ onMounted(() => {
         size="small"
         style="width: 100%"
       >
-        <el-table-column prop="id" label="ID" width="68" align="center" />
+        <el-table-column prop="id" label="ID" width="86" align="center" />
         <el-table-column label="部门 / 业务线名称" min-width="170">
           <template #default="{ row }">
             <span class="dept-name">{{ row.name }}</span>
@@ -653,7 +653,7 @@ onMounted(() => {
         size="small"
         style="width: 100%"
       >
-        <el-table-column prop="id" label="ID" width="60" align="center" />
+        <el-table-column prop="id" label="ID" width="86" align="center" />
         <el-table-column label="登录账号" min-width="145" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="user-account">{{ row.username }}</span>

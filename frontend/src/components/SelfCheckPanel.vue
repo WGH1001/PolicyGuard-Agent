@@ -46,6 +46,20 @@ function safeExternalUrl(url: string | null | undefined): string | null {
   return /^https?:\/\//i.test(trimmed) ? trimmed : null
 }
 
+function formatTime(iso?: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) {
+    return iso.replace('T', ' ').slice(0, 16)
+  }
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${y}-${m}-${day} ${hh}:${mi}`
+}
+
 function clearAnswer(goldId: string): void {
   const next = { ...draftAnswers.value }
   delete next[goldId]
@@ -78,12 +92,12 @@ async function loadSelfCheck(): Promise<void> {
     if (parsed.status === 404 && parsed.code === 'no_active_enterprise') {
       notice.value = {
         kind: 'no_active',
-        text: '尚未激活企业画像。请先前往企业画像页创建或激活企业后，再使用适用条件自评清单。',
+        text: '尚未激活主体画像。请先前往主体画像页创建或激活主体档案后，再使用适用条件自评清单。',
       }
     } else if (parsed.status === 409 && parsed.code === 'profile_not_confirmed') {
       notice.value = {
         kind: 'unconfirmed',
-        text: '当前激活企业画像尚未人工确认。请先确认画像后再保存自评记录。',
+        text: '当前激活主体画像尚未人工确认。请先确认画像后再保存自评记录。',
       }
     } else {
       notice.value = { kind: 'error', text: parsed.message }
@@ -131,7 +145,7 @@ watch(() => props.policyId, () => {
       />
       <div v-if="notice.kind === 'no_active' || notice.kind === 'unconfirmed'" class="notice-btn">
         <el-button type="primary" size="small" @click="router.push('/enterprises')">
-          前往企业画像 →
+          前往主体画像 →
         </el-button>
       </div>
     </div>
@@ -229,7 +243,7 @@ watch(() => props.policyId, () => {
             <li v-for="ver in data.versions" :key="ver.id">
               <span class="ver-badge">第 {{ ver.version_no }} 版</span>
               <span>否 {{ ver.no_count }} 项 · 不确定 {{ ver.uncertain_count }} 项</span>
-              <span v-if="ver.created_at" class="ver-time">{{ ver.created_at }}</span>
+              <span v-if="ver.created_at" class="ver-time">{{ formatTime(ver.created_at) }}</span>
               <span v-if="ver.note" class="ver-note">（{{ ver.note }}）</span>
             </li>
           </ul>
@@ -268,7 +282,7 @@ watch(() => props.policyId, () => {
 .summary-strip {
   padding: 12px 14px;
   border-radius: 10px;
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   border: 1px solid var(--line);
 }
 
@@ -299,8 +313,8 @@ watch(() => props.policyId, () => {
   gap: 8px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid #fecaca;
-  background: #fff5f5;
+  border: 1px solid var(--red);
+  background: var(--red-soft);
 }
 
 .gap-item {
@@ -343,7 +357,7 @@ watch(() => props.policyId, () => {
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 12px 14px;
-  background: #ffffff;
+  background: var(--card);
 }
 
 .cond-top {
@@ -401,7 +415,7 @@ watch(() => props.policyId, () => {
   padding: 10px 14px;
   border-radius: 10px;
   border: 1px solid var(--line);
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
 }
 
 .history-title {

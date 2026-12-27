@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { policyDiff } from '@/api'
 import type { DiffItem, PolicyDiffResponse } from '@/api/types'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 const props = defineProps<{
   modelValue: boolean
@@ -84,7 +85,7 @@ watch(
 <template>
   <el-drawer
     v-model="visible"
-    :title="policyTitle ? `条款版本对照 · ${policyTitle}` : '条款级新旧版本对照'"
+    :title="policyTitle ? `条款版本对照 · ${cleanPolicyTitle(policyTitle)}` : '条款级新旧版本对照'"
     size="78%"
     direction="rtl"
     destroy-on-close
@@ -112,7 +113,7 @@ watch(
                 {{ diffData.old_policy.status_marker }}
               </el-tag>
             </div>
-            <div class="meta-title">{{ diffData.old_policy?.title }}</div>
+            <div class="meta-title">{{ cleanPolicyTitle(diffData.old_policy?.title) }}</div>
             <div class="meta-sub">
               <span v-if="diffData.old_policy?.document_no">{{ diffData.old_policy.document_no }}</span>
               <span v-if="diffData.old_policy?.published_at">发布 {{ diffData.old_policy.published_at }}</span>
@@ -135,7 +136,7 @@ watch(
                 {{ diffData.new_policy.status_marker }}
               </el-tag>
             </div>
-            <div class="meta-title">{{ diffData.new_policy?.title }}</div>
+            <div class="meta-title">{{ cleanPolicyTitle(diffData.new_policy?.title) }}</div>
             <div class="meta-sub">
               <span v-if="diffData.new_policy?.document_no">{{ diffData.new_policy.document_no }}</span>
               <span v-if="diffData.new_policy?.published_at">发布 {{ diffData.new_policy.published_at }}</span>
@@ -259,12 +260,12 @@ watch(
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 12px 14px;
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
 }
 
 .meta-col.new-col {
-  background: #f0f9ff;
-  border-color: #bae6fd;
+  background: var(--blue-soft);
+  border-color: var(--blue);
 }
 
 .meta-head-line {
@@ -323,19 +324,19 @@ watch(
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 10px 12px;
-  background: #ffffff;
+  background: var(--card);
 }
 
 .diff-row.type-modified {
-  border-left: 3px solid #f59e0b;
+  border-left: 3px solid var(--amber);
 }
 
 .diff-row.type-added {
-  border-left: 3px solid #10b981;
+  border-left: 3px solid var(--green);
 }
 
 .diff-row.type-removed {
-  border-left: 3px solid #ef4444;
+  border-left: 3px solid var(--red);
 }
 
 .row-head {
@@ -349,7 +350,7 @@ watch(
 }
 
 .row-sep {
-  color: #94a3b8;
+  color: var(--mut);
 }
 
 .row-cols {
@@ -362,7 +363,7 @@ watch(
   font-size: 13px;
   line-height: 1.7;
   color: var(--txt);
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   border-radius: 8px;
   padding: 8px 10px;
   white-space: pre-wrap;
@@ -370,21 +371,21 @@ watch(
 }
 
 .empty-side {
-  color: #94a3b8;
+  color: var(--mut);
   font-style: italic;
 }
 
 .diff-del {
-  background: #fee2e2;
-  color: #991b1b;
+  background: var(--red-soft);
+  color: var(--red);
   text-decoration: line-through;
   padding: 0 2px;
   border-radius: 2px;
 }
 
 .diff-ins {
-  background: #dcfce7;
-  color: #166534;
+  background: var(--green-soft);
+  color: var(--green);
   text-decoration: none;
   padding: 0 2px;
   border-radius: 2px;

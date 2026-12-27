@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { NotificationCategory, NotificationItem } from '@/api/types'
 import { useNotificationStore } from '@/stores/notifications'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 const router = useRouter()
 const notificationStore = useNotificationStore()
@@ -26,6 +27,13 @@ const CATEGORY_META: Record<string, { label: string; type: 'primary' | 'success'
   review: { label: '审核流转', type: 'warning' },
   permission: { label: '权限安全', type: 'success' },
   other: { label: '变更与提醒', type: 'info' },
+}
+
+function displayNotifTitle(item: NotificationItem): string {
+  if (item.category === 'policy_change') {
+    return cleanPolicyTitle(item.title)
+  }
+  return item.title
 }
 
 function tabUnread(key: 'all' | NotificationCategory): number {
@@ -144,7 +152,7 @@ watch([activeCategory, unreadOnly], () => {
           </div>
           <span class="notif-time">{{ formatTime(item.created_at) }}</span>
         </div>
-        <div class="notif-title">{{ item.title }}</div>
+        <div class="notif-title">{{ displayNotifTitle(item) }}</div>
         <div class="notif-content">{{ item.content }}</div>
       </div>
     </div>

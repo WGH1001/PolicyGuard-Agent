@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { searchApi } from '@/api'
 import type { SearchCategory, SearchItem, SearchSortBy } from '@/api/types'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,7 +19,7 @@ const pageSize = 20
 const loading = ref(false)
 const total = ref(0)
 const items = ref<SearchItem[]>([])
-const emptyHint = ref<string | null>('请输入关键词以检索政策库、关注台账、问答记录与企业画像')
+const emptyHint = ref<string | null>('请输入关键词以检索政策库、关注台账、问答记录与主体画像')
 const counts = ref<Record<SearchCategory, number>>({
   all: 0,
   policy: 0,
@@ -32,8 +33,15 @@ const CATEGORY_TABS: Array<{ key: SearchCategory; label: string }> = [
   { key: 'policy', label: '政策库' },
   { key: 'watchlist', label: '关注台账' },
   { key: 'qa', label: '政策问答' },
-  { key: 'enterprise', label: '企业画像' },
+  { key: 'enterprise', label: '主体画像' },
 ]
+
+function displayItemTitle(item: SearchItem): string {
+  if (item.category === 'policy' || item.category === 'watchlist') {
+    return cleanPolicyTitle(item.title)
+  }
+  return item.title
+}
 
 function highlightParts(text: string, kw: string): Array<{ text: string; hit: boolean }> {
   const src = text || ''
@@ -72,7 +80,7 @@ async function runSearch(): Promise<void> {
     items.value = []
     total.value = 0
     counts.value = { all: 0, policy: 0, watchlist: 0, qa: 0, enterprise: 0 }
-    emptyHint.value = '请输入关键词以检索政策库、关注台账、问答记录与企业画像'
+    emptyHint.value = '请输入关键词以检索政策库、关注台账、问答记录与主体画像'
     return
   }
   loading.value = true
@@ -157,7 +165,7 @@ onMounted(() => {
       <div>
         <h1>全站联合检索</h1>
         <div class="sub">
-          跨全局政策库与当前租户关注的台账、问答记录、企业画像统一检索 · 严格隔离跨租户数据
+          跨全局政策库与当前租户关注的台账、问答记录、主体画像统一检索 · 严格隔离跨租户数据
         </div>
       </div>
     </div>
@@ -167,7 +175,7 @@ onMounted(() => {
         <el-input
           v-model="queryInput"
           size="large"
-          placeholder="输入关键词（如 高新技术、专精特新、双湃、补贴）"
+          placeholder="输入关键词（如 高新技术、专精特新、双湃、陶耀东、工业软件）"
           clearable
           class="search-input"
           @keyup.enter="handleSubmit"
@@ -233,7 +241,7 @@ onMounted(() => {
         </div>
 
         <h3 class="result-title">
-          <template v-for="(part, pidx) in highlightParts(item.title, activeQuery)" :key="pidx">
+          <template v-for="(part, pidx) in highlightParts(displayItemTitle(item), activeQuery)" :key="pidx">
             <mark v-if="part.hit" class="kw-mark">{{ part.text }}</mark>
             <span v-else>{{ part.text }}</span>
           </template>

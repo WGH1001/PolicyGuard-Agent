@@ -11,6 +11,7 @@ import type {
   PolicyFacetsResponse,
 } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
+import { cleanPolicyTitle } from '@/utils/policyTitle'
 
 defineOptions({ name: 'DiscoveryPanel' })
 
@@ -729,7 +730,7 @@ onMounted(() => {
         <el-table-column label="政策标题 / 链接" min-width="240">
           <template #default="{ row }">
             <div class="cand-title-cell">
-              <span class="cand-title">{{ row.title || '未提取标题' }}</span>
+              <span class="cand-title">{{ cleanPolicyTitle(row.title) || '未提取标题' }}</span>
               <div class="cand-sub">
                 <span v-if="row.document_no">{{ row.document_no }} · </span>
                 <span>{{ MODE_LABELS[row.discovery_mode] || row.discovery_mode }}</span>
@@ -851,7 +852,7 @@ onMounted(() => {
     <el-dialog v-model="previewDialogOpen" title="候选政策正文摘要预览" width="600px" destroy-on-close>
       <template v-if="previewCandidate">
         <div class="preview-meta">
-          <div><strong>标题：</strong>{{ previewCandidate.title }}</div>
+          <div><strong>标题：</strong>{{ cleanPolicyTitle(previewCandidate.title) }}</div>
           <div><strong>文号：</strong>{{ previewCandidate.document_no || '未提取' }}</div>
           <div><strong>发布/截止：</strong>{{ previewCandidate.published_at || '—' }} / {{ previewCandidate.deadline || '—' }}</div>
         </div>

@@ -238,13 +238,13 @@ onMounted(() => {
     </div>
 
     <el-card v-if="!loading && errorCode === 'no_active_enterprise'" shadow="never" class="state-card">
-      <el-empty description="尚未激活任何企业画像，请先建立并激活企业后再查看申报日历。">
-        <el-button type="primary" @click="router.push('/enterprises')">前往企业画像</el-button>
+      <el-empty description="尚未激活任何主体画像，请先建立并激活主体档案后再查看申报日历。">
+        <el-button type="primary" @click="router.push('/enterprises')">前往主体画像</el-button>
       </el-empty>
     </el-card>
 
     <el-card v-else-if="!loading && errorCode === 'profile_not_confirmed'" shadow="never" class="state-card">
-      <el-empty description="当前激活企业画像尚未确认，请先确认画像信息后再同步申报日历。">
+      <el-empty description="当前激活主体画像尚未确认，请先确认画像信息后再同步申报日历。">
         <el-button type="primary" @click="router.push('/enterprises')">前往确认画像</el-button>
       </el-empty>
     </el-card>
@@ -591,7 +591,7 @@ onMounted(() => {
 }
 
 .alert-card:hover {
-  border-color: #93c5fd;
+  border-color: var(--blue);
 }
 
 .alert-card.active {
@@ -612,11 +612,11 @@ onMounted(() => {
 }
 
 .alert-card.danger .alert-num {
-  color: #dc2626;
+  color: var(--red);
 }
 
 .alert-card.warning .alert-num {
-  color: #d97706;
+  color: var(--amber);
 }
 
 .alert-card.info .alert-num {
@@ -668,18 +668,18 @@ onMounted(() => {
 }
 
 .legend-chip.opp {
-  background: #dbeafe;
-  color: #1d4ed8;
+  background: var(--blue-soft);
+  color: var(--blue);
 }
 
 .legend-chip.mand {
-  background: #fef3c7;
-  color: #b45309;
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .legend-chip.done {
-  background: #e2e8f0;
-  color: #475569;
+  background: var(--el-fill-color-light);
+  color: var(--txt-sec);
 }
 
 .month-grid {
@@ -687,7 +687,7 @@ onMounted(() => {
   grid-template-columns: repeat(7, minmax(0, 1fr));
   border-top: 1px solid var(--line);
   border-left: 1px solid var(--line);
-  background: #ffffff;
+  background: var(--card);
   border-radius: 10px;
   overflow: hidden;
 }
@@ -698,7 +698,7 @@ onMounted(() => {
   font-size: 12px;
   font-weight: 700;
   color: var(--mut);
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
@@ -714,11 +714,11 @@ onMounted(() => {
 }
 
 .day-cell.is-pad {
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
 }
 
 .day-cell.is-today {
-  background: #eff6ff;
+  background: var(--blue-soft);
 }
 
 .day-num {
@@ -745,18 +745,18 @@ onMounted(() => {
 }
 
 .event-chip.is-opp {
-  background: #dbeafe;
-  color: #1e40af;
+  background: var(--blue-soft);
+  color: var(--blue);
 }
 
 .event-chip.is-mand {
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--amber-soft);
+  color: var(--amber);
 }
 
 .event-chip.is-done {
-  background: #e2e8f0;
-  color: #64748b;
+  background: var(--el-fill-color-light);
+  color: var(--mut);
   text-decoration: line-through;
 }
 
@@ -812,16 +812,16 @@ onMounted(() => {
 }
 
 .ob-card.is-opp {
-  border-left: 4px solid #2563eb;
+  border-left: 4px solid var(--blue);
 }
 
 .ob-card.is-mand {
-  border-left: 4px solid #d97706;
+  border-left: 4px solid var(--amber);
 }
 
 .ob-card.is-done {
-  background: #f8fafc;
-  border-left: 4px solid #94a3b8;
+  background: var(--el-fill-color-lighter);
+  border-left: 4px solid var(--mut);
   opacity: 0.85;
 }
 
@@ -881,7 +881,7 @@ onMounted(() => {
 
 .disclaimer-bar {
   padding: 10px 14px;
-  background: #f8fafc;
+  background: var(--el-fill-color-lighter);
   border: 1px solid var(--line);
   border-radius: 10px;
   font-size: 12px;

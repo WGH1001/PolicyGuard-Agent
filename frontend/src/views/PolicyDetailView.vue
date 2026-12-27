@@ -194,12 +194,12 @@ async function loadInterpretation(pid: string): Promise<void> {
     if (parsed.status === 404 && parsed.code === 'no_active_enterprise') {
       interpNotice.value = {
         kind: 'no_active',
-        text: '尚未激活企业画像。请先前往企业画像页创建或激活企业后，再查看或生成专属五段式解读。',
+        text: '尚未激活主体画像。请先前往主体画像页创建或激活主体档案后，再查看或生成专属五段式解读。',
       }
     } else if (parsed.status === 409 && parsed.code === 'profile_not_confirmed') {
       interpNotice.value = {
         kind: 'unconfirmed',
-        text: '当前激活企业画像尚未人工确认。请先确认画像信息后，再查看或生成五段式解读。',
+        text: '当前激活主体画像尚未人工确认。请先确认画像信息后，再查看或生成五段式解读。',
       }
     } else {
       interpNotice.value = {
@@ -266,7 +266,7 @@ async function handleClaimPolicy(): Promise<void> {
       await loadWatchlistEntry(policy.value.policy_id)
       ElMessage.info('该政策已在关注台账中')
     } else if (parsed.code === 'no_active_enterprise' || parsed.code === 'profile_not_confirmed') {
-      ElMessage.warning('请先创建、激活并确认企业画像后再加入关注台账')
+      ElMessage.warning('请先创建、激活并确认主体画像后再加入关注台账')
     } else {
       ElMessage.error(parsed.message)
     }
@@ -297,12 +297,12 @@ async function handleGenerate(): Promise<void> {
     } else if (parsed.code === 'no_active_enterprise') {
       interpNotice.value = {
         kind: 'no_active',
-        text: '请先创建并激活企业画像，再触发解读生成。',
+        text: '请先创建并激活主体画像，再触发解读生成。',
       }
     } else if (parsed.code === 'profile_not_confirmed') {
       interpNotice.value = {
         kind: 'unconfirmed',
-        text: '请先确认当前企业画像，再触发解读生成。',
+        text: '请先确认当前主体画像，再触发解读生成。',
       }
     } else {
       interpNotice.value = { kind: 'error', text: parsed.message }
@@ -567,7 +567,7 @@ watch(currentPolicyId, () => {
               />
               <div v-if="interpNotice.kind === 'no_active' || interpNotice.kind === 'unconfirmed'" class="notice-actions">
                 <el-button type="primary" size="small" @click="router.push('/enterprises')">
-                  前往企业画像 →
+                  前往主体画像 →
                 </el-button>
               </div>
               <div v-else class="notice-actions">
@@ -815,16 +815,16 @@ watch(currentPolicyId, () => {
   display: inline-block;
   padding: 6px 14px;
   border-radius: 8px;
-  background: #eff6ff;
+  background: var(--blue-soft);
   color: var(--blue);
   font-size: 13px;
   font-weight: 600;
   text-decoration: none;
-  border: 1px solid #bfdbfe;
+  border: 1px solid var(--line);
 }
 
 .official-link-btn:hover {
-  background: #dbeafe;
+  border-color: var(--blue);
 }
 
 .non-active-alert {
@@ -941,7 +941,7 @@ watch(currentPolicyId, () => {
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 14px 16px;
-  background: #ffffff;
+  background: var(--card);
 }
 
 .section-head-row {
@@ -971,8 +971,8 @@ watch(currentPolicyId, () => {
   margin-top: 14px;
   padding: 12px 14px;
   border-radius: 10px;
-  background: #f8fafc;
-  border: 1px solid #eef2f6;
+  background: var(--el-fill-color-lighter);
+  border: 1px solid var(--line);
 }
 
 .facts-title {
@@ -998,13 +998,13 @@ watch(currentPolicyId, () => {
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 10px 14px;
-  background: #ffffff;
+  background: var(--card);
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
 .clause-item.is-highlighted {
-  border-color: #f59e0b;
-  background: #fffbeb;
+  border-color: var(--amber);
+  background: var(--amber-soft);
 }
 
 .clause-head {
@@ -1035,7 +1035,9 @@ watch(currentPolicyId, () => {
 }
 
 .quote-highlight {
-  background: #fde68a;
+  background: var(--amber-soft);
+  color: var(--txt);
+  border-bottom: 1px solid var(--amber);
   padding: 1px 2px;
   border-radius: 3px;
 }
